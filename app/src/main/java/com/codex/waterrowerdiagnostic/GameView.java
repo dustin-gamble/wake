@@ -49,6 +49,19 @@ abstract class GameView extends View {
     /** Strokes taken since {@link #start()}. */
     protected int strokesSinceStart;
     private long lastFrameMs;
+
+    // Frame timing, reported to the laptop when the game closes (3.28). Two histograms in whole
+    // milliseconds - the gap between frames (what the rower sees) and the time spent in render()
+    // (what the game costs) - so recording allocates nothing and a long session costs the same as
+    // a short one. The first 2 s after start are skipped (scene build, shader warm-up) and so is
+    // any gap over 250 ms, which is the app being paused, not a slow frame.
+    private final int[] perfGapMs = new int[101];
+    private final int[] perfRenderMs = new int[101];
+    private long perfLastNanos;
+    private long perfFrom;
+    private int perfFrames;
+    private int perfJank;
+    private int perfRenderMax;
     /** 0 at the catch, 1 at the finish: see {@link #strokePhase()}. */
     private float strokePhase;
     private double strokeSlowRate;
@@ -135,6 +148,7 @@ abstract class GameView extends View {
         lastStrokeCount = -1;
         strokesSinceStart = 0;
         boat.reset();
+        resetPerf();
         onStart();
         postInvalidateOnAnimation();
     }
@@ -149,6 +163,7 @@ abstract class GameView extends View {
     void resume() {
         running = true;
         lastFrameMs = 0;
+        perfLastNanos = 0;
         lastStrokeCount = -1;
         postInvalidateOnAnimation();
     }
@@ -258,13 +273,98 @@ abstract class GameView extends View {
         }
 
         stepStrokePhase(dt);
+        long t0 = System.nanoTime();
         render(canvas, dt);
+        if (running) {
+            recordFrame(t0, System.nanoTime());
+        }
         if (running) {
             postInvalidateOnAnimation();
         }
     }
 
     protected abstract void render(Canvas canvas, float dt);
+
+    private void resetPerf() {
+        java.util.Arrays.fill(perfGapMs, 0);
+        java.util.Arrays.fill(perfRenderMs, 0);
+        perfLastNanos = 0;
+        perfFrom = System.nanoTime() + 2_000_000_000L;
+        perfFrames = 0;
+        perfJank = 0;
+        perfRenderMax = 0;
+    }
+
+    private void recordFrame(long renderStart, long renderEnd) {
+        long last = perfLastNanos;
+        perfLastNanos = renderStart;
+        if (last == 0 || renderStart < perfFrom) {
+            return;
+        }
+        int gap = (int) ((renderStart - last + 500_000L) / 1_000_000L);
+        if (gap > 250) {
+            return;
+        }
+        int cost = (int) ((renderEnd - renderStart + 500_000L) / 1_000_000L);
+        perfGapMs[Math.min(100, gap)]++;
+        perfRenderMs[Math.min(100, cost)]++;
+        perfFrames++;
+        if (gap > 25) {
+            perfJank++; // at least one 60 Hz frame missed
+        }
+        if (cost > perfRenderMax) {
+            perfRenderMax = cost;
+        }
+    }
+
+    /** Frames measured since start, after the warm-up. */
+    int perfFrames() {
+        return perfFrames;
+    }
+
+    /**
+     * Frame timing as a JSON object for the laptop, or null if fewer than 120 frames were measured.
+     * gapP50/P90/P99 are milliseconds between frames (16-17 is a held 60 fps), renderP50/P90/P99/
+     * Max are milliseconds inside render(), jankPct is the share of frames that missed a 60 Hz slot.
+     */
+    org.json.JSONObject perfReport() throws org.json.JSONException {
+        if (perfFrames < 120) {
+            return null;
+        }
+        org.json.JSONObject o = new org.json.JSONObject();
+        o.put("game", getClass().getSimpleName());
+        o.put("frames", perfFrames);
+        long sum = 0;
+        for (int i = 0; i < perfGapMs.length; i++) {
+            sum += (long) perfGapMs[i] * i;
+        }
+        o.put("seconds", Math.round(sum / 100.0) / 10.0);
+        o.put("fps", sum > 0 ? Math.round(perfFrames * 10000.0 / sum) / 10.0 : 0);
+        o.put("gapP50", percentile(perfGapMs, 0.50));
+        o.put("gapP90", percentile(perfGapMs, 0.90));
+        o.put("gapP99", percentile(perfGapMs, 0.99));
+        o.put("renderP50", percentile(perfRenderMs, 0.50));
+        o.put("renderP90", percentile(perfRenderMs, 0.90));
+        o.put("renderP99", percentile(perfRenderMs, 0.99));
+        o.put("renderMax", perfRenderMax);
+        o.put("jankPct", Math.round(perfJank * 1000.0 / perfFrames) / 10.0);
+        o.put("width", getWidth());
+        o.put("height", getHeight());
+        o.put("hardwareAccelerated", isHardwareAccelerated());
+        return o;
+    }
+
+    private int percentile(int[] hist, double q) {
+        int target = (int) Math.ceil(perfFrames * q);
+        int seen = 0;
+        for (int i = 0; i < hist.length; i++) {
+            seen += hist[i];
+            if (seen >= target) {
+                return i;
+            }
+        }
+        return hist.length - 1;
+    }
 
     /**
      * Where you are in the stroke right now: 0 at the catch, 1 at the finish, easing back to 0

@@ -363,6 +363,8 @@ public class MainActivity extends Activity
     /** Levels, the weekly goal and the streak. Per profile, like the envelope above. */
     private Progress progress = new Progress();
     private HomeProgressView progressView;
+    /** STRONGER on the home progress row: typical power now against the rower's first month. */
+    private StrengthTileView strengthTile;
     private TextView continueChip;
     private double lastProgressMetres = -1;
     /** Every card's action by title, so CONTINUE can reopen the last game played. */
@@ -708,6 +710,7 @@ public class MainActivity extends Activity
             }
         }
         if (currentGame != null) {
+            publishGamePerf(currentGame);
             currentGame.stop();
             currentGame = null;
         }
@@ -768,6 +771,7 @@ public class MainActivity extends Activity
             }
             // Screens that are not home cards:
             // --es screen RECORDS | HISTORY | PROFILES | HELP | CALIBRATE | CANYON_DRIVE | SESSION_ART
+            //            | STRENGTH | STRENGTH_SAMPLE
             String screen = intent.getStringExtra("screen");
             if (screen != null) {
                 screenHost.postDelayed(() -> {
@@ -793,6 +797,14 @@ public class MainActivity extends Activity
                             break;
                         case "SESSION_ART":
                             showSessionArt();
+                            break;
+                        case "STRENGTH":
+                            showStrength(false);
+                            break;
+                        case "STRENGTH_SAMPLE":
+                            // Generated rows, never stored, labelled SAMPLE DATA on screen: lets
+                            // the compared layout be checked on an emulator whose rows are all demo.
+                            showStrength(true);
                             break;
                         default:
                             log("Automation: no screen " + screen);
@@ -900,6 +912,11 @@ public class MainActivity extends Activity
             return true;
         });
         progressRow.addView(progressView, new LinearLayout.LayoutParams(0, dp(58), 1f));
+        strengthTile = new StrengthTileView(this);
+        strengthTile.setOnClickListener(v -> showStrength(false));
+        LinearLayout.LayoutParams strengthParams = new LinearLayout.LayoutParams(dp(330), dp(58));
+        strengthParams.leftMargin = dp(6);
+        progressRow.addView(strengthTile, strengthParams);
         continueChip = chip("CONTINUE");
         continueChip.setOnClickListener(v -> {
             View.OnClickListener action = cardActions.get(personalBests.getString("last.game"));
@@ -2101,6 +2118,9 @@ public class MainActivity extends Activity
         }
         long today = RegattaGame.today();
         progressView.set(progress.totalXp(), progress.weekMinutes(today), progress.goalMinutes(), progress.streak(today));
+        if (strengthTile != null) {
+            strengthTile.set(computeStrength());
+        }
         String last = personalBests.getString("last.game");
         continueChip.setText(last == null ? "CONTINUE" : "CONTINUE  " + last + "  \u25B6");
     }
@@ -2278,6 +2298,90 @@ public class MainActivity extends Activity
         return p != null ? p : profiles.active();
     }
 
+    /* ---------- STRONGER: typical power now against the first month ---------- */
+
+    /**
+     * The comparison, from this profile's own history on the tablet - works with the laptop off.
+     * Demo-rower rows and rows logged with an unset clock are left out; the rest of the rules are in
+     * {@link StrengthStats}.
+     */
+    private StrengthStats.Result computeStrength() {
+        java.util.List<StrengthStats.Row> rows = new java.util.ArrayList<>();
+        if (sessionLog != null) {
+            for (SessionLog.Session s : sessionLog.list()) {
+                if (s.undated) {
+                    continue;
+                }
+                rows.add(new StrengthStats.Row(s.startedAt, s.durationSeconds, s.metres, s.avgWatts,
+                        s.avgSplit, s.wattsSeries, s.seriesBucketSeconds, s.simulated));
+            }
+        }
+        return StrengthStats.compute(rows, System.currentTimeMillis(), java.util.TimeZone.getDefault());
+    }
+
+    /**
+     * Rows for a layout preview only ({@code --es screen STRENGTH_SAMPLE}): about four months of
+     * rowing that improves, never stored, and the screen says SAMPLE DATA in large type.
+     */
+    private static StrengthStats.Result sampleStrength() {
+        java.util.Random rnd = new java.util.Random(7);
+        java.util.List<StrengthStats.Row> rows = new java.util.ArrayList<>();
+        long now = System.currentTimeMillis();
+        long day = StrengthStats.DAY_MS;
+        for (int d = 120; d >= 0; d--) {
+            if (rnd.nextFloat() > 0.42f) {
+                continue;
+            }
+            int minutes = rnd.nextFloat() < 0.15f ? 2 : 8 + rnd.nextInt(28);
+            float watts = (float) (124 + (120 - d) * 0.11 + rnd.nextGaussian() * 6);
+            double speed = Math.cbrt(watts / 2.26);   // 129 W at 3.85 m/s, this machine's envelope
+            int[] series = new int[minutes * 2];
+            for (int i = 0; i < series.length; i++) {
+                series[i] = Math.round(watts + (float) rnd.nextGaussian() * 9f);
+            }
+            rows.add(new StrengthStats.Row(now - d * day - 3600000L, minutes * 60,
+                    (float) (speed * minutes * 60), watts, (float) (500 / speed), series, 30, false));
+        }
+        return StrengthStats.compute(rows, now, java.util.TimeZone.getDefault());
+    }
+
+    private void showStrength(boolean sample) {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(12), dp(18), dp(4));
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back = new TextView(this);
+        back.setText("\u2039  HOME");
+        back.setTextSize(18);
+        back.setTypeface(Typeface.DEFAULT_BOLD);
+        back.setPadding(dp(4), dp(8), dp(18), dp(8));
+        back.setTextColor(getColorCompat(R.color.text_secondary));
+        back.setOnClickListener(v -> showHome());
+        header.addView(back);
+        TextView t = new TextView(this);
+        t.setText("STRONGER");
+        t.setTextSize(26);
+        t.setLetterSpacing(0.14f);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(getColorCompat(R.color.primary));
+        header.addView(t);
+        TextView who = new TextView(this);
+        RowerProfiles.Profile active = profiles.active();
+        who.setText("   " + active.name.toUpperCase(Locale.US) + "  \u00B7  your rows on this tablet");
+        who.setTextSize(18);
+        who.setTextColor(getColorCompat(R.color.text_faint));
+        header.addView(who);
+        root.addView(header);
+
+        StrengthView view = new StrengthView(this);
+        view.setResult(sample ? sampleStrength() : computeStrength(), java.util.TimeZone.getDefault(), sample);
+        root.addView(view, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        showScreen(root);
+    }
+
     /** Totals, a heatmap, distance and split charts, and every row this profile has done. */
     private void showHistory() {
         if (historyView == null) {
@@ -2326,6 +2430,9 @@ public class MainActivity extends Activity
         }
         commitRecorder();
         recorder = new SessionLog.Recorder(pendingSessionGame);
+        if (demoRower != null) {
+            recorder.markSimulated();
+        }
         recorderSeconds = 0f;
         recorderTickMs = 0L;
         recorderMetresBase = -1;
@@ -2404,6 +2511,14 @@ public class MainActivity extends Activity
                 msg.append("\n\n");
                 for (int i = 0; i < games.size(); i++) {
                     msg.append(i == 0 ? "" : "  ·  ").append(games.get(i));
+                }
+            }
+            // One honest line against the rower's own baseline, when there is one to compare with.
+            if (demoRower == null) {
+                String strength = StrengthStats.sessionLine(watts, Math.round(seconds),
+                        computeStrength(), java.util.TimeZone.getDefault());
+                if (strength != null) {
+                    msg.append("\n\n").append(strength);
                 }
             }
             msg.append("\n\nSaved to history.");
@@ -2531,6 +2646,11 @@ public class MainActivity extends Activity
     private void commitRecorder() {
         if (recorder == null || sessionLog == null) {
             return;
+        }
+        if (demoRower != null) {
+            // The demo rower's rows stay in history for the emulator's screens, flagged, and are
+            // never evidence of strength (StrengthStats skips them).
+            recorder.markSimulated();
         }
         SessionLog.Session session = recorder.commit(sessionLog);
         recorder = null;
@@ -5465,6 +5585,9 @@ public class MainActivity extends Activity
         if (heartSensor != null) {
             heartSensor.stop();
         }
+        if (currentGame != null) {
+            publishGamePerf(currentGame); // exiting from inside a game skips showScreen
+        }
         saveLastSession();
         // Same path as last.session: bank the row, then hand the whole store to the laptop if it
         // happens to be on. Neither can block the exit - the post runs on its own thread.
@@ -5982,6 +6105,23 @@ public class MainActivity extends Activity
             }
         }, "status-heartbeat");
         statusHeartbeatThread.start();
+    }
+
+    /**
+     * Frame timing for the game being closed, sent as a forced {@code game-perf} event so it
+     * reaches the laptop with streaming off. This is the only way to know how a game runs on the
+     * tablet itself - the emulator draws in software and cannot tell. Read it with
+     * tools/perf-report.py.
+     */
+    private void publishGamePerf(GameView game) {
+        try {
+            JSONObject payload = game.perfReport();
+            if (payload != null) {
+                publishEvent("game-perf", payload, true);
+            }
+        } catch (Exception e) {
+            log("Frame timing not sent: " + e.getMessage());
+        }
     }
 
     private void publishEvent(String type, JSONObject payload, boolean force) throws JSONException {

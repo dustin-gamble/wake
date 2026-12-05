@@ -198,7 +198,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.27.0-debug
+3.28.0-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1092,6 +1092,73 @@ What the review loop caught that the agents could not see:
   that was the run entering rapids, not the stronger surge. The strip showed it; the number did not.
 
 Still unverified: smoothness on the tablet. Each game's cut-first list is in the 3.26.0 commit.
+
+## Frame timing from the tablet (3.28.0)
+
+Smoothness on the tablet was the one thing every pass since 3.25 listed as unverified. Every
+`GameView` now keeps two 101-bucket millisecond histograms - the gap between frames, and the time
+spent inside `render()` - skipping the first 2 s and any gap over 250 ms (pauses, popups). When a
+game closes (`showScreen`) or the app exits, MainActivity sends a **forced** `game-perf` event, so
+it arrives with streaming off, provided the laptop dashboard is running:
+
+```sh
+python3 tools/perf-report.py            # tablet only, worst game first; --all-devices adds the emulator
+```
+
+- **Read the gap, not the render time.** With hardware acceleration `render()` only *records* draw
+  calls; the GPU rasterises them later, off that clock, so render reads 0-2 ms even when frames are
+  slow. High gaps with low render = the draw is too heavy for the GPU (paths, glows, layers). High
+  render = CPU work in the game.
+- Jank = a gap over 25 ms (missed a 60 Hz slot). Under ~5% feels smooth. The emulator reads ~100%
+  at 28 fps (swiftshader) - meaningless; that is why the report skips `sdk_gphone` by default.
+- When a game reports badly, cut from the "cut first" lists in the 3.25 / 3.26 / 3.27 commits.
+- Visits under 120 frames send nothing.
+
+## STRONGER: is the rower getting stronger? (3.28.0)
+
+A home tile (right of the streak) and a full screen (`StrengthView`, `--es screen STRENGTH`, or
+`STRENGTH_SAMPLE` for four months of generated rows labelled SAMPLE DATA). All the maths is in
+`StrengthStats` (pure Java, `StrengthStatsTest`), fed from `SessionLog` - on the tablet, laptop not
+needed. The rules, chosen so it can never flatter:
+
+- Counts rows of **3+ minutes** of rowing; shorter ones only add to minutes-per-week.
+- **Typical power** = minutes-weighted median of each row's average watts.
+- **Baseline** = the first 30 days of counted rows; **recent** = the last 30 days after it. Each
+  must have 3+ rows and 30+ minutes or no change is shown (`BUILDING_BASELINE`,
+  `WAITING_FOR_RECENT`). Within 2% either way reads HOLDING, and a decline is shown as a decline.
+- Best 4 min comes from the stored 30 s watts series. Pace is the same median on split.
+- **Demo-rower rows never count**: the recorder marks them (`"sim":1` in the session log). Rows
+  saved before 3.28 carry no flag, so the emulator's old demo rows DO show on STRENGTH there - use
+  `STRENGTH_SAMPLE`. The tablet never ran the demo rower.
+- The session-end card gains one line ("Today 134 W - 4% above your September typical") once a
+  baseline exists.
+
+## The shared river, redrawn (3.28.0)
+
+`RiverRenderer` and `RiverScenery` feed seven games (Head Race, Regatta, Race, Collector, Crew Boat,
+Tug of War's bank, Wave Rider's shore), so one rewrite lifted all of them. No caller changed apart
+from one line in `PaceBoatGame` and the label draw order in Head Race and Regatta.
+
+- **The water moves at the boat's true speed.** The old ripple rows ran at 0.35-1.2x by depth, so
+  the water and the buoys disagreed. Now swell, ~400 ripple dashes, gust patches, foam and puddles
+  all stream at `advance` speed.
+- **Per-boat memory without a boat id.** `drawBoat` gets no id, so the renderer matches each call to
+  one of 12 slots by colour, length, ghost flag and nearest position. That tells drive from recovery,
+  which the stroke value alone cannot. This fixed a real bug: blades stayed buried on the recovery,
+  which is backing the boat down.
+- **The sculler rows**: legs, then back, then arms, about 50 px of head travel on a 156 px boat.
+- **Crowd from a picture sheet** (12 people x 3 poses, built once): about 100 people in about 100
+  picture draws instead of about 500 shapes. They cheer with `cheer`, and a wave runs along the bank.
+- **`setGameDrawsWakes(true)`** for a game that draws its own wakes, puddles and bow wave. Race does,
+  and without it they doubled into grey smoke.
+- **Review caught, again from frames:** the first wake was a string of identical beads (a necklace,
+  not foam) and brighter than the boats. It is now a tapered band with sparse irregular flecks,
+  length growing with speed squared. Rings everywhere (fish, puddle, buoy, duck) read as rain on a
+  pond; cut to a third and made faint. Labels must draw **after every boat**, or a later boat's wake
+  paints over an earlier boat's label.
+- Draw calls: ~850 on Head Race with four boats. Cut first if the tablet stutters: puddle eddy arcs,
+  marquee scallops, buoy rings and reflections, ripple rows 14 -> 10, foam clumps, crowd colour
+  streaks in the reflection.
 
 ## The 3.27.0 pass: six more games, and a home screen that explains itself
 

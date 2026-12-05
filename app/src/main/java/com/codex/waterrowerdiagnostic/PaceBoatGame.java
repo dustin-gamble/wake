@@ -474,6 +474,7 @@ class PaceBoatGame extends GameView {
         super(context);
         this.bests = bests;
         this.river = new RiverRenderer(getResources().getDisplayMetrics().density);
+        river.setGameDrawsWakes(true);   // Race draws its own wake trails, puddles and bow wave
         this.scenery = new RiverScenery(getResources().getDisplayMetrics().density);
         boardText.setTextSize(dp(11f));
         boardText.setFakeBoldText(true);

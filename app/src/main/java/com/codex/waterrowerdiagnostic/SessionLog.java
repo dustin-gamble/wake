@@ -86,10 +86,31 @@ final class SessionLog {
         final int[] wattsSeries;
         /** Seconds each series bucket covers - 30 normally, more for a long decimated piece. */
         final int seriesBucketSeconds;
+        /**
+         * Rowed by the emulator's demo rower, not a person (stored as {@code "sim":1}). Kept so the
+         * history screen still has rows to draw on an emulator, but never counted as evidence of
+         * anything - {@link StrengthStats} skips it.
+         */
+        final boolean simulated;
+        /**
+         * Logged while the tablet's clock was unset, so its date is a stand-in (now). Not stored:
+         * it is re-detected from the raw timestamp on every load. A trend must not plot it.
+         */
+        final boolean undated;
 
         Session(long startedAt, int durationSeconds, float metres, float avgWatts, float avgSplit,
                 int strokes, float peakWatts, double joules, String game,
                 int[] splitSeries, int[] wattsSeries, int seriesBucketSeconds) {
+            this(startedAt, durationSeconds, metres, avgWatts, avgSplit, strokes, peakWatts, joules,
+                    game, splitSeries, wattsSeries, seriesBucketSeconds, false, false);
+        }
+
+        Session(long startedAt, int durationSeconds, float metres, float avgWatts, float avgSplit,
+                int strokes, float peakWatts, double joules, String game,
+                int[] splitSeries, int[] wattsSeries, int seriesBucketSeconds,
+                boolean simulated, boolean undated) {
+            this.simulated = simulated;
+            this.undated = undated;
             this.startedAt = startedAt;
             this.durationSeconds = durationSeconds;
             this.metres = metres;
@@ -467,6 +488,8 @@ final class SessionLog {
         private int[] watts = new int[32];
         private int points;
         private int bucketSeconds = SERIES_BUCKET_SECONDS;
+        /** Set while the demo rower drives the monitor; the stored row is flagged {@code sim}. */
+        private boolean simulated;
 
         /**
          * Every screen rowed in this session, in the order first visited. A session is now begun
@@ -539,6 +562,15 @@ final class SessionLog {
             return started;
         }
 
+        /** This row is the demo rower's, not a person's. Sticky until {@link #reset()}. */
+        void markSimulated() {
+            simulated = true;
+        }
+
+        boolean simulated() {
+            return simulated;
+        }
+
         long startedAt() {
             return startedAt;
         }
@@ -559,6 +591,7 @@ final class SessionLog {
             bucketStartMetres = 0;
             points = 0;
             bucketSeconds = SERIES_BUCKET_SECONDS;
+            simulated = false;
         }
 
         /**
@@ -712,7 +745,7 @@ final class SessionLog {
             System.arraycopy(splits, 0, s, 0, points);
             System.arraycopy(watts, 0, w, 0, points);
             Session session = new Session(startedAt, duration, metres, avgWatts, split, strokes,
-                    peakWatts, joules, game, s, w, bucketSeconds);
+                    peakWatts, joules, game, s, w, bucketSeconds, simulated, false);
             return isLoggable(session) ? session : null;
         }
 
@@ -919,6 +952,9 @@ final class SessionLog {
             o.put("bs", s.seriesBucketSeconds);
             o.put("ss", ints(s.splitSeries));
             o.put("ws", ints(s.wattsSeries));
+            if (s.simulated) {
+                o.put("sim", 1);
+            }
             return o;
         } catch (JSONException e) {
             return null;
@@ -930,7 +966,8 @@ final class SessionLog {
             return null;
         }
         long started = o.optLong("t", 0L);
-        if (started < MIN_EPOCH) {
+        boolean undated = started < MIN_EPOCH;
+        if (undated) {
             // A row logged while the tablet's clock was unset, or a clock that has since been
             // corrected. Keep the row, pin it to now so it sorts and charts somewhere sane.
             started = nowSane();
@@ -963,7 +1000,7 @@ final class SessionLog {
             return null;
         }
         return new Session(started, duration, metres, avgWatts, split, strokes, peak, joules,
-                game, splits, watts, bucket);
+                game, splits, watts, bucket, o.optInt("sim", 0) == 1, undated);
     }
 
     private static boolean sane(float f) {

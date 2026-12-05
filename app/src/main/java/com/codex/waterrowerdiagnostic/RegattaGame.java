@@ -142,6 +142,11 @@ final class RegattaGame extends GameView {
     private final int[] laneCrew = new int[3];
     private final double[] finishTimes = new double[3];
     private final float[] rivalX = new float[3];
+    /** Crew name labels, stored during the boat pass and drawn after every boat and wake. */
+    private final float[] tagX = new float[3];
+    private final float[] tagY = new float[3];
+    private final int[] tagInk = new int[3];
+    private final String[] tagLine2 = new String[3];
     private final boolean[] crewAhead = new boolean[3];
     private final String[] laneName = new String[3];
     private final double[] sortScratch = new double[3];
@@ -1269,11 +1274,13 @@ final class RegattaGame extends GameView {
             river.drawBoat(c, rivalX[i], ly, dp(150f), CREW_COLORS[k],
                     racing ? (float) (RACE_METERS / finishTimes[i]) : 0f, true);
             float lx = Math.max(dp(90f), Math.min(w - dp(90f), rivalX[i]));
-            bold(c, laneName[i], lx, ly - dp(40f), 11f, CREW_COLORS[k], Paint.Align.CENTER);
-            if (racing) {
-                label(c, String.format(java.util.Locale.US, "%s  %+.0f m", PLAN_NAMES[CREW_PLAN[k]], d - you),
-                        lx, ly - dp(27f), 9.5f, DIM, Paint.Align.CENTER);
-            }
+            // Drawn after the last boat (drawCrewTags), on an opaque pill, so no wake shows through.
+            tagX[i] = lx;
+            tagY[i] = ly;
+            tagInk[i] = CREW_COLORS[k];
+            tagLine2[i] = racing
+                    ? String.format(java.util.Locale.US, "%s  %+.0f m", PLAN_NAMES[CREW_PLAN[k]], d - you)
+                    : null;
         }
         if (racing) {
             aheadKnown = true;
@@ -1294,6 +1301,7 @@ final class RegattaGame extends GameView {
         river.setStrokePhase(strokePhase());
         river.drawBoat(c, yourX, yourY, dp(156f), ACCENT, speed, false);
         river.drawSpray(c);
+        drawCrewTags(c);
         bold(c, "YOU", yourX, yourY + dp(48f), 11f, ACCENT, Paint.Align.CENTER);
 
         if (sessionSeconds < confettiUntil && Math.random() < 0.7) {
@@ -1681,6 +1689,37 @@ final class RegattaGame extends GameView {
             c.drawRect(tx - dp(0.5f), y0, tx + dp(0.5f), y0 + bh, paint);
         }
         label(c, text, x1, y0 + bh + dp(14f), 10f, FAINT, Paint.Align.RIGHT);
+    }
+
+    /** Each crew's name (and plan and gap while racing) on an opaque dark pill, over the water. */
+    private void drawCrewTags(Canvas c) {
+        for (int i = 0; i < 3; i++) {
+            if (laneName[i] == null) {
+                continue;
+            }
+            float lx = tagX[i];
+            float ly = tagY[i];
+            textPaint.setTextSize(dp(textDp(11f)));
+            float half = textPaint.measureText(laneName[i]) / 2f;
+            String line2 = tagLine2[i];
+            if (line2 != null) {
+                dimPaint.setTextSize(dp(textDp(9.5f)));
+                dimPaint.setFakeBoldText(false);
+                half = Math.max(half, dimPaint.measureText(line2) / 2f);
+            }
+            half += dp(10f);
+            float top = ly - dp(40f) - dp(textDp(11f)) - dp(3f);
+            float bottom = line2 != null ? ly - dp(21f) : ly - dp(33f);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xF00A0E14);
+            c.drawRoundRect(lx - half, top, lx + half, bottom, dp(7f), dp(7f), paint);
+            paint.setColor(tagInk[i]);
+            c.drawRoundRect(lx - half, top, lx - half + dp(4f), bottom, dp(2f), dp(2f), paint);
+            bold(c, laneName[i], lx, ly - dp(40f), 11f, tagInk[i], Paint.Align.CENTER);
+            if (line2 != null) {
+                label(c, line2, lx, ly - dp(27f), 9.5f, DIM, Paint.Align.CENTER);
+            }
+        }
     }
 
     private void drawPill(Canvas c, RectF r, String text, boolean on) {

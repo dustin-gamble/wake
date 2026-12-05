@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""How smoothly each game runs on the real tablet, from the game-perf events WAKE sends.
+
+    tools/perf-report.py [events.jsonl] [--since 2026-12-06] [--all-devices]
+
+Every time a game closes, WAKE 3.28+ sends a forced `game-perf` event (it arrives with streaming
+off) carrying the frame-gap and render-time percentiles for that visit. This prints one row per
+game, worst first, combining visits weighted by frames. Emulator events are skipped unless
+--all-devices is given: the emulator draws in software and says nothing about the tablet.
+
+Reading it:
+  gap p50  ~16-17 ms is a held 60 fps. 33 is 30 fps.
+  jank %   share of frames that missed a 60 Hz slot (gap > 25 ms). Under ~5% feels smooth.
+  render   ms spent inside the game's render(). With hardware acceleration (the normal case)
+           that is only RECORDING the draw calls - the GPU rasterises them later, off this clock -
+           so it reads ~0-2 ms even when frames are slow. A high render p90 means CPU work in the
+           game (allocation, maths, too many calls); high gaps with low render means the draw
+           itself is too heavy for the GPU (too many paths, glows, full-screen layers).
+"""
+import json
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+
+def main(argv):
+    path = Path(__file__).resolve().parent.parent / "server" / "data" / "events.jsonl"
+    since = None
+    all_devices = False
+    rest = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--since":
+            since = argv[i + 1]
+            i += 2
+            continue
+        if a == "--all-devices":
+            all_devices = True
+        else:
+            rest.append(a)
+        i += 1
+    if rest:
+        path = Path(rest[0])
+
+    visits = defaultdict(list)
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if '"game-perf"' not in line:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            body = e.get("body") or {}
+            if body.get("type") != "game-perf":
+                continue
+            model = str(body.get("deviceModel", ""))
+            if not all_devices and "sdk_gphone" in model:
+                continue
+            at = e.get("receivedAt", "")
+            if since and at < since:
+                continue
+            p = body.get("payload") or {}
+            p["_at"] = at
+            p["_version"] = body.get("appVersion", "")
+            visits[p.get("game", "?")].append(p)
+
+    if not visits:
+        print("No game-perf events yet%s." % ("" if all_devices else " from the tablet"))
+        print("Row a game on 3.28+ and go back home; each visit over ~2 s of frames sends one.")
+        return
+
+    def wavg(rows, key):
+        n = sum(r.get("frames", 0) for r in rows)
+        return sum(r.get(key, 0) * r.get("frames", 0) for r in rows) / n if n else 0
+
+    table = []
+    for game, rows in visits.items():
+        table.append((
+            wavg(rows, "jankPct"), game, len(rows), sum(r.get("frames", 0) for r in rows),
+            wavg(rows, "fps"), wavg(rows, "gapP50"), wavg(rows, "gapP90"), wavg(rows, "gapP99"),
+            wavg(rows, "renderP50"), wavg(rows, "renderP90"), max(r.get("renderMax", 0) for r in rows),
+            max(r["_at"] for r in rows)[:16], rows[-1]["_version"]))
+    table.sort(reverse=True)
+
+    print("%-20s %6s %7s %5s %6s %6s %6s %6s %7s %7s %6s  %-16s %s" % (
+        "game", "visits", "frames", "fps", "gap50", "gap90", "gap99", "jank%",
+        "rend50", "rend90", "rmax", "last", "version"))
+    for (jank, game, n, frames, fps, g50, g90, g99, r50, r90, rmax, last, ver) in table:
+        flag = "  <- stutters" if jank >= 10 else ("  <- borderline" if jank >= 5 else "")
+        print("%-20s %6d %7d %5.1f %6.1f %6.1f %6.1f %6.1f %7.1f %7.1f %6d  %-16s %s%s" % (
+            game.replace("Game", ""), n, frames, fps, g50, g90, g99, jank, r50, r90, rmax,
+            last, ver, flag))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

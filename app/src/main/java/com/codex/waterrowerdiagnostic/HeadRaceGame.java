@@ -107,6 +107,15 @@ final class HeadRaceGame extends GameView {
             new Rival("CLOSER", 0xFFB48CFF, -0.30f, 1.01f, -2 * START_INTERVAL, 0f),
     };
     private final float[] rivalX = new float[3];
+    /** Crew name straps, stored during the boat pass and drawn after every boat and wake. */
+    private final float[] tagX = new float[3];
+    private final float[] tagY = new float[3];
+    private final float[] tagHalf = new float[3];
+    private final String[] tagLine1 = new String[3];
+    private final String[] tagLine2 = new String[3];
+    private final int[] tagStrap = new int[3];
+    private final int[] tagInk1 = new int[3];
+    private final int[] tagInk2 = new int[3];
     /** Session second each crew is sent off; +infinity until it is. */
     private final double[] rivalStartAt = new double[3];
     private final boolean[] rivalLaunchCalled = new boolean[3];
@@ -695,6 +704,23 @@ final class HeadRaceGame extends GameView {
      * A tag in the style of a broadcast name strap: dark plate, colour bar on the left, and a
      * small pointer down to the boat it names.
      */
+    /** The crews' name straps, over every boat and wake on the water. */
+    private void drawCrewTags(Canvas c) {
+        for (int i = 0; i < 3; i++) {
+            if (tagLine1[i] == null) {
+                continue;
+            }
+            float ly = tagY[i];
+            String line2 = tagLine2[i];
+            strap(c, tagX[i], ly - dp(56f), line2 != null ? ly - dp(21f) : ly - dp(34f), tagHalf[i] + dp(12f),
+                    tagStrap[i], true);
+            label(c, tagLine1[i], tagX[i] + dp(2f), ly - dp(40f), 11f, tagInk1[i], Paint.Align.CENTER);
+            if (line2 != null) {
+                label(c, line2, tagX[i] + dp(2f), ly - dp(27f), 9f, tagInk2[i], Paint.Align.CENTER);
+            }
+        }
+    }
+
     private void strap(Canvas c, float cx, float top, float bottom, float halfW, int colour, boolean pointer) {
         float l = cx - halfW;
         float r = cx + halfW;
@@ -1847,13 +1873,15 @@ final class HeadRaceGame extends GameView {
             if (line2 != null) {
                 half = Math.max(half, labelWidth(c, line2, 9f) / 2f);
             }
-            strap(c, rivalX[i], ly - dp(56f), line2 != null ? ly - dp(21f) : ly - dp(34f), half + dp(12f),
-                    started ? r.color : FAINT, true);
-            label(c, line1, rivalX[i] + dp(2f), ly - dp(40f), 11f, started && d > you ? r.color : DIM,
-                    Paint.Align.CENTER);
-            if (line2 != null) {
-                label(c, line2, rivalX[i] + dp(2f), ly - dp(27f), 9f, sec >= 0 ? ACCENT : BAD, Paint.Align.CENTER);
-            }
+            // Drawn after the last boat (drawCrewTags), so no later hull or wake covers the strap.
+            tagX[i] = rivalX[i];
+            tagY[i] = ly;
+            tagHalf[i] = half;
+            tagLine1[i] = line1;
+            tagLine2[i] = line2;
+            tagStrap[i] = started ? r.color : FAINT;
+            tagInk1[i] = started && d > you ? r.color : DIM;
+            tagInk2[i] = sec >= 0 ? ACCENT : BAD;
         }
         if (phase == Phase.RACING) {
             if (lastAhead >= 0 && ahead != lastAhead && sessionSeconds > calloutUntil - 0.6) {
@@ -1896,6 +1924,7 @@ final class HeadRaceGame extends GameView {
         river.setStrokePhase(strokePhase());
         river.drawBoat(c, yourX, yourY, dp(156f), ACCENT, speed, false);
         river.drawSpray(c);
+        drawCrewTags(c);
         // The hero's tag: a solid accent chip with dark type, the strongest mark on the water.
         float youHalf = boldWidth(c, "YOU", 11f) / 2f + dp(10f);
         panel.setStyle(Paint.Style.FILL);

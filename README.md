@@ -12,6 +12,7 @@ the app reads the S4 monitor over the USB cable that is already there.*
 <!-- screenshots:start -->
 
 <img src="docs/screenshots/home-tap-any-game-for-a-preview-what-it-measures-and-your-tasks.png" alt="Home - tap any game for a preview, what it measures and your tasks" width="49%">
+<img src="docs/screenshots/stronger-is-your-typical-row-getting-stronger-sample-data.png" alt="Stronger - is your typical row getting stronger (sample data)" width="49%">
 <img src="docs/screenshots/gauges-the-session-on-three-needles.png" alt="Gauges - the session on three needles" width="49%">
 <img src="docs/screenshots/shuffle-a-new-game-every-two-minutes.png" alt="Shuffle - a new game every two minutes" width="49%">
 <img src="docs/screenshots/zone-row-the-piece-as-one-instrument.png" alt="Zone Row - the piece as one instrument" width="49%">
