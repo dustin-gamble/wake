@@ -85,6 +85,10 @@ class PaceBoatGame extends GameView {
     /** "+2.8%" style tags for the lane boost, -5.0% to +5.0% in tenths, built once. */
     private static final String[] BOOST_TEXT = new String[101];
     private static final int[] CONFETTI = {0xFFF5C518, 0xFFF0655D, 0xFF35D0BA, 0xFF6F8CFF, 0xFFFFFFFF};
+    private static final int[] CROWD_SHIRTS = {0xFFF0655D, 0xFF35D0BA, 0xFFF5C518, 0xFF6F8CFF, 0xFFE6EDF7,
+            0xFFB48CFF, 0xFF2E7D4F, 0xFFE98AB0, 0xFF3A4A66};
+    private static final int[] CROWD_SKIN = {0xFFE2B27E, 0xFFC68A5A, 0xFF8D5A3B, 0xFFF0C9A0};
+    private static final int[] CROWD_FLAGS = {0xFF35D0BA, 0xFFF5C518, 0xFFF0655D, 0xFF6F8CFF};
     private static final String[] LANE_NAME = {"LANE 1", "LANE 2", "LANE 3", "LANE 4"};
     private static final String[] LANE_WATER = {"LANE 1 WATER", "LANE 2 WATER", "LANE 3 WATER", "LANE 4 WATER"};
 
@@ -305,6 +309,167 @@ class PaceBoatGame extends GameView {
     private float finishW;
     private float pushW;
 
+    /* ---------- the 3.27.0 motion pass: a broadcast camera on the race ---------- */
+
+    /**
+     * A single scull is about eight metres, and every boat is now drawn at that true length on the
+     * same scale as the course, so a gap of 4 m is visibly half a boat and the bank, buoys and boards
+     * stream past at the speed the boat is really going.
+     */
+    private static final float BOAT_M = 8f;
+    /** The water seen from a launch rather than from overhead: hulls and oars flattened to 62%. */
+    private static final float SQUASH = 0.62f;
+    /** How far a hull runs ahead of its mean place at the finish and drops back at the catch, in lengths. */
+    private static final float SURGE = 0.22f;
+    /** The camera's zoom range in px per metre: widest 86 m of course (boat 176 px), closest 47 m (320 px). */
+    private static final float PPM_MIN = 22f;
+    private static final float PPM_MAX = 40f;
+    /** Crews further than this from you are left to their edge arrows rather than framed. */
+    private static final double FRAME_METRES = 60.0;
+    private static final float LANE_FIRST = 0.12f;
+    private static final float LANE_STEP = 0.215f;
+    /** Where the coach's launch runs: between lane 4 and the near bank. */
+    private static final float LAUNCH_LANE = 3.78f;
+
+    // Layout of the water, worked out each frame from the view height and used by touch too.
+    private float layTop;
+    private float layBottom;
+    // The camera: centre (as an offset from your bow, so following you never lags), zoom, and a
+    // damped punch-in that overshoots and settles on lead changes and at the line.
+    private float w0;
+    private double camCentre;
+    private double camOff;
+    private float camPpm;
+    private float punch;
+    private float punchV;
+    private final Fx.Shake shake = new Fx.Shake();
+    private float flash;
+    private float cheerBoost;
+    private State lastState = State.READY;
+    private double finishShownAt;
+    private double calloutAt;
+
+    // Your stroke as the boat feels it: surge on the drive, check on the recovery.
+    private float lastPhase;
+    private boolean inDrive;
+    private double lastCatchAt = -100;
+    private float youSurge;
+    private float youTilt;
+    private float youDriveFx;
+    private float youDrawX;
+    private float youDrawY;
+    private float boatPx;
+    private float leadPop;
+    private float youLanePrev = -1f;
+
+    // The crews as drawn this frame.
+    private final float[] crewDrawY = new float[MAX_CREWS];
+    private final float[] crewSurge = new float[MAX_CREWS];
+    private final float[] crewPhasePrev = new float[MAX_CREWS];
+    private final float[] passPop = new float[MAX_CREWS];
+    private final boolean[] passGood = new boolean[MAX_CREWS];
+    private final int[] drawOrder = new int[MAX_CREWS + 1];
+
+    // Puddles: the swirls each blade leaves where it came out, anchored to the course, so the run of
+    // the boat between strokes is laid out on the water behind it.
+    private static final int PUDDLES = 48;
+    private final double[] pudM = new double[PUDDLES];
+    private final float[] pudLane = new float[PUDDLES];
+    private final float[] pudSide = new float[PUDDLES];
+    private final float[] pudAge = new float[PUDDLES];
+    private final float[] pudSize = new float[PUDDLES];
+    private int pudNext;
+    // The wake each boat leaves on the course: foam that stays where it was made and spreads.
+    private static final int TRAILS = 96;
+    private final double[] trM = new double[TRAILS];
+    private final float[] trLane = new float[TRAILS];
+    private final float[] trAge = new float[TRAILS];
+    private final float[] trPower = new float[TRAILS];
+    private int trNext;
+    private final float[] trailClock = new float[MAX_CREWS + 1];
+
+    // The coach's launch, following you down the course.
+    private double launchM = Double.NaN;
+    private final android.graphics.Path launchHull = new android.graphics.Path();
+    private final android.graphics.Path launchDeck = new android.graphics.Path();
+    private boolean launchBuilt;
+
+    // Strings built once and then looked up, so the frame never formats.
+    private final String[] plusMetres = new String[5001];
+    private final String[] minusMetres = new String[5001];
+    private final String[] plainMetres = new String[5001];
+    private final String[] intText = new String[10001];
+    private final String[][] arrowText = new String[2][1000];
+    private final String[] paceCache = new String[601];
+    private final String[] clockCache = new String[4000];
+    private final String[] secondsLeft = new String[61];
+    private final String[] sprintToGo = new String[501];
+    private static final String[] LENGTHS = new String[41];
+    private static final String[] YOU_ROW = {"1  YOU", "2  YOU", "3  YOU", "4  YOU", "5  YOU"};
+    private final String[][] standName = new String[MAX_CREWS + 2][MAX_CREWS];
+    private final String[][] standNameSrc = new String[MAX_CREWS + 2][MAX_CREWS];
+    private String[] boardLabels = new String[0];
+    private String[] markerLabels = new String[0];
+    private int labelsFor = -1;
+    private int liveRowK = -1;
+    private int liveRowToGo = Integer.MIN_VALUE;
+    private String liveRow = "";
+    private final String[] splitRowEmpty = new String[MAX_SPLITS + 1];
+    private int targetCrewShown = -1;
+    private int targetMetresShown = -1;
+    private boolean targetCatch;
+    private String targetText = "";
+    private String finishHcp = "";
+    private String finishPushes = "";
+    private String finishBest = "";
+    private double calloutShownUntil;
+    private String finishRecruit = "";
+    private float finishHcpFor = Float.NaN;
+    private boolean finishHcpOn;
+    private String ofText = "";
+    private final String[] behindStr = new String[MAX_CREWS];
+    private final String[] behindSrc = new String[MAX_CREWS];
+    private final String[][] targetStr = new String[2][MAX_CREWS];
+    private final String[][] targetSrc = new String[2][MAX_CREWS];
+    private final int[][] targetM = new int[2][MAX_CREWS];
+    private String pushPastText = "";
+    private int pushPastFor = -1;
+    private float streamPx;
+    private int overlayAlpha = 255;
+    private float gapLabelW;
+
+    // Label placement (round 2): boxes nothing may be written over, rebuilt every frame.
+    private static final int OBSTACLES = 2 * MAX_CREWS + 6;
+    private static final float[] CALLOUT_LANES = {1.5f, 0.5f, 2.5f, 1f, 2f, 0f, 3f};
+    private static final float[] CALLOUT_XS = {0.5f, 0.72f, 0.28f, 0.85f, 0.15f};
+    private final float[] obL = new float[OBSTACLES];
+    private final float[] obT = new float[OBSTACLES];
+    private final float[] obR = new float[OBSTACLES];
+    private final float[] obB = new float[OBSTACLES];
+    private int obN;
+    private final float[] plateAt = {-10000f, -10000f, -10000f};
+    private float youPlateAt = -10000f;
+    private float gapLabelX = -10000f;
+    private float gapLabelY;
+    private int gapLabelFor = -1;
+    private float calloutW;
+    private float calloutX;
+    private float calloutY;
+    private float calloutTargetX;
+    private float calloutTargetY;
+    private double calloutPlacedAt = -1;
+
+    static {
+        LENGTHS[0] = "LEVEL";
+        String[] frac = {"", "¼", "½", "¾"};
+        for (int q = 1; q < LENGTHS.length; q++) {
+            int whole = q / 4;
+            String f = frac[q % 4];
+            String n = whole == 0 ? f : f.isEmpty() ? String.valueOf(whole) : whole + f;
+            LENGTHS[q] = n + (q <= 4 ? " LENGTH" : " LENGTHS");
+        }
+    }
+
     PaceBoatGame(Context context, PersonalBests bests) {
         super(context);
         this.bests = bests;
@@ -325,13 +490,157 @@ class PaceBoatGame extends GameView {
         if (state != State.RACING || lastYouX == 0f) {
             return;
         }
-        // The catch: a splash off each blade.
-        for (int side = -1; side <= 1; side += 2) {
-            for (int k = 0; k < 9; k++) {
-                fx.spawn(lastYouX - dp(10f) + (float) Math.random() * dp(20f), lastYouY + side * dp(22f),
-                        (float) (Math.random() - 0.7) * dp(60f), -dp(40f) - (float) Math.random() * dp(70f),
-                        0.7f, dp(3.2f), 0xEEDDF2FF, true);
+        // The catch splash now comes from strokePhase() the moment the blades go in. This counter
+        // tick lands up to a second late, so it only stands in when the pulse stream has gone quiet.
+        if (sessionSeconds - lastCatchAt > 3.0) {
+            catchSplash(lastYouX, lastYouY, boatPx > 0f ? boatPx : dp(176f), 1f, 0xEEDDF2FF);
+        }
+    }
+
+    /* ---------- strings looked up, never formatted in a frame ---------- */
+
+    private String signedM(double m) {
+        int v = (int) Math.min(5000, Math.round(Math.abs(m)));
+        if (m >= 0) {
+            if (plusMetres[v] == null) {
+                plusMetres[v] = "+" + v + " m";
             }
+            return plusMetres[v];
+        }
+        if (minusMetres[v] == null) {
+            minusMetres[v] = "−" + v + " m";
+        }
+        return minusMetres[v];
+    }
+
+    private String plainM(double m) {
+        int v = (int) Math.max(0, Math.min(5000, Math.round(m)));
+        if (plainMetres[v] == null) {
+            plainMetres[v] = v + " m";
+        }
+        return plainMetres[v];
+    }
+
+    private String intStr(long n) {
+        if (n < 0 || n > 10000) {
+            return String.valueOf(n);
+        }
+        int v = (int) n;
+        if (intText[v] == null) {
+            intText[v] = String.valueOf(v);
+        }
+        return intText[v];
+    }
+
+    private String arrow(boolean right, double m) {
+        int v = (int) Math.max(0, Math.min(999, Math.round(m)));
+        int s = right ? 1 : 0;
+        if (arrowText[s][v] == null) {
+            arrowText[s][v] = (right ? "→ " : "← ") + v + " m";
+        }
+        return arrowText[s][v];
+    }
+
+    /** {@link #pace(double)} with the result kept per whole second. */
+    private String paceC(double mps) {
+        if (mps < 0.5) {
+            return "--:--";
+        }
+        int s = Math.round((float) (500.0 / mps));
+        if (s <= 0 || s > 600) {
+            return "--:--";
+        }
+        if (paceCache[s] == null) {
+            paceCache[s] = PersonalBests.formatPace(s);
+        }
+        return paceCache[s];
+    }
+
+    /** {@link #clock(double)} with the result kept per whole second. */
+    private String clockC(double seconds) {
+        int s = Math.round((float) seconds);
+        if (s < 0 || s >= clockCache.length) {
+            return clock(seconds);
+        }
+        if (clockCache[s] == null) {
+            clockCache[s] = clock(s);
+        }
+        return clockCache[s];
+    }
+
+    private String liftText(long seconds) {
+        int v = (int) Math.max(0, Math.min(60, seconds));
+        if (secondsLeft[v] == null) {
+            secondsLeft[v] = "LIFT YOUR SPEED  ·  " + v + " s";
+        }
+        return secondsLeft[v];
+    }
+
+    private String sprintHead(float left) {
+        int v = (int) Math.max(0, Math.min(500, Math.round(left)));
+        if (sprintToGo[v] == null) {
+            sprintToGo[v] = "SPRINT  ·  " + v + " m TO GO";
+        }
+        return sprintToGo[v];
+    }
+
+    private String pushPast(double mps) {
+        int s = mps < 0.5 ? -1 : Math.round((float) (500.0 / mps));
+        if (s != pushPastFor) {
+            pushPastFor = s;
+            pushPastText = "PUSH PAST " + pace(mps);
+        }
+        return pushPastText;
+    }
+
+    private String sprintTarget(int i, boolean catchIt, double metres) {
+        int k = catchIt ? 0 : 1;
+        int m = (int) Math.round(metres);
+        String name = crewName(i);
+        if (targetStr[k][i] == null || targetSrc[k][i] != name || targetM[k][i] != m) {
+            targetSrc[k][i] = name;
+            targetM[k][i] = m;
+            targetStr[k][i] = (catchIt ? "CATCH " : "HOLD OFF ") + name + "  ·  " + m + " m";
+        }
+        return targetStr[k][i];
+    }
+
+    private String behindText(int i) {
+        String name = crewName(i);
+        if (behindStr[i] == null || behindSrc[i] != name) {
+            behindSrc[i] = name;
+            behindStr[i] = "BEHIND " + name;
+        }
+        return behindStr[i];
+    }
+
+    private String standRow(int row, int i) {
+        String name = crewName(i);
+        int r = Math.max(0, Math.min(standName.length - 1, row));
+        if (standName[r][i] == null || standNameSrc[r][i] != name) {
+            standNameSrc[r][i] = name;
+            standName[r][i] = row + "  " + name;
+        }
+        return standName[r][i];
+    }
+
+    /** Board and marker texts for this distance, rebuilt only when the distance changes. */
+    private void ensureCourseLabels() {
+        if (labelsFor == raceMeters) {
+            return;
+        }
+        labelsFor = raceMeters;
+        ofText = "OF " + raceMeters + " M";
+        boardLabels = new String[raceMeters / 250 + 1];
+        for (int k = 0; k < boardLabels.length; k++) {
+            boardLabels[k] = (raceMeters - k * 250) + " m";
+        }
+        markerLabels = new String[raceMeters / 50 + 1];
+        for (int k = 0; k < markerLabels.length; k++) {
+            markerLabels[k] = String.valueOf(raceMeters - k * 50);
+        }
+        for (int k = 0; k <= MAX_SPLITS; k++) {
+            splitRowEmpty[k] = String.format(java.util.Locale.US, "%5d m", k * 500);
         }
     }
 
@@ -440,6 +749,28 @@ class PaceBoatGame extends GameView {
             analysisProjected[k] = false;
             analysisPreStart[k] = false;
         }
+        // The camera and everything left on the water start fresh with the race.
+        camPpm = 0f;
+        punch = 0f;
+        punchV = 0f;
+        flash = 0f;
+        cheerBoost = 0f;
+        lastState = State.READY;
+        launchM = Double.NaN;
+        youSurge = 0f;
+        youTilt = 0f;
+        leadPop = 0f;
+        for (int k = 0; k < PUDDLES; k++) {
+            pudAge[k] = -1f;
+        }
+        for (int k = 0; k < TRAILS; k++) {
+            trAge[k] = -1f;
+        }
+        for (int i = 0; i < MAX_CREWS; i++) {
+            passPop[i] = 0f;
+            crewSurge[i] = 0f;
+        }
+        targetCrewShown = -1;
     }
 
     /**
@@ -611,8 +942,15 @@ class PaceBoatGame extends GameView {
     }
 
     protected String crewLabel(int i) {
-        return "PACE BOAT  " + PersonalBests.formatPace(targetPaceSec);
+        if (paceLabelText == null || paceLabelFor != targetPaceSec) {
+            paceLabelFor = targetPaceSec;
+            paceLabelText = "PACE BOAT  " + PersonalBests.formatPace(targetPaceSec);
+        }
+        return paceLabelText;
     }
+
+    private String paceLabelText;
+    private float paceLabelFor;
 
     protected int crewColor(int i) {
         return BLUE;
@@ -660,7 +998,19 @@ class PaceBoatGame extends GameView {
     }
 
     protected String rightHudValue() {
-        return PersonalBests.formatPace(targetPaceSec);
+        if (targetPaceText == null || targetPaceFor != targetPaceSec) {
+            targetPaceFor = targetPaceSec;
+            targetPaceText = PersonalBests.formatPace(targetPaceSec);
+        }
+        return targetPaceText;
+    }
+
+    private String targetPaceText;
+    private float targetPaceFor;
+
+    /** {@link #pace(double)} kept per whole second, for subclasses that show a crew's pace each frame. */
+    protected final String paceText(double mps) {
+        return paceC(mps);
     }
 
     protected String rightHudCaption() {
@@ -715,7 +1065,17 @@ class PaceBoatGame extends GameView {
     }
 
     private float laneY(float lanePos, float waterTop, float waterBottom) {
-        return waterTop + (waterBottom - waterTop) * (0.14f + 0.24f * lanePos);
+        return waterTop + (waterBottom - waterTop) * (LANE_FIRST + LANE_STEP * lanePos);
+    }
+
+    /**
+     * The water runs from under the HUD band to the near bank's crowd, which took over the flat
+     * grass that used to fill the bottom third. Touch reads the same numbers, so a tap lands in
+     * the lane it is drawn in.
+     */
+    private void layout(float h) {
+        layTop = h * 0.30f;
+        layBottom = Math.max(h * 0.62f, h - dp(118f));
     }
 
     /** Move into {@code lane}; a crew already there takes the one you left. */
@@ -834,12 +1194,12 @@ class PaceBoatGame extends GameView {
                 syncHandicap();
                 return true;
             }
-            float h = getHeight();
-            float waterTop = h * 0.30f;
-            float waterBottom = h * 0.78f;
+            layout(getHeight());
+            float waterTop = layTop;
+            float waterBottom = layBottom;
             float y = event.getY();
-            if (y > waterTop && y < waterBottom + dp(20f)) {
-                float pos = ((y - waterTop) / (waterBottom - waterTop) - 0.14f) / 0.24f;
+            if (y > waterTop && y < waterBottom) {
+                float pos = ((y - waterTop) / (waterBottom - waterTop) - LANE_FIRST) / LANE_STEP;
                 changeLane(Math.round(pos));
                 return true;
             }
@@ -856,8 +1216,11 @@ class PaceBoatGame extends GameView {
         if (w == 0 || h == 0) {
             return;
         }
+        // The race logic keeps the frame's own dt, exactly as before; only the drawing is clamped.
+        float vdt = Math.min(Math.max(dt, 0f), 0.05f);
         int crews = Math.min(MAX_CREWS, crewCount());
         float speed = boat.value();
+        ensureCourseLabels();
 
         // The handle sensor steers across lanes: a firm tilt moves one lane, then re-arms at centre.
         if (hasSteering()) {
@@ -879,60 +1242,143 @@ class PaceBoatGame extends GameView {
         }
 
         float hudH = h * 0.30f;
-        float waterTop = hudH;
-        float waterBottom = h * 0.78f;
-        float ppm = w / 60f;   // 60 metres across the screen
-
+        layout(h);
+        float waterTop = layTop;
+        float waterBottom = layBottom;
+        float span = waterBottom - waterTop;
         float bankTop = waterTop - dp(46f);
         double you = raceDistance();
-        drawSky(c, w, bankTop, you, ppm);
-        river.advance(state == State.RACING ? speed : 0f, dt, ppm);
-        river.drawWater(c, waterTop, waterBottom, w);
-        float span = waterBottom - waterTop;
-        scenery.drawBank(c, w, bankTop, waterTop, you, ppm, sessionSeconds, cheer);
-        // After the bank, which lays its reflection on the far water: the sun's glints sit on top.
-        drawWaterLight(c, w, waterTop, waterBottom, laneY(youLanePos, waterTop, waterBottom));
-        for (int b = 0; b < LANES - 1; b++) {
-            scenery.drawBuoys(c, w, waterTop + span * (0.26f + 0.24f * b), you, ppm, sessionSeconds, 10f);
-        }
-        scenery.drawWaterLife(c, w, waterTop, waterBottom, you, ppm, sessionSeconds);
-        drawLaneWater(c, w, waterTop, waterBottom, you, ppm, dt);
-        drawNearShore(c, w, h, waterBottom, you, ppm);
-        fx.step(dt, dp(260f));
-
         int lead = leadingCrew();
         double gap = raceDistance() - crewDistance(lead);
-        float yourX = w * 0.38f;
-        float boatLen = dp(140f);
-        float laneYou = laneY(youLanePos, waterTop, waterBottom);
 
-        for (int mark = 250; mark < raceMeters; mark += 250) {
-            float mx = yourX + (float) (mark - you) * ppm;
-            if (mx > -dp(40f) && mx < w + dp(40f)) {
-                if (mark % 500 == 0) {
-                    // A split marker: a gold timing line across every lane.
-                    scenePaint.setColor(0x66F5C518);
-                    scenePaint.setStrokeWidth(dp(2f));
-                    for (float y = waterTop; y < waterBottom; y += dp(14f)) {
-                        c.drawLine(mx, y, mx, Math.min(waterBottom, y + dp(8f)), scenePaint);
-                    }
-                }
-                scenery.drawBoard(c, mx, waterTop, (raceMeters - mark) + " m", boardText);
+        // The line: a flash, a punch-in, the crowd up on its feet - and the result card waits a
+        // beat so the crossing itself is seen.
+        if (lastState == State.RACING && state == State.FINISHED) {
+            finishShownAt = sessionSeconds + 1.1;
+            flash = 1f;
+            punchV += 2.2f;
+            shake.kick(dp(9f));
+            cheerBoost = 1f;
+            callout = resultWon ? "WINNER!" : placeText(finishPlace) + " PLACE";
+            calloutColor = resultWon ? WARN : BAD;
+            calloutUntil = sessionSeconds + 1.2;
+            if (resultWon) {
+                crowdConfetti(w, waterBottom, 70, youDrawX);
             }
         }
-        float finishX = yourX + boatLen / 2f + (float) (raceMeters - you) * ppm;
-        if (finishX < w + dp(40f)) {
-            scenery.drawFinishLine(c, finishX, waterTop, waterBottom, sessionSeconds);
+        lastState = state;
+        if (calloutUntil != calloutShownUntil) {
+            calloutShownUntil = calloutUntil;
+            calloutAt = sessionSeconds;
         }
 
-        // Who leads the field, and the callout when that changes hands.
+        updateCamera(w, vdt, crews, you, speed);
+        float ppm = camPpm * (1f + punch);
+        float L = BOAT_M * ppm;
+        boatPx = L;
+        double leftM = camCentre - (w * 0.5) / ppm;
+        float flowing = state == State.READY ? 0f : speed;
+        streamPx = flowing * ppm;
+        shake.step(vdt);
+        flash = Math.max(0f, flash - vdt * 1.6f);
+        cheerBoost = Math.max(0f, cheerBoost - vdt * 0.35f);
+        leadPop = Math.max(0f, leadPop - vdt * 1.4f);
+        for (int i = 0; i < crews; i++) {
+            passPop[i] = Math.max(0f, passPop[i] - vdt * 1.6f);
+        }
+
+        // ---- Your stroke, as the boat feels it ----
+        float ph = strokePhase();
+        float moving = Math.min(1f, flowing / 2f);
+        float wattsNow = status == null ? 0f : status.watts;
+        float effortRaw = (float) Math.min(1.6, wattsNow / Math.max(1.0, profile.typicalWatts()));
+        youDriveFx += (effortRaw - youDriveFx) * Math.min(1f, vdt * 2f);
+        boolean drive = ph > lastPhase + 0.0005f || (ph >= 0.999f && inDrive);
+        float laneYou = laneY(youLanePos, waterTop, waterBottom);
+        float bowX = (float) (w * 0.5 + (you - camCentre) * ppm);
+        // Forward on the drive, checked on the recovery: the boat moves against the water that the
+        // camera holds steady, so the run of the boat is something you watch.
+        youSurge += (L * SURGE * (ph - 0.4f) * moving - youSurge) * Math.min(1f, vdt * 14f);
+        youTilt += (-3.2f * ph * moving - youTilt) * Math.min(1f, vdt * 10f);
+        youDrawX = bowX + youSurge - L / 2f;
+        youDrawY = laneYou + (float) Math.sin(sessionSeconds * 2.1) * dp(1.2f);
+        lastYouX = youDrawX;
+        lastYouY = youDrawY;
+        if (drive && !inDrive && moving > 0.2f) {
+            lastCatchAt = sessionSeconds;
+            catchSplash(youDrawX, youDrawY, L, 0.7f + 0.6f * Math.min(1f, youDriveFx), 0xEEDDF2FF);
+        }
+        if (!drive && inDrive && moving > 0.2f) {
+            leavePuddles(you, youLanePos, 1f);
+        }
+        if (drive && moving > 0.2f && state != State.FINISHED) {
+            bladeSpray(youDrawX, youDrawY, L, ph, vdt * 34f * (0.4f + Math.min(1.2f, youDriveFx)));
+        }
+        inDrive = drive;
+        lastPhase = ph;
+        if (youLanePrev >= 0f && Math.abs(youLanePrev - youLanePos) > 0.02f) {
+            // Cutting across the water: spray off the side you are moving toward.
+            float dir = youLane > youLanePos ? 1f : -1f;
+            if (Math.random() < vdt * 30) {
+                fx.spawn(youDrawX + (float) (Math.random() - 0.3) * L * 0.5f, youDrawY + dir * L * 0.08f,
+                        -streamPx * 0.8f, dir * dp(60f) - dp(30f), 0.5f, dp(2.6f), 0xCCDDF2FF, true);
+            }
+        }
+        youLanePrev = youLanePos;
+        trailTick(MAX_CREWS, you, youLanePos, flowing, vdt);
+
+        // ---- The crews, each rowing to its own rhythm ----
+        for (int i = 0; i < crews; i++) {
+            float cs = crewSpeed(i);
+            float prevF = (float) frac(crewStrokeAngle[i] / (2 * Math.PI));
+            if (cs > 0.3f) {
+                crewStrokeAngle[i] += dt * 2 * Math.PI * crewStrokeRate(i) / 60.0;
+            }
+            float f = (float) frac(crewStrokeAngle[i] / (2 * Math.PI));
+            float cph = crewPhase(f);
+            crewPhasePrev[i] = cph;
+            double d = crewDistance(i);
+            float cbow = (float) (w * 0.5 + (d - camCentre) * ppm);
+            float cmove = Math.min(1f, cs / 2f);
+            crewSurge[i] += (L * SURGE * (cph - 0.4f) * cmove - crewSurge[i]) * Math.min(1f, vdt * 14f);
+            crewX[i] = cbow + crewSurge[i] - L / 2f;
+            float laneC = laneY(crewLanePos[i], waterTop, waterBottom);
+            crewDrawY[i] = crewIsRecording(i)
+                    ? laneC + (float) Math.sin(sessionSeconds * 1.6 + i * 2.0) * dp(1.4f)
+                    : laneC + (float) Math.sin(sessionSeconds * 2.1 + i * 1.3) * dp(1.2f);
+            boolean onScreen = crewX[i] > -L * 0.6f && crewX[i] < w + L * 0.6f;
+            if (cs > 0.3f && onScreen && !crewIsRecording(i)) {
+                if (f < prevF) {
+                    catchSplash(crewX[i], crewDrawY[i], L, 0.7f, 0xCCDDF2FF);
+                }
+                if (prevF < 0.33f && f >= 0.33f) {
+                    leavePuddles(d, crewLanePos[i], 0.85f);
+                }
+                if (f < 0.33f) {
+                    bladeSpray(crewX[i], crewDrawY[i], L, cph, vdt * 16f);
+                }
+            }
+            if (!crewIsRecording(i)) {
+                trailTick(i, d, crewLanePos[i], cs, vdt);
+            }
+        }
+
+        // ---- Who leads, and the moment that changes hands ----
         int leader = state != State.RACING ? 0 : gap >= 0 ? 1 : -1;
         if (state == State.RACING && lastLeader != 0 && leader != lastLeader && Math.abs(gap) > 0.5) {
             callout = leader > 0 ? "YOU TAKE THE LEAD!" : "YOU'VE BEEN PASSED";
             calloutColor = leader > 0 ? ACCENT : BAD;
             calloutUntil = sessionSeconds + 1.8;
             if (leader > 0) {
-                fx.burst(yourX, laneYou, 30, dp(170f), 0.9f, dp(3f), 0xFFF5C518, true);
+                fx.burst(youDrawX + L * 0.3f, youDrawY, 34, dp(220f), 0.9f, dp(3.4f), 0xFFF5C518, true);
+                punchV += 1.4f;
+                shake.kick(dp(5f));
+                cheerBoost = 1f;
+                leadPop = 1f;
+                crowdConfetti(w, waterBottom, 34, youDrawX);
+            } else {
+                punchV -= 0.8f;
+                shake.kick(dp(3.5f));
             }
         }
         if (state == State.RACING && Math.abs(gap) > 0.5) {
@@ -941,90 +1387,148 @@ class PaceBoatGame extends GameView {
         float cheerTarget = sprinting ? 1f : state == State.RACING ? (gap >= 0 ? 1f : 0.25f)
                 : state == State.FINISHED && resultWon ? 1f : 0.1f;
         cheer += (cheerTarget - cheer) * Math.min(1f, 2f * dt);
-        lastYouX = yourX;
-        lastYouY = laneYou;
+        float crowdUp = Math.min(1f, cheer + cheerBoost);
 
-        // The crews, each at its own gap and rowing to its own rhythm.
+        // ---- The world, under one camera ----
+        c.drawColor(0xFF0A1522);
+        c.save();
+        c.translate(shake.dx, shake.dy);
+        drawSky(c, w, bankTop, leftM, ppm);
+        river.advance(flowing, dt, ppm);
+        river.drawWater(c, waterTop, waterBottom, w);
+        // The far bank streams a little faster than strict parallax would give it, so the speed
+        // reads in the crowd and the trees as well as in the water.
+        scenery.drawBank(c, w, bankTop, waterTop, leftM * 1.25, ppm, sessionSeconds, crowdUp);
+        drawWaterLight(c, w, waterTop, waterBottom, laneYou);
+        for (int b = 0; b < LANES; b++) {
+            drawBuoyLine(c, w, laneY(b + 0.5f, waterTop, waterBottom), leftM, ppm);
+        }
+        scenery.drawWaterLife(c, w, waterTop, waterBottom, leftM, ppm, sessionSeconds);
+        drawLaneWater(c, w, waterTop, waterBottom, leftM, ppm, dt);
+        drawWakeTrails(c, w, L, waterTop, waterBottom, vdt);
+        drawPuddles(c, w, L, waterTop, waterBottom, vdt);
+        drawCourse(c, w, waterTop, waterBottom, ppm);
+
+        int target = gapTarget(crews, you, w, L);
+        if (target >= 0) {
+            drawGapLines(c, target, L, waterTop, waterBottom);
+        }
+
+        // Boats far lane first, so a nearer boat's oars pass over a farther one's.
+        int n = 0;
         for (int i = 0; i < crews; i++) {
-            float laneC = laneY(crewLanePos[i], waterTop, waterBottom);
-            double cGap = crewDistance(i) - you;
-            float targetX = yourX + (float) cGap * ppm;
-            float clampedX = Math.max(dp(40f), Math.min(w - dp(40f), targetX));
-            crewX[i] += (clampedX - crewX[i]) * Math.min(1f, 6f * dt);
-            if (crewX[i] == 0f) {
-                crewX[i] = clampedX;
+            drawOrder[n++] = i;
+        }
+        drawOrder[n++] = -1;
+        for (int a = 1; a < n; a++) {
+            int v = drawOrder[a];
+            float key = v < 0 ? youLanePos : crewLanePos[v];
+            int b = a - 1;
+            while (b >= 0 && (drawOrder[b] < 0 ? youLanePos : crewLanePos[drawOrder[b]]) > key) {
+                drawOrder[b + 1] = drawOrder[b];
+                b--;
+            }
+            drawOrder[b + 1] = v;
+        }
+        for (int k = 0; k < n; k++) {
+            int i = drawOrder[k];
+            if (i < 0) {
+                drawBoatAt(c, -1, youDrawX, youDrawY, L, youTilt, 1f + 0.05f * ph * moving, ph, ACCENT,
+                        flowing, false, vdt, gap >= 0 && state == State.RACING);
+                continue;
+            }
+            if (crewX[i] < -L * 0.6f || crewX[i] > w + L * 0.6f) {
+                continue;
             }
             float cs = crewSpeed(i);
-            if (cs > 0.3f) {
-                double before = crewStrokeAngle[i];
-                crewStrokeAngle[i] += dt * 2 * Math.PI * crewStrokeRate(i) / 60.0;
-                // A splash at each of its catches, so a crew visibly rows rather than slides.
-                if (Math.floor(before / (2 * Math.PI)) != Math.floor(crewStrokeAngle[i] / (2 * Math.PI))
-                        && targetX == clampedX && !crewIsRecording(i)) {
-                    for (int k = 0; k < 6; k++) {
-                        fx.spawn(crewX[i] + (float) (Math.random() - 0.5) * dp(20f),
-                                laneC + (k & 1) * dp(44f) - dp(22f), (float) (Math.random() - 0.7) * dp(50f),
-                                -dp(30f) - (float) Math.random() * dp(50f), 0.6f, dp(2.6f), 0xCCDDF2FF, true);
-                    }
-                }
-            }
-            // A recording drifts a little on the water it no longer feels.
-            float boatY = crewIsRecording(i)
-                    ? laneC + (float) Math.sin(sessionSeconds * 1.6 + i * 2.0) * dp(1.4f) : laneC;
-            drawCrewUnder(c, i, crewX[i], boatY, boatLen, cs, dt);
-            river.setStrokePhase((float) (0.5 + 0.5 * Math.sin(crewStrokeAngle[i])));
-            river.drawBoat(c, crewX[i], boatY, boatLen, crewColor(i), cs, crewIsRecording(i));
-            drawCrewOver(c, i, crewX[i], boatY, boatLen, cs);
-            if (targetX != clampedX) {
-                // Off the edge: an arrow says which way and how far.
-                String far = String.format(java.util.Locale.US, "%s %.0f m",
-                        targetX > clampedX ? "→" : "←", Math.abs(cGap));
-                bold(c, far, targetX > clampedX ? w - dp(14f) : dp(70f), laneC - dp(22f), 13f,
-                        crewColor(i), targetX > clampedX ? Paint.Align.RIGHT : Paint.Align.LEFT);
-            }
+            float cph = crewPhasePrev[i];
+            float cm = Math.min(1f, cs / 2f);
+            drawBoatAt(c, i, crewX[i], crewDrawY[i], L, -2.6f * cph * cm, 1f + 0.04f * cph * cm, cph,
+                    crewColor(i), cs, crewIsRecording(i), vdt, false);
         }
-        river.bowSpray(yourX + boatLen / 2f, laneYou, speed, dt);
-        // The hero: a soft accent pool on the water under the hull (RiverRenderer casts the shadow).
-        Fx.glow(c, yourX, laneYou, dp(84f), 0x2235D0BA);
-        // Your own oars follow your own stroke, set here rather than inherited.
-        river.setStrokePhase(strokePhase());
-        river.drawBoat(c, yourX, laneYou, boatLen, ACCENT, speed, false);
-        drawMates(c, yourX, laneYou);
-        river.drawSpray(c);
-        Fx.glow(c, yourX, laneYou, dp(50f), 0x2A35D0BA);
-
-        if (gap >= 0 && state == State.RACING) {
-            Fx.glow(c, yourX, laneYou, dp(90f), 0x40F5C518);
-        }
-        fx.draw(c);
-        // Name plates: a pill under each label, sized from the width measured last frame.
-        float youTagY = laneYou + dp(36f);
-        namePlate(c, yourX, youTagY, youLabelW, 0xD00A1A1E, ACCENT, false);
-        bold(c, "YOU", yourX, youTagY, 11f, ACCENT, Paint.Align.CENTER);
-        youLabelW = textPaint.measureText("YOU");
+        // Everything a label must keep off: each hull with its full oar sweep and bow wave.
+        obN = 0;
         for (int i = 0; i < crews; i++) {
-            float laneC = laneY(crewLanePos[i], waterTop, waterBottom);
+            addBoatObstacle(crewX[i], crewDrawY[i], L);
+        }
+        addBoatObstacle(youDrawX, youDrawY, L);
+        drawLaunch(c, w, L, you, flowing, vdt, waterTop, waterBottom);
+        river.bowSpray(youDrawX + L / 2f, youDrawY, flowing, dt);
+        river.drawSpray(c);
+        drawNearShore(c, w, h, waterBottom, leftM, ppm, youDrawX, crowdUp);
+        fx.step(vdt, dp(260f));
+        fx.draw(c);
+        if (target >= 0) {
+            drawGapLabel(c, target, you, L, w, waterTop, waterBottom, vdt);
+        }
+
+        // Name plates trail each boat on its own lane line, like a broadcast tracker: clear of the
+        // lanes either side, and never on top of the hull they name.
+        float youTagY = youDrawY + dp(6f);
+        float youWant = plateX(youDrawX, youTagY, L, youLabelW, w);
+        youPlateAt = youPlateAt < -9000f || Math.abs(youWant - youPlateAt) > L * 1.5f
+                ? youWant : youPlateAt + (youWant - youPlateAt) * Math.min(1f, vdt * 12f);
+        float youTagX = youPlateAt;
+        if (leadPop > 0f) {
+            float s = 1f + 0.4f * leadPop;
+            c.save();
+            c.scale(s, s, youTagX, youTagY - dp(5f));
+        }
+        namePlate(c, youTagX, youTagY, youLabelW, 0xF00A1A1E, ACCENT, false);
+        bold(c, "YOU", youTagX, youTagY, 13f, ACCENT, Paint.Align.CENTER);
+        youLabelW = textPaint.measureText("YOU");
+        if (leadPop > 0f) {
+            c.restore();
+        }
+        addObstacle(youTagX - youLabelW / 2f - dp(10f), youTagY - dp(15f), youTagX + youLabelW / 2f + dp(10f),
+                youTagY + dp(5f));
+        for (int i = 0; i < crews; i++) {
             String tagText = crewLabel(i);
-            float lx = Math.max(dp(130f), Math.min(w - dp(110f), crewX[i]));
-            float ly = laneC - dp(24f);
+            float ly = crewDrawY[i] + dp(6f);
+            float want = plateX(crewX[i], ly, L, crewLabelW[i], w);
+            plateAt[i] = plateAt[i] < -9000f || Math.abs(want - plateAt[i]) > L * 1.5f
+                    ? want : plateAt[i] + (want - plateAt[i]) * Math.min(1f, vdt * 12f);
+            float lx = plateAt[i];
             int col = crewColor(i);
             boolean ghost = crewIsRecording(i);
+            boolean pop = passPop[i] > 0f;
+            if (pop) {
+                float s = 1f + 0.35f * passPop[i];
+                c.save();
+                c.scale(s, s, lx, ly - dp(5f));
+            }
             if (ghost) {
                 // A recording's plate is see-through with a broken edge, like the boat it names.
                 namePlate(c, lx, ly, crewLabelW[i], (0x2E << 24) | (col & 0x00FFFFFF), col, true);
             } else {
-                namePlate(c, lx, ly, crewLabelW[i], 0xB80A111C, col, false);
+                namePlate(c, lx, ly, crewLabelW[i], 0xF00A111C, pop ? (passGood[i] ? ACCENT : BAD) : col, false);
             }
             label(c, tagText, lx, ly, 11f, ghost ? ghostInk(col) : col, Paint.Align.CENTER);
             crewLabelW[i] = dimPaint.measureText(tagText);
+            if (pop) {
+                c.restore();
+            }
+            addObstacle(lx - crewLabelW[i] / 2f - dp(10f), ly - dp(15f), lx + crewLabelW[i] / 2f + dp(10f), ly + dp(5f));
+            float laneC = crewDrawY[i];
+            if (crewX[i] + L / 2f < 0f || crewX[i] - L / 2f > w) {
+                // Off the edge: an arrow says which way and how far.
+                boolean right = crewX[i] > w;
+                bold(c, arrow(right, Math.abs(crewDistance(i) - you)), right ? w - dp(14f) : dp(74f),
+                        laneC - dp(22f), 14f, col, right ? Paint.Align.RIGHT : Paint.Align.LEFT);
+            }
         }
         drawBubble(c, w, waterTop, waterBottom);
-        drawMateBubble(c, yourX, laneYou);
+        drawMateBubble(c, youDrawX, youDrawY);
+        c.restore();
+
+        if (flash > 0f) {
+            scenePaint.setStyle(Paint.Style.FILL);
+            scenePaint.setColor(((int) (150 * flash * flash) << 24) | 0x00FFFFFF);
+            c.drawRect(0, waterTop - dp(60f), w, waterBottom, scenePaint);
+        }
         drawLaneTags(c, waterTop, waterBottom);
         if (sessionSeconds < calloutUntil) {
-            float cy = waterTop + span * 0.5f;
-            bold(c, callout, w / 2f + dp(2f), cy + dp(3f), 30f, 0xA0000000, Paint.Align.CENTER);
-            bold(c, callout, w / 2f, cy, 30f, calloutColor, Paint.Align.CENTER);
+            drawCallout(c, w, waterTop, waterBottom, vdt);
         }
         if (sprinting && state == State.RACING) {
             drawSprintWater(c, w, waterTop, waterBottom, speed);
@@ -1050,19 +1554,832 @@ class PaceBoatGame extends GameView {
             c.drawCircle(w * pct, waterTop, dp(3.5f), scenePaint);
         }
 
-        if (state == State.FINISHED && finishPage == 1) {
-            drawSplitAnalysis(c, w, h, dt);
-        } else if (state == State.FINISHED) {
-            drawFinish(c, w, h, dt);
-            if (resultWon) {
+        if (state == State.FINISHED && sessionSeconds >= finishShownAt) {
+            float in = (float) Math.min(1.0, (sessionSeconds - finishShownAt) / 0.45);
+            float ease = 1f - (1f - in) * (1f - in) * (1f - in);
+            overlayAlpha = (int) (255 * ease);
+            if (finishPage == 1) {
+                overlayAlpha = 255;
+                drawSplitAnalysis(c, w, h, dt);
+            } else {
+                // The card drops in from above and settles.
+                c.save();
+                c.translate(0f, -(1f - ease) * h * 0.25f);
+                drawFinish(c, w, h, dt);
+                c.restore();
+            }
+            if (resultWon && finishPage == 0) {
                 if (Math.random() < 0.8) {
                     fx.spawn((float) Math.random() * w, -dp(10f), (float) (Math.random() - 0.5) * dp(80f),
                             dp(40f), 3f, dp(3.5f), CONFETTI[(int) (Math.random() * CONFETTI.length)], true);
                 }
                 fx.draw(c);
             }
-        } else {
+        } else if (state != State.FINISHED) {
             lastLeader = state == State.READY ? 0 : lastLeader;
+        }
+    }
+
+    /* ---------- the 3.27.0 camera and the motion on the water ---------- */
+
+    /**
+     * A broadcast camera: frames you and every crew within {@link #FRAME_METRES}, zooming in while
+     * the race is tight and out when someone breaks away, with a little look-ahead at speed. It is
+     * held as an offset from your bow so following you never lags; only the framing eases. Purely
+     * visual - nothing in the race reads it.
+     */
+    private void updateCamera(float w, float dt, int crews, double you, float speed) {
+        double lo = you - BOAT_M;
+        double hi = you;
+        for (int i = 0; i < crews; i++) {
+            double d = crewDistance(i);
+            if (Math.abs(d - you) < FRAME_METRES) {
+                lo = Math.min(lo, d - BOAT_M);
+                hi = Math.max(hi, d);
+            }
+        }
+        double spanM = hi - lo + 12.0;
+        float max = dp(PPM_MAX) * (sprinting ? 1.06f : 1f);
+        float target = (float) Math.max(dp(PPM_MIN), Math.min(max, w * 0.92 / spanM));
+        double centre = (lo + hi) * 0.5 + Math.min(2.5, speed * 0.5);
+        double room = w * 0.5 / target * 0.62;
+        double youMid = you - BOAT_M * 0.5;
+        centre = Math.max(youMid - room, Math.min(youMid + room, centre));
+        double off = centre - you;
+        if (camPpm <= 0f || w != w0) {
+            w0 = w;
+            camPpm = target;
+            camOff = off;
+        }
+        camOff += (off - camOff) * Math.min(1.0, dt * 1.2);
+        camPpm += (target - camPpm) * Math.min(1f, dt * 0.9f);
+        // The punch: a damped spring, so an event zooms in, overshoots a touch and settles.
+        float acc = -70f * punch - 11f * punchV;
+        punchV += acc * dt;
+        punch += punchV * dt;
+        punch = Math.max(-0.12f, Math.min(0.25f, punch));
+        camCentre = you + camOff;
+    }
+
+    private float sxM(double metres, float w, float ppm) {
+        return (float) (w * 0.5 + (metres - camCentre) * ppm);
+    }
+
+    /** A rival's stroke from its own clock: a third of the cycle driving, two thirds recovering. */
+    private static float crewPhase(float f) {
+        if (f < 0.33f) {
+            float u = f / 0.33f;
+            return u * u * (3f - 2f * u);
+        }
+        float u = (f - 0.33f) / 0.67f;
+        return 1f - u * u * (3f - 2f * u);
+    }
+
+    /** Where a blade tip is, in boat space, at stroke {@code s}: RiverRenderer's own oar geometry. */
+    private static float tipX(float s, float len) {
+        double a = Math.toRadians(55 - 95 * s);
+        return -len * 0.025f + (float) Math.sin(a) * len * 0.46f;
+    }
+
+    private static float tipY(float s, float len) {
+        double a = Math.toRadians(55 - 95 * s);
+        return (len * 0.121f + (float) Math.cos(a) * 0.55f * len * 0.46f) * SQUASH;
+    }
+
+    /** White water thrown up as both blades go in. */
+    private void catchSplash(float cx, float cy, float len, float power, int col) {
+        float tx = cx + tipX(0.02f, len);
+        float ty = tipY(0.02f, len);
+        int count = (int) (7 + 8 * power);
+        for (int side = -1; side <= 1; side += 2) {
+            for (int k = 0; k < count; k++) {
+                fx.spawn(tx + (float) (Math.random() - 0.5) * len * 0.06f, cy + side * ty,
+                        -streamPx * 0.85f + (float) (Math.random() - 0.5) * dp(70f),
+                        -dp(50f) - (float) Math.random() * dp(90f) * power, 0.75f,
+                        dp(2.4f) + (float) Math.random() * dp(2f), col, true);
+            }
+        }
+    }
+
+    /** Spray off the blades as they are pulled through, thicker the harder the drive. */
+    private void bladeSpray(float cx, float cy, float len, float s, float expected) {
+        int count = (int) expected + (Math.random() < expected - (int) expected ? 1 : 0);
+        for (int k = 0; k < count; k++) {
+            int side = (k & 1) == 0 ? 1 : -1;
+            fx.spawn(cx + tipX(s, len) + (float) (Math.random() - 0.5) * len * 0.04f,
+                    cy + side * tipY(s, len), -streamPx * 0.9f - dp(40f) - (float) Math.random() * dp(60f),
+                    -dp(30f) - (float) Math.random() * dp(50f), 0.55f, dp(2f) + (float) Math.random() * dp(1.5f),
+                    0xBFDCEBF7, true);
+        }
+    }
+
+    /** The two swirls the blades leave where they come out, anchored to the course. */
+    private void leavePuddles(double bowMetres, float lanePos, float size) {
+        double m = bowMetres - BOAT_M * (0.5 + 0.32);
+        for (int side = -1; side <= 1; side += 2) {
+            int k = pudNext;
+            pudNext = (pudNext + 1) % PUDDLES;
+            pudM[k] = m;
+            pudLane[k] = lanePos;
+            pudSide[k] = side * 0.22f;
+            pudAge[k] = 0f;
+            pudSize[k] = size;
+        }
+    }
+
+    private void drawPuddles(Canvas c, float w, float len, float top, float bottom, float dt) {
+        scenePaint.setStrokeCap(Paint.Cap.ROUND);
+        for (int k = 0; k < PUDDLES; k++) {
+            if (pudAge[k] < 0f) {
+                continue;
+            }
+            pudAge[k] += dt;
+            float life = pudAge[k] / 7f;
+            if (life >= 1f) {
+                pudAge[k] = -1f;
+                continue;
+            }
+            float x = sxM(pudM[k], w, camPpm * (1f + punch));
+            if (x < -len * 0.3f || x > w + len * 0.3f) {
+                continue;
+            }
+            float y = laneY(pudLane[k], top, bottom) + pudSide[k] * len;
+            float r = len * pudSize[k] * (0.035f + 0.05f * (float) Math.sqrt(life));
+            float fade = 1f - life;
+            // A dark swirl where the blade turned the water over, and a white rim spreading from it.
+            scenePaint.setStyle(Paint.Style.FILL);
+            scenePaint.setColor(((int) (70 * fade) << 24) | 0x00061524);
+            c.drawOval(x - r * 0.7f, y - r * 0.3f, x + r * 0.7f, y + r * 0.3f, scenePaint);
+            scenePaint.setStyle(Paint.Style.STROKE);
+            scenePaint.setStrokeWidth(Math.max(dp(1.4f), len * 0.009f));
+            scenePaint.setColor(((int) (170 * fade) << 24) | 0x00DCEBF7);
+            c.drawOval(x - r, y - r * 0.42f, x + r, y + r * 0.42f, scenePaint);
+            if (life < 0.4f) {
+                scenePaint.setColor(((int) (200 * (1f - life / 0.4f)) << 24) | 0x00FFFFFF);
+                c.drawOval(x - r * 0.45f, y - r * 0.2f, x + r * 0.45f, y + r * 0.2f, scenePaint);
+            }
+        }
+        scenePaint.setStyle(Paint.Style.FILL);
+        scenePaint.setStrokeCap(Paint.Cap.BUTT);
+    }
+
+    /** Drops a puff of wake at a boat's stern every tenth of a second; it stays where it was made. */
+    private void trailTick(int slot, double bowMetres, float lanePos, float speed, float dt) {
+        if (speed < 0.6f) {
+            return;
+        }
+        trailClock[slot] += dt;
+        float every = slot == MAX_CREWS ? 0.09f : 0.14f;
+        if (trailClock[slot] < every) {
+            return;
+        }
+        trailClock[slot] = 0f;
+        int k = trNext;
+        trNext = (trNext + 1) % TRAILS;
+        trM[k] = bowMetres - BOAT_M * 0.93;
+        trLane[k] = lanePos;
+        trAge[k] = 0f;
+        trPower[k] = Math.min(1f, speed / 4f);
+    }
+
+    private void drawWakeTrails(Canvas c, float w, float len, float top, float bottom, float dt) {
+        scenePaint.setStyle(Paint.Style.STROKE);
+        scenePaint.setStrokeCap(Paint.Cap.ROUND);
+        float ppm = camPpm * (1f + punch);
+        for (int k = 0; k < TRAILS; k++) {
+            if (trAge[k] < 0f) {
+                continue;
+            }
+            trAge[k] += dt;
+            float life = trAge[k] / 2.6f;
+            if (life >= 1f) {
+                trAge[k] = -1f;
+                continue;
+            }
+            float x = sxM(trM[k], w, ppm);
+            if (x < -len || x > w + len) {
+                continue;
+            }
+            float y = laneY(trLane[k], top, bottom);
+            float spread = len * (0.05f + 0.17f * (float) Math.sqrt(life)) * SQUASH;
+            int a = (int) (150 * trPower[k] * (1f - life));
+            scenePaint.setColor((a << 24) | 0x00CFE4F5);
+            scenePaint.setStrokeWidth(Math.max(dp(1.5f), len * 0.012f * (1f - life * 0.5f)));
+            float seg = len * 0.07f;
+            c.drawLine(x, y - spread, x - seg, y - spread - seg * 0.25f, scenePaint);
+            c.drawLine(x, y + spread, x - seg, y + spread + seg * 0.25f, scenePaint);
+            if (life < 0.35f) {
+                scenePaint.setColor(((int) (110 * trPower[k] * (1f - life / 0.35f)) << 24) | 0x00EAF4FB);
+                c.drawLine(x, y, x - seg * 1.2f, y, scenePaint);
+            }
+        }
+        scenePaint.setStyle(Paint.Style.FILL);
+        scenePaint.setStrokeCap(Paint.Cap.BUTT);
+    }
+
+    /**
+     * One boat at its place on the course, flattened to the camera's angle, tilting bow-up and
+     * stretching a little on the drive. {@code i} is the crew, or -1 for you.
+     */
+    private void drawBoatAt(Canvas c, int i, float cx, float cy, float len, float tilt, float stretch, float phase,
+                            int color, float speed, boolean ghost, float dt, boolean leading) {
+        c.save();
+        c.translate(cx, cy);
+        c.rotate(tilt);
+        c.scale(stretch, SQUASH);
+        if (i >= 0) {
+            drawCrewUnder(c, i, len, speed, dt, cx, cy);
+        } else {
+            // The hero: an accent pool on the water, gold while you lead.
+            Fx.glow(c, 0f, 0f, qr(len * 0.42f), 0x2635D0BA);
+            if (leading) {
+                Fx.glow(c, 0f, 0f, qr(len * 0.46f), 0x38F5C518);
+            }
+        }
+        drawBowWave(c, len, speed, phase, ghost ? 0.4f : 1f);
+        river.setStrokePhase(phase);
+        river.drawBoat(c, 0f, 0f, len, color, speed, ghost);
+        if (i >= 0) {
+            drawCrewOver(c, i, len, speed);
+        } else {
+            drawMates(c, len, phase);
+        }
+        c.restore();
+    }
+
+    /** Glow radii in steps, so a zooming camera reuses Fx's cached gradients instead of making new ones. */
+    private float qr(float r) {
+        float step = dp(8f);
+        return Math.max(step, Math.round(r / step) * step);
+    }
+
+    /** The bow wave: a white moustache off the stem, rising with speed and kicked up on the drive. */
+    private void drawBowWave(Canvas c, float len, float speed, float phase, float alpha) {
+        float s = Math.min(1f, speed / 4f);
+        if (s < 0.1f) {
+            return;
+        }
+        float half = len / 2f;
+        float kick = 0.6f + 0.6f * phase;
+        scenePaint.setStyle(Paint.Style.STROKE);
+        scenePaint.setStrokeCap(Paint.Cap.ROUND);
+        scenePaint.setStrokeWidth(Math.max(dp(1.6f), len * 0.014f));
+        scenePaint.setColor(((int) (200 * s * alpha) << 24) | 0x00EAF4FB);
+        float back = len * (0.10f + 0.10f * s * kick);
+        float out = len * (0.07f + 0.08f * s * kick);
+        c.drawLine(half * 0.96f, 0f, half * 0.96f - back, -out, scenePaint);
+        c.drawLine(half * 0.96f, 0f, half * 0.96f - back, out, scenePaint);
+        scenePaint.setColor(((int) (120 * s * alpha) << 24) | 0x00EAF4FB);
+        c.drawLine(half * 0.80f, -len * 0.055f, half * 0.80f - back * 1.3f, -out * 1.5f, scenePaint);
+        c.drawLine(half * 0.80f, len * 0.055f, half * 0.80f - back * 1.3f, out * 1.5f, scenePaint);
+        scenePaint.setStyle(Paint.Style.FILL);
+        scenePaint.setStrokeCap(Paint.Cap.BUTT);
+    }
+
+    /** A buoy line, drawn at 1.7x so the balls read from the seat; their spacing stays true. */
+    private void drawBuoyLine(Canvas c, float w, float y, double leftM, float ppm) {
+        float s = 1.7f;
+        c.save();
+        c.translate(0f, y);
+        c.scale(s, s);
+        scenery.drawBuoys(c, w / s, 0f, leftM, ppm / s, sessionSeconds, 10f);
+        c.restore();
+    }
+
+    /** The 250 m boards, 500 m timing lines, 50 m marker posts and the finish, all on the course. */
+    private void drawCourse(Canvas c, float w, float waterTop, float waterBottom, float ppm) {
+        for (int mark = 250; mark < raceMeters; mark += 250) {
+            float mx = sxM(mark, w, ppm);
+            if (mx > -dp(80f) && mx < w + dp(80f)) {
+                if (mark % 500 == 0) {
+                    // A split marker: a gold timing line across every lane.
+                    scenePaint.setColor(0x80F5C518);
+                    scenePaint.setStrokeWidth(dp(3f));
+                    for (float y = waterTop; y < waterBottom; y += dp(16f)) {
+                        c.drawLine(mx, y, mx, Math.min(waterBottom, y + dp(9f)), scenePaint);
+                    }
+                }
+                c.save();
+                c.translate(mx, waterTop);
+                c.scale(1.35f, 1.35f);
+                scenery.drawBoard(c, 0f, 0f, boardLabels[mark / 250], boardText);
+                c.restore();
+            }
+        }
+        // Marker posts every 50 m at the near edge of the course, counting down: big, close and
+        // passing at the boat's true speed, about one every thirteen seconds.
+        double leftM = camCentre - (w * 0.5) / ppm;
+        int first = (int) Math.max(1, Math.ceil(leftM / 50.0));
+        float py = laneY(3.5f, waterTop, waterBottom);
+        for (int k = first; k * 50 < raceMeters; k++) {
+            float x = sxM(k * 50.0, w, ppm);
+            if (x > w + dp(60f)) {
+                break;
+            }
+            if (k * 50 % 250 == 0) {
+                continue;
+            }
+            float bob = (float) Math.sin(sessionSeconds * 2.4 + k) * dp(1.5f);
+            scenePaint.setStyle(Paint.Style.FILL);
+            scenePaint.setColor(0x50000000);
+            c.drawOval(x - dp(13f), py + dp(3f), x + dp(13f), py + dp(9f), scenePaint);
+            scenePaint.setColor(0xFFC99A10);
+            c.drawCircle(x, py + bob, dp(10f), scenePaint);
+            scenePaint.setColor(0xFFF5C518);
+            c.drawCircle(x - dp(1f), py + bob - dp(1.2f), dp(8.5f), scenePaint);
+            scenePaint.setColor(0xC0FFFFFF);
+            c.drawCircle(x - dp(3f), py + bob - dp(3.5f), dp(3f), scenePaint);
+            rect.set(x - dp(21f), py + bob + dp(12f), x + dp(21f), py + bob + dp(32f));
+            scenePaint.setColor(0xF0101820);
+            c.drawRoundRect(rect, dp(5f), dp(5f), scenePaint);
+            bold(c, markerLabels[k], x, py + bob + dp(28f), 11f, 0xFFF5C518, Paint.Align.CENTER);
+        }
+        float finishX = sxM(raceMeters, w, ppm);
+        if (finishX > -dp(80f) && finishX < w + dp(80f)) {
+            c.save();
+            c.translate(finishX, 0f);
+            c.scale(1.6f, 1f);
+            scenery.drawFinishLine(c, 0f, waterTop, waterBottom, sessionSeconds);
+            c.restore();
+            if (state == State.FINISHED && flash > 0f) {
+                Fx.glow(c, finishX, (waterTop + waterBottom) * 0.5f, dp(200f), ((int) (0x90 * flash) << 24) | 0x00FFFFFF);
+            }
+        }
+    }
+
+    /** The crew the gap is drawn to: the nearest one ahead in frame, else the nearest behind. */
+    private int gapTarget(int crews, double you, float w, float len) {
+        if (state == State.FINISHED) {
+            return -1;
+        }
+        int best = -1;
+        double bestScore = Double.MAX_VALUE;
+        for (int i = 0; i < crews; i++) {
+            double g = crewDistance(i) - you;
+            if (Math.abs(g) > FRAME_METRES || crewX[i] < -len * 0.3f || crewX[i] > w + len * 0.3f) {
+                continue;
+            }
+            double score = g >= 0 ? g : -g * 1.5;
+            if (score < bestScore) {
+                bestScore = score;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * The gap, drawn on the water the way a broadcast draws it: a line at each bow, the water between
+     * them shaded in the colour of who is ahead, and a tick at every boat length.
+     */
+    private void drawGapLines(Canvas c, int i, float len, float top, float bottom) {
+        float yourBow = youDrawX + len / 2f;
+        float theirBow = crewX[i] + len / 2f;
+        float yA = youDrawY;
+        float yB = crewDrawY[i];
+        float y0 = Math.min(yA, yB) - len * 0.18f;
+        float y1 = Math.max(yA, yB) + len * 0.18f;
+        boolean ahead = yourBow >= theirBow;
+        int rgb = (ahead ? ACCENT : BAD) & 0x00FFFFFF;
+        float l = Math.min(yourBow, theirBow);
+        float r = Math.max(yourBow, theirBow);
+        scenePaint.setStyle(Paint.Style.FILL);
+        scenePaint.setColor((0x24 << 24) | rgb);
+        c.drawRect(l, y0, r, y1, scenePaint);
+        scenePaint.setStrokeCap(Paint.Cap.ROUND);
+        scenePaint.setStrokeWidth(dp(3f));
+        scenePaint.setColor(0xD0000000 | (crewColor(i) & 0x00FFFFFF));
+        c.drawLine(theirBow, y0, theirBow, y1, scenePaint);
+        scenePaint.setColor(0xD035D0BA);
+        c.drawLine(yourBow, y0, yourBow, y1, scenePaint);
+        // Lengths: a tick every boat back from the leading bow.
+        float yMid = (yA + yB) * 0.5f;
+        scenePaint.setStrokeWidth(dp(4f));
+        scenePaint.setColor((0xC0 << 24) | rgb);
+        c.drawLine(l, yMid, r, yMid, scenePaint);
+        scenePaint.setStrokeWidth(dp(3f));
+        for (float x = r - len; x > l + dp(4f); x -= len) {
+            c.drawLine(x, yMid - dp(9f), x, yMid + dp(9f), scenePaint);
+        }
+        scenePaint.setStrokeCap(Paint.Cap.BUTT);
+    }
+
+    /* ---------- keeping words off the boats (round 2) ---------- */
+
+    /** A hull with the whole sweep of its oars and its bow wave: nothing is written over this. */
+    private void addBoatObstacle(float cx, float cy, float len) {
+        addObstacle(cx - len * 0.52f, cy - len * 0.29f, cx + len * 0.64f, cy + len * 0.29f);
+    }
+
+    private void addObstacle(float l, float t, float r, float b) {
+        if (obN >= OBSTACLES) {
+            return;
+        }
+        obL[obN] = l;
+        obT[obN] = t;
+        obR[obN] = r;
+        obB[obN] = b;
+        obN++;
+    }
+
+    /** How much of a box lies over the obstacles, in px squared. */
+    private float covered(float l, float t, float r, float b) {
+        float sum = 0f;
+        for (int k = 0; k < obN; k++) {
+            float ow = Math.min(r, obR[k]) - Math.max(l, obL[k]);
+            float oh = Math.min(b, obB[k]) - Math.max(t, obT[k]);
+            if (ow > 0f && oh > 0f) {
+                sum += ow * oh;
+            }
+        }
+        return sum;
+    }
+
+    /** The first obstacle a box touches, or -1. */
+    private int firstHit(float l, float t, float r, float b) {
+        for (int k = 0; k < obN; k++) {
+            if (Math.min(r, obR[k]) > Math.max(l, obL[k]) && Math.min(b, obB[k]) > Math.max(t, obT[k])) {
+                return k;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Where a boat's name plate goes on its own lane line: behind its stern, slid further back past
+     * any neighbour's oars that reach across, else ahead of its bow wave, else whichever is least
+     * covered. Centre x of the plate.
+     */
+    private float plateX(float cx, float ly, float len, float textW, float w) {
+        float half = Math.max(textW, dp(30f)) / 2f + dp(14f);
+        float lo = half + dp(70f);
+        float hi = w - half - dp(12f);
+        float t = ly - dp(17f);
+        float b = ly + dp(7f);
+        float behind = Math.max(lo, Math.min(hi, cx - len * 0.52f - dp(8f) - half));
+        float x = behind;
+        for (int k = 0; k < 4; k++) {
+            int hit = firstHit(x - half, t, x + half, b);
+            if (hit < 0) {
+                return x;
+            }
+            float next = obL[hit] - dp(8f) - half;
+            if (next < lo) {
+                break;
+            }
+            x = next;
+        }
+        float ahead = Math.max(lo, Math.min(hi, cx + len * 0.64f + dp(8f) + half));
+        if (firstHit(ahead - half, t, ahead + half, b) < 0) {
+            return ahead;
+        }
+        return covered(behind - half, t, behind + half, b) <= covered(ahead - half, t, ahead + half, b)
+                ? behind : ahead;
+    }
+
+    /**
+     * The gap's figure, in clear water: ahead of the leading bow on the line between the two lanes,
+     * else behind the trailing stern, else above or below - with a leader back to the bracket. It
+     * then becomes an obstacle itself, so a callout will not land on it.
+     */
+    private void drawGapLabel(Canvas c, int i, double you, float len, float w, float top, float bottom,
+                              float dt) {
+        double g = you - crewDistance(i);
+        float yourBow = youDrawX + len / 2f;
+        float theirBow = crewX[i] + len / 2f;
+        float l = Math.min(yourBow, theirBow);
+        float r = Math.max(yourBow, theirBow);
+        float yMid = (youDrawY + crewDrawY[i]) * 0.5f;
+        float step = (bottom - top) * LANE_STEP;
+        int q = (int) Math.min(LENGTHS.length - 1, Math.round(Math.abs(g) / (BOAT_M / 4f)));
+        String m = plainM(Math.abs(g));
+        String lens = LENGTHS[q];
+        int col = g >= 0 ? ACCENT : BAD;
+        float half = Math.max(gapLabelW, dp(60f)) / 2f + dp(12f);
+        float up = dp(24f);
+        float down = dp(20f);
+        float lo = half + dp(70f);
+        float hi = w - half - dp(12f);
+
+        float bestX = 0f;
+        float bestY = 0f;
+        float bestCover = Float.MAX_VALUE;
+        for (int k = 0; k < 5; k++) {
+            float x;
+            float y;
+            switch (k) {
+                case 0:
+                    x = r + len * 0.16f + half;
+                    y = yMid;
+                    break;
+                case 1:
+                    x = l - len * 1.05f - half;
+                    y = yMid;
+                    break;
+                case 2:
+                    x = r + len * 0.16f + half;
+                    y = yMid - step;
+                    break;
+                case 3:
+                    x = r + len * 0.16f + half;
+                    y = yMid + step;
+                    break;
+                default:
+                    x = (l + r) * 0.5f;
+                    y = yMid;
+                    break;
+            }
+            x = Math.max(lo, Math.min(hi, x));
+            y = Math.max(top + up + dp(4f), Math.min(bottom - down - dp(4f), y));
+            float cov = covered(x - half, y - up, x + half, y + down);
+            if (cov < bestCover - 1f) {
+                bestCover = cov;
+                bestX = x;
+                bestY = y;
+            }
+            if (cov <= 0f) {
+                break;
+            }
+        }
+        if (gapLabelFor != i || gapLabelX < -9000f || Math.abs(bestX - gapLabelX) > len * 2f) {
+            gapLabelFor = i;
+            gapLabelX = bestX;
+            gapLabelY = bestY;
+        } else {
+            float k = Math.min(1f, dt * 10f);
+            gapLabelX += (bestX - gapLabelX) * k;
+            gapLabelY += (bestY - gapLabelY) * k;
+        }
+        float x = gapLabelX;
+        float y = gapLabelY;
+
+        // The leader: from the bracket to the nearest edge of the label.
+        float ax = Math.max(l, Math.min(r, x));
+        float ex = x < l ? x + half : x > r ? x - half : x;
+        float ey = y < yMid - up ? y + down : y > yMid + down ? y - up : y;
+        scenePaint.setStyle(Paint.Style.STROKE);
+        scenePaint.setStrokeCap(Paint.Cap.ROUND);
+        scenePaint.setStrokeWidth(dp(2.5f));
+        scenePaint.setColor((0xC0 << 24) | (col & 0x00FFFFFF));
+        c.drawLine(ax, yMid, ex, ey, scenePaint);
+        scenePaint.setStrokeCap(Paint.Cap.BUTT);
+
+        prect.set(x - half, y - up, x + half, y + down);
+        scenePaint.setStyle(Paint.Style.FILL);
+        scenePaint.setColor(0x50000000);
+        prect.offset(0f, dp(3f));
+        c.drawRoundRect(prect, dp(11f), dp(11f), scenePaint);
+        prect.offset(0f, -dp(3f));
+        scenePaint.setColor(0xF50A111C);
+        c.drawRoundRect(prect, dp(11f), dp(11f), scenePaint);
+        scenePaint.setStyle(Paint.Style.STROKE);
+        scenePaint.setStrokeWidth(dp(2f));
+        scenePaint.setColor(col);
+        c.drawRoundRect(prect, dp(11f), dp(11f), scenePaint);
+        scenePaint.setStyle(Paint.Style.FILL);
+        bold(c, m, x, y + dp(1f), 17f, col, Paint.Align.CENTER);
+        float wm = textPaint.measureText(m);
+        label(c, lens, x, y + dp(15f), 9f, TEXT, Paint.Align.CENTER);
+        gapLabelW = Math.max(wm, dimPaint.measureText(lens));
+        addObstacle(x - half, y - up, x + half, y + down);
+    }
+
+    /**
+     * A callout on an opaque pill, in the clearest water there is - or, when the boats fill the
+     * water, over the far bank above the lanes. Placed when it appears and only moved if a boat rows
+     * into it. Pops in large and settles; never faded, so it reads from the first frame.
+     */
+    private void drawCallout(Canvas c, float w, float top, float bottom, float dt) {
+        if (calloutUntil != calloutShownUntil) {
+            // Set this frame (the lane hint is raised while the lane tags draw): it starts now.
+            calloutShownUntil = calloutUntil;
+            calloutAt = sessionSeconds;
+        }
+        float age = (float) (sessionSeconds - calloutAt);
+        float pop = 1f + 0.45f * (float) Math.exp(-age * 7f);
+        float half = Math.max(calloutW, dp(160f)) / 2f + dp(22f);
+        float up = dp(40f);
+        float down = dp(16f);
+        float lo = half + dp(72f);
+        float hi = w - half - dp(14f);
+        boolean fresh = calloutPlacedAt != calloutAt;
+        boolean blocked = !fresh && firstHit(calloutX - half, calloutY - up, calloutX + half, calloutY + down) >= 0;
+        if (fresh || blocked) {
+            float bestX = 0f;
+            float bestY = 0f;
+            float bestCover = Float.MAX_VALUE;
+            search:
+            for (int yi = 0; yi < CALLOUT_LANES.length; yi++) {
+                for (int xi = 0; xi < CALLOUT_XS.length; xi++) {
+                    float x = Math.max(lo, Math.min(hi, w * CALLOUT_XS[xi]));
+                    float y = laneY(CALLOUT_LANES[yi], top, bottom) + dp(12f);
+                    float cov = covered(x - half, y - up, x + half, y + down);
+                    if (cov < bestCover) {
+                        bestCover = cov;
+                        bestX = x;
+                        bestY = y;
+                    }
+                    if (cov <= 0f) {
+                        break search;
+                    }
+                }
+            }
+            if (bestCover > 0f) {
+                // The water is full: the band above the lanes, clear of the gap card and push call.
+                bestX = Math.max(lo, Math.min(hi, w * 0.27f));
+                bestY = top - dp(18f);
+            }
+            if (fresh) {
+                calloutX = bestX;
+                calloutY = bestY;
+                calloutPlacedAt = calloutAt;
+            } else {
+                calloutTargetX = bestX;
+                calloutTargetY = bestY;
+            }
+            if (fresh) {
+                calloutTargetX = bestX;
+                calloutTargetY = bestY;
+            }
+        }
+        float k = Math.min(1f, dt * 8f);
+        calloutX += (calloutTargetX - calloutX) * k;
+        calloutY += (calloutTargetY - calloutY) * k;
+        float x = calloutX;
+        float y = calloutY;
+        c.save();
+        c.scale(pop, pop, x, y - dp(12f));
+        rect.set(x - half, y - up, x + half, y + down);
+        scenePaint.setStyle(Paint.Style.FILL);
+        scenePaint.setColor(0x60000000);
+        rect.offset(0f, dp(4f));
+        c.drawRoundRect(rect, dp(16f), dp(16f), scenePaint);
+        rect.offset(0f, -dp(4f));
+        scenePaint.setColor(0xF50A111C);
+        c.drawRoundRect(rect, dp(16f), dp(16f), scenePaint);
+        scenePaint.setStyle(Paint.Style.STROKE);
+        scenePaint.setStrokeWidth(dp(2.5f));
+        scenePaint.setColor(calloutColor);
+        c.drawRoundRect(rect, dp(16f), dp(16f), scenePaint);
+        scenePaint.setStyle(Paint.Style.FILL);
+        bold(c, callout, x, y, 30f, calloutColor, Paint.Align.CENTER);
+        calloutW = textPaint.measureText(callout);
+        c.restore();
+    }
+
+    /**
+     * The coach's launch, running outside lane 4 a couple of lengths behind you. It follows your
+     * metres with a lag rather than your stroke, so your surge and check show against it.
+     */
+    private void drawLaunch(Canvas c, float w, float len, double you, float speed, float dt, float top,
+                            float bottom) {
+        double want = you - BOAT_M * 1.55;
+        if (Double.isNaN(launchM)) {
+            launchM = want;
+        }
+        launchM += (want - launchM) * Math.min(1.0, dt * 0.7);
+        float ppm = camPpm * (1f + punch);
+        float L = len * 0.62f;
+        float bow = sxM(launchM, w, ppm);
+        float x = bow - L / 2f;
+        if (x < -L * 1.5f || x > w + L) {
+            return;
+        }
+        float y = laneY(LAUNCH_LANE, top, bottom) + (float) Math.sin(sessionSeconds * 1.7) * dp(1.6f);
+        addObstacle(x - L * 0.55f, y - L * 0.36f, x + L * 0.62f, y + L * 0.2f);
+        ensureLaunch();
+        float s = Math.min(1f, speed / 4f);
+        double t = sessionSeconds;
+        c.save();
+        c.translate(x, y);
+        c.scale(L, L * SQUASH);
+        // Wake: a broad V of white water off the transom, with foam running back through it.
+        scenePaint.setStyle(Paint.Style.STROKE);
+        scenePaint.setStrokeCap(Paint.Cap.ROUND);
+        scenePaint.setStrokeWidth(0.035f);
+        for (int k = 0; k < 6; k++) {
+            float f0 = k / 6f;
+            float f1 = (k + 1) / 6f;
+            scenePaint.setColor(((int) (170 * s * (1f - f0)) << 24) | 0x00DCEBF7);
+            c.drawLine(-0.48f - 1.8f * f0, 0.12f + 0.55f * f0, -0.48f - 1.8f * f1, 0.12f + 0.55f * f1, scenePaint);
+            c.drawLine(-0.48f - 1.8f * f0, -0.12f - 0.55f * f0, -0.48f - 1.8f * f1, -0.12f - 0.55f * f1, scenePaint);
+        }
+        scenePaint.setStrokeWidth(0.05f);
+        for (int k = 0; k < 4; k++) {
+            float f = (float) frac(k / 4.0 + t * (0.4 + speed * 0.12));
+            scenePaint.setColor(((int) (140 * s * (1f - f)) << 24) | 0x00EAF4FB);
+            c.drawLine(-0.5f - 1.4f * f, ((k & 1) == 0 ? 0.08f : -0.08f), -0.62f - 1.4f * f,
+                    ((k & 1) == 0 ? 0.08f : -0.08f), scenePaint);
+        }
+        // Prop wash right behind the transom.
+        scenePaint.setStrokeWidth(0.16f);
+        scenePaint.setColor(((int) (110 * s) << 24) | 0x00EAF4FB);
+        c.drawLine(-0.52f, 0f, -0.75f - 0.2f * s, 0f, scenePaint);
+        // Bow wave.
+        scenePaint.setStrokeWidth(0.035f);
+        scenePaint.setColor(((int) (210 * s) << 24) | 0x00EAF4FB);
+        c.drawLine(0.5f, 0f, 0.34f, -0.24f - 0.1f * s, scenePaint);
+        c.drawLine(0.5f, 0f, 0.34f, 0.24f + 0.1f * s, scenePaint);
+        scenePaint.setStrokeCap(Paint.Cap.BUTT);
+        scenePaint.setStyle(Paint.Style.FILL);
+        // Shadow, hull, deck, a red rubbing strake and the console.
+        scenePaint.setColor(0x55020A12);
+        c.save();
+        c.translate(0.02f, 0.08f);
+        c.drawPath(launchHull, scenePaint);
+        c.restore();
+        scenePaint.setColor(0xFFDCE3EA);
+        c.drawPath(launchHull, scenePaint);
+        scenePaint.setColor(0xFFF4F7FA);
+        c.drawPath(launchDeck, scenePaint);
+        scenePaint.setColor(0xFFF0655D);
+        c.drawRect(-0.44f, 0.15f, 0.30f, 0.2f, scenePaint);
+        scenePaint.setColor(0xFF2A3442);
+        c.drawRect(-0.05f, -0.1f, 0.12f, 0.1f, scenePaint);
+        scenePaint.setColor(0xFF7FB6D9);
+        c.drawRect(0.08f, -0.08f, 0.12f, 0.08f, scenePaint);
+        c.restore();
+
+        // The coach, standing at the console in a red jacket, megaphone up when there is a call.
+        boolean calling = state == State.RACING && (pushCrew >= 0 || sprinting
+                || sessionSeconds < mateBubbleUntil || sessionSeconds < calloutUntil);
+        float cx = x - L * 0.06f;
+        float base = y - L * 0.02f;
+        float body = L * 0.17f;
+        float lean = calling ? (float) Math.sin(t * 9) * dp(1.5f) : 0f;
+        scenePaint.setColor(0xFF1C2633);
+        rect.set(cx - L * 0.045f, base - body * 0.45f, cx + L * 0.045f, base);
+        c.drawRoundRect(rect, dp(3f), dp(3f), scenePaint);
+        scenePaint.setColor(0xFFD9453C);
+        rect.set(cx - L * 0.05f + lean, base - body, cx + L * 0.05f + lean, base - body * 0.4f);
+        c.drawRoundRect(rect, dp(4f), dp(4f), scenePaint);
+        float hx = cx + lean;
+        float hy = base - body - L * 0.04f;
+        scenePaint.setColor(0xFFE2B27E);
+        c.drawCircle(hx, hy, L * 0.04f, scenePaint);
+        scenePaint.setColor(0xFF1E2A3A);
+        rect.set(hx - L * 0.045f, hy - L * 0.05f, hx + L * 0.045f, hy - L * 0.012f);
+        c.drawRoundRect(rect, dp(3f), dp(3f), scenePaint);
+        scenePaint.setStyle(Paint.Style.STROKE);
+        scenePaint.setStrokeCap(Paint.Cap.ROUND);
+        scenePaint.setStrokeWidth(Math.max(dp(3f), L * 0.022f));
+        scenePaint.setColor(0xFFD9453C);
+        float sx = hx + L * 0.04f;
+        float sy = base - body * 0.85f;
+        float mx = calling ? hx + L * 0.10f : hx + L * 0.07f;
+        float my = calling ? hy - L * 0.01f : base - body * 0.4f;
+        c.drawLine(sx, sy, mx, my, scenePaint);
+        scenePaint.setStrokeCap(Paint.Cap.BUTT);
+        scenePaint.setStyle(Paint.Style.FILL);
+        if (calling) {
+            // The megaphone, and the call going out from it toward you.
+            float mw = L * 0.06f;
+            scenePaint.setColor(0xFFF4F6F8);
+            c.drawRect(mx, my - mw * 0.35f, mx + mw, my + mw * 0.35f, scenePaint);
+            scenePaint.setStyle(Paint.Style.STROKE);
+            scenePaint.setStrokeWidth(dp(2.4f));
+            for (int k = 0; k < 3; k++) {
+                float f = (float) frac(t * 1.8 + k / 3.0);
+                float rr = mw * (1.2f + 2.6f * f);
+                scenePaint.setColor(((int) (220 * (1f - f)) << 24) | 0x00F5C518);
+                rect.set(mx + mw - rr * 0.4f, my - rr, mx + mw + rr, my + rr);
+                c.drawArc(rect, -40f, 80f, false, scenePaint);
+            }
+            scenePaint.setStyle(Paint.Style.FILL);
+        }
+    }
+
+    /** The launch outline in unit space, bow at +0.5: a square transom and a full bow. */
+    private void ensureLaunch() {
+        if (launchBuilt) {
+            return;
+        }
+        launchBuilt = true;
+        launchHull.rewind();
+        launchHull.moveTo(0.5f, 0f);
+        launchHull.quadTo(0.42f, -0.22f, 0.18f, -0.24f);
+        launchHull.lineTo(-0.5f, -0.22f);
+        launchHull.lineTo(-0.5f, 0.22f);
+        launchHull.lineTo(0.18f, 0.24f);
+        launchHull.quadTo(0.42f, 0.22f, 0.5f, 0f);
+        launchHull.close();
+        launchDeck.rewind();
+        launchDeck.moveTo(0.44f, 0f);
+        launchDeck.quadTo(0.38f, -0.15f, 0.18f, -0.17f);
+        launchDeck.lineTo(-0.44f, -0.15f);
+        launchDeck.lineTo(-0.44f, 0.12f);
+        launchDeck.lineTo(0.18f, 0.12f);
+        launchDeck.quadTo(0.38f, 0.1f, 0.44f, 0f);
+        launchDeck.close();
+    }
+
+    /** Confetti thrown up by the near-bank crowd around screen x {@code around}. */
+    private void crowdConfetti(float w, float waterBottom, int n, float around) {
+        for (int k = 0; k < n; k++) {
+            float x = Math.max(0f, Math.min(w, around + (float) (Math.random() - 0.5) * dp(700f)));
+            fx.spawn(x, waterBottom + dp(14f), (float) (Math.random() - 0.5) * dp(140f),
+                    -dp(260f) - (float) Math.random() * dp(220f), 1.8f, dp(3.4f),
+                    CONFETTI[(int) (Math.random() * CONFETTI.length)], true);
         }
     }
 
@@ -1117,6 +2434,9 @@ class PaceBoatGame extends GameView {
             calloutColor = WARN;
             calloutUntil = sessionSeconds + 2.4;
             fx.burst(lastYouX, lastYouY, 40, dp(220f), 1f, dp(3f), 0xFFF5C518, true);
+            punchV += 1.1f;
+            shake.kick(dp(4f));
+            cheerBoost = 1f;
             int near = nearestCrew(you);
             if (near >= 0) {
                 say(near, SAY_SPRINT, true);
@@ -1130,6 +2450,14 @@ class PaceBoatGame extends GameView {
             int side = g > 1 ? 1 : g < -1 ? -1 : crewSide[i];
             if (crewSide[i] != 0 && side != crewSide[i]) {
                 say(i, side < 0 ? SAY_PASSED_YOU : SAY_YOU_PASSED, true);
+                // Presentation only: the plate pops and the camera answers the pass.
+                passPop[i] = 1f;
+                passGood[i] = side > 0;
+                if (side > 0) {
+                    punchV += 0.7f;
+                } else {
+                    shake.kick(dp(3f));
+                }
             }
             crewSide[i] = side;
         }
@@ -1194,8 +2522,8 @@ class PaceBoatGame extends GameView {
         pushTitle = crewName(crew) + " ARE MOVING  -  PUSH!";
         say(crew, SAY_MOVE, true);
         sayMate(pushesCalled);
-        if (crewX[crew] > 0f) {
-            fx.burst(crewX[crew], lastYouY, 20, dp(150f), 0.8f, dp(2.8f), crewColor(crew), true);
+        if (crewX[crew] > 0f && crewX[crew] < getWidth()) {
+            fx.burst(crewX[crew], crewDrawY[crew], 24, dp(170f), 0.8f, dp(3f), crewColor(crew), true);
         }
     }
 
@@ -1425,11 +2753,13 @@ class PaceBoatGame extends GameView {
     }
 
     /**
-     * The near bank, which used to be a 26dp green strip over a black void: a wet edge, a grass slope
-     * that darkens toward you, reeds and cattails at the water, two rows of tufts and some flowers
-     * scrolling faster than anything else on screen, and a glass footer for the race figures.
+     * The near bank, which used to be a slope of flat grass filling the bottom third: now the closest
+     * thing to the camera, a rail and a crowd standing along it. They stream past faster than
+     * anything on the water, they are on their feet while you lead, and the stretch of bank you are
+     * passing jumps and waves as you go by - a wave of people that travels with your boat.
      */
-    private void drawNearShore(Canvas c, float w, float h, float waterBottom, double you, float ppm) {
+    private void drawNearShore(Canvas c, float w, float h, float waterBottom, double leftM, float ppm, float youX,
+                               float up) {
         if (shoreShader == null || shoreTop != waterBottom || shoreBottom != h) {
             shoreTop = waterBottom;
             shoreBottom = h;
@@ -1449,51 +2779,98 @@ class PaceBoatGame extends GameView {
         scenePaint.setColor(0x55CFE6FF);
         c.drawRect(0, waterBottom - dp(1.5f), w, waterBottom, scenePaint);
 
-        float footTop = h - dp(58f);
-        scenePaint.setStrokeCap(Paint.Cap.ROUND);
-        // Two rows of tufts, the nearer bigger, darker and faster: the strongest parallax on screen.
-        for (int row = 0; row < 2; row++) {
-            float baseY = waterBottom + (row == 0 ? dp(46f) : dp(86f));
-            if (baseY > footTop - dp(4f)) {
-                break;
-            }
-            float gapT = row == 0 ? dp(38f) : dp(56f);
-            double scroll = you * ppm * (row == 0 ? 1.45 : 1.8);
-            float off = (float) (scroll % gapT);
-            scenePaint.setStrokeWidth(row == 0 ? dp(2.2f) : dp(3f));
-            for (float x = -off - gapT; x < w + gapT; x += gapT) {
-                int k = (int) Math.floor((x + scroll) / gapT + 0.5);
-                int hsh = Math.abs(k * 2654435 + row * 977) % 1000;
-                float tx = x + (hsh % 13) * dp(1.2f);
-                float tall = (row == 0 ? dp(11f) : dp(16f)) + (hsh % 5) * dp(2.5f);
-                float sway = (float) Math.sin(t * 1.7 + k * 0.8) * dp(2f);
-                scenePaint.setColor(row == 0 ? 0xFF4A8C48 : 0xFF1F4A26);
-                c.drawLine(tx, baseY, tx - dp(5f) + sway, baseY - tall * 0.75f, scenePaint);
-                c.drawLine(tx, baseY, tx + sway, baseY - tall, scenePaint);
-                c.drawLine(tx, baseY, tx + dp(5f) + sway, baseY - tall * 0.7f, scenePaint);
-                if (row == 0 && hsh % 4 == 0) {
-                    scenePaint.setColor(hsh % 8 == 0 ? 0xFFF5D36A : 0xFFE98AB0);
-                    c.drawCircle(tx + sway, baseY - tall - dp(2f), dp(2.6f), scenePaint);
-                }
-            }
-        }
-        // Reeds and cattails at the waterline.
-        float reedGap = dp(22f);
-        double reedScroll = you * ppm * 1.2;
+        // Reeds at the waterline.
+        float reedGap = dp(26f);
+        double reedScroll = leftM * ppm * 1.15;
         float reedOff = (float) (reedScroll % reedGap);
+        scenePaint.setStrokeCap(Paint.Cap.ROUND);
         scenePaint.setStrokeWidth(dp(3f));
         for (float rx = -reedOff - reedGap; rx < w + reedGap; rx += reedGap) {
             int k = (int) Math.floor((rx + reedScroll) / reedGap + 0.5);
-            float tall = dp(14f) + (Math.abs(k * 7) % 4) * dp(5f);
+            if (Math.abs(k * 7) % 3 == 0) {
+                continue;
+            }
+            float tall = dp(12f) + (Math.abs(k * 7) % 4) * dp(4f);
             float sway = (float) Math.sin(t * 2 + k) * dp(3f);
-            float baseY = waterBottom + dp(8f);
+            float baseY = waterBottom + dp(6f);
             scenePaint.setColor((k & 1) == 0 ? 0xFF4E8F4F : 0xFF6BAA5C);
             c.drawLine(rx, baseY, rx + sway, baseY - tall, scenePaint);
-            if (Math.abs(k) % 3 == 1) {
-                scenePaint.setStrokeWidth(dp(5f));
-                scenePaint.setColor(0xFF6B4A2E);
-                c.drawLine(rx + sway * 0.9f, baseY - tall + dp(3f), rx + sway, baseY - tall - dp(5f), scenePaint);
-                scenePaint.setStrokeWidth(dp(3f));
+        }
+
+        // The rail: white posts and a top bar, streaming at the crowd's speed.
+        double scroll = leftM * ppm * 1.35;
+        float railY = waterBottom + dp(30f);
+        scenePaint.setColor(0xFFE8ECEF);
+        c.drawRect(0, railY - dp(2f), w, railY + dp(2f), scenePaint);
+        float postGap = dp(70f);
+        float postOff = (float) (((scroll % postGap) + postGap) % postGap);
+        scenePaint.setStrokeWidth(dp(4f));
+        for (float x = -postOff; x < w + postGap; x += postGap) {
+            c.drawLine(x, railY, x, railY + dp(22f), scenePaint);
+        }
+
+        // The crowd. Every figure is about 60 px tall: the nearest people in the picture.
+        float gapP = dp(31f);
+        float off = (float) (((scroll % gapP) + gapP) % gapP);
+        float base = waterBottom + dp(70f);
+        float near = dp(330f);
+        for (float x = -off - gapP; x < w + gapP; x += gapP) {
+            int k = (int) Math.floor((x + scroll) / gapP + 0.5);
+            int hsh = Math.abs(k * 2654435 + 977) % 1000;
+            if (hsh % 9 == 0) {
+                continue;       // a gap in the crowd
+            }
+            float px = x + (hsh % 9 - 4) * dp(1.6f);
+            float d = (px - youX) / near;
+            float passing = (float) Math.exp(-d * d);
+            float excite = Math.min(1f, up * 0.45f + passing * (0.45f + 0.55f * up));
+            float hop = (float) Math.abs(Math.sin(t * (6.5 + (hsh % 3)) + k * 1.3));
+            float jump = excite * hop * dp(13f);
+            float tall = dp(46f) + (hsh % 5) * dp(3.5f);
+            float feet = base - jump;
+            float top = feet - tall;
+            int shirt = CROWD_SHIRTS[hsh % CROWD_SHIRTS.length];
+            // Arms: up and waving when excited, at the sides otherwise.
+            float sh = top + dp(19f);
+            scenePaint.setStrokeWidth(dp(4.5f));
+            scenePaint.setColor(CROWD_SKIN[hsh % CROWD_SKIN.length]);
+            if (excite * hop > 0.3f) {
+                float wave = (float) Math.sin(t * 11 + k) * dp(4f);
+                c.drawLine(px - dp(6f), sh, px - dp(13f) + wave, sh - dp(19f), scenePaint);
+                c.drawLine(px + dp(6f), sh, px + dp(13f) - wave, sh - dp(19f), scenePaint);
+            } else {
+                c.drawLine(px - dp(8f), sh + dp(2f), px - dp(10f), sh + dp(17f), scenePaint);
+                c.drawLine(px + dp(8f), sh + dp(2f), px + dp(10f), sh + dp(17f), scenePaint);
+            }
+            scenePaint.setColor(shirt);
+            rect.set(px - dp(9f), sh - dp(3f), px + dp(9f), feet);
+            c.drawRoundRect(rect, dp(6f), dp(6f), scenePaint);
+            scenePaint.setColor(CROWD_SKIN[hsh % CROWD_SKIN.length]);
+            c.drawCircle(px, top + dp(8f), dp(8f), scenePaint);
+            if (hsh % 4 == 1) {
+                scenePaint.setColor(0xFF2A2018);
+                c.drawCircle(px, top + dp(5f), dp(7.5f), scenePaint);
+            } else if (hsh % 7 == 3) {
+                // A boater.
+                scenePaint.setColor(0xFFEFE2B8);
+                c.drawRect(px - dp(11f), top + dp(1f), px + dp(11f), top + dp(3.5f), scenePaint);
+                c.drawRect(px - dp(6.5f), top - dp(4f), px + dp(6.5f), top + dp(2f), scenePaint);
+            }
+            if (hsh % 6 == 2) {
+                // A flag on a stick, flying harder the louder the bank.
+                float fx0 = px + dp(13f);
+                float ftop = top - dp(24f) - jump * 0.3f;
+                scenePaint.setColor(0xFFD9D9D9);
+                scenePaint.setStrokeWidth(dp(2.5f));
+                c.drawLine(fx0, top + dp(20f), fx0, ftop, scenePaint);
+                float flap = (float) Math.sin(t * (5 + 7 * excite) + k) * dp(4f) * (0.4f + excite);
+                flagPath.rewind();
+                flagPath.moveTo(fx0, ftop);
+                flagPath.lineTo(fx0 + dp(26f), ftop + dp(5f) + flap);
+                flagPath.lineTo(fx0, ftop + dp(15f));
+                flagPath.close();
+                scenePaint.setColor(CROWD_FLAGS[hsh % CROWD_FLAGS.length]);
+                c.drawPath(flagPath, scenePaint);
             }
         }
         scenePaint.setStrokeCap(Paint.Cap.BUTT);
@@ -1518,23 +2895,25 @@ class PaceBoatGame extends GameView {
     }
 
     /**
-     * Under a crew's hull. A recording gets a cold aura and afterimages trailing behind it, so it
-     * reads as a ghost before you read its name. A rival gets its team colour glowing on the water,
-     * hot and pulsing while it is making a move, with streaks off its stern.
+     * Under a crew's hull, in boat space (the canvas is at the hull's centre, flattened to the
+     * camera). A recording gets a cold aura and afterimages trailing behind it, so it reads as a
+     * ghost before you read its name. A rival gets its team colour glowing on the water, hot and
+     * pulsing while it is making a move, with streaks off its stern. {@code sx, sy} is the hull's
+     * centre on screen, for the particles, which live in screen space.
      */
-    private void drawCrewUnder(Canvas c, int i, float x, float y, float len, float cs, float dt) {
+    private void drawCrewUnder(Canvas c, int i, float len, float cs, float dt, float sx, float sy) {
         int rgb = crewColor(i) & 0x00FFFFFF;
         double t = sessionSeconds;
         float half = len / 2f;
         if (crewIsRecording(i)) {
             ensureHull(len);
             float breathe = 0.5f + 0.5f * (float) Math.sin(t * 2.2 + i * 1.9);
-            Fx.glow(c, x, y, dp(100f), ((int) (0x1C + 0x20 * breathe) << 24) | rgb);
-            float trail = dp(15f) * (0.45f + Math.min(1f, cs / 4f));
+            Fx.glow(c, 0f, 0f, qr(len * 0.44f), ((int) (0x1C + 0x20 * breathe) << 24) | rgb);
+            float trail = len * 0.07f * (0.45f + Math.min(1f, cs / 4f));
             scenePaint.setStyle(Paint.Style.FILL);
             for (int k = 3; k >= 1; k--) {
-                float ex = x - k * trail;
-                float ey = y + (float) Math.sin(t * 3.1 + k * 1.3 + i) * dp(2f);
+                float ex = -k * trail;
+                float ey = (float) Math.sin(t * 3.1 + k * 1.3 + i) * len * 0.012f;
                 scenePaint.setColor(((0x44 - k * 0x10) << 24) | rgb);
                 c.save();
                 c.translate(ex, ey);
@@ -1545,10 +2924,10 @@ class PaceBoatGame extends GameView {
             ghostWisp[i] += dt * 7f;
             while (ghostWisp[i] >= 1f) {
                 ghostWisp[i] -= 1f;
-                fx.spawn(x - half * 0.8f + (float) Math.random() * len * 0.9f,
-                        y + (float) (Math.random() - 0.5) * dp(10f),
-                        -dp(25f) - (float) Math.random() * dp(25f), -dp(14f) - (float) Math.random() * dp(18f),
-                        1.3f, dp(2.6f), 0x70000000 | rgb, false);
+                fx.spawn(sx - half * 0.8f + (float) Math.random() * len * 0.9f,
+                        sy + (float) (Math.random() - 0.5) * len * 0.05f,
+                        -streamPx * 0.7f - dp(25f) - (float) Math.random() * dp(25f),
+                        -dp(14f) - (float) Math.random() * dp(18f), 1.3f, dp(3f), 0x70000000 | rgb, false);
             }
             return;
         }
@@ -1556,17 +2935,17 @@ class PaceBoatGame extends GameView {
             boolean moving = pushCrew == i && state == State.RACING;
             float pulse = 0.5f + 0.5f * (float) Math.sin(t * (moving ? 10 : 2.0) + i);
             int a = moving ? (int) (0x40 + 0x50 * pulse) : (int) (0x22 + 0x10 * pulse);
-            Fx.glow(c, x, y, dp(86f), (a << 24) | rgb);
+            Fx.glow(c, 0f, 0f, qr(len * 0.40f), (a << 24) | rgb);
             if (moving) {
                 scenePaint.setStyle(Paint.Style.STROKE);
                 scenePaint.setStrokeCap(Paint.Cap.ROUND);
-                scenePaint.setStrokeWidth(dp(2.2f));
-                float run = (float) ((t * dp(260f)) % dp(70f));
+                scenePaint.setStrokeWidth(Math.max(dp(2.2f), len * 0.012f));
+                float run = (float) ((t * len * 1.8) % (len * 0.5));
                 for (int k = -2; k <= 2; k++) {
-                    float sy = y + k * len * 0.07f;
-                    float sx = x - half - dp(8f) - run - Math.abs(k) * dp(12f);
+                    float y = k * len * 0.07f;
+                    float x0 = -half - len * 0.05f - run - Math.abs(k) * len * 0.08f;
                     scenePaint.setColor((0x90 << 24) | rgb);
-                    c.drawLine(sx, sy, sx - dp(34f), sy, scenePaint);
+                    c.drawLine(x0, y, x0 - len * 0.24f, y, scenePaint);
                 }
                 scenePaint.setStrokeCap(Paint.Cap.BUTT);
                 scenePaint.setStyle(Paint.Style.FILL);
@@ -1575,40 +2954,37 @@ class PaceBoatGame extends GameView {
     }
 
     /**
-     * Over a crew's hull. A recording shimmers: a flickering outline, scanlines across the hull and a
-     * light sweeping stern to bow. A rival flies its pennant from the stern and wears a chevron on its
-     * bow deck. The plain pace boat carries a blinking pacer light on its bow.
+     * Over a crew's hull, in boat space. A recording shimmers: a flickering outline, scanlines across
+     * the hull and a light sweeping stern to bow. A rival flies its pennant from the stern and wears a
+     * chevron on its bow deck. The plain pace boat carries a blinking pacer light on its bow.
      */
-    private void drawCrewOver(Canvas c, int i, float x, float y, float len, float cs) {
+    private void drawCrewOver(Canvas c, int i, float len, float cs) {
         int col = crewColor(i);
-        int rgb = col & 0x00FFFFFF;
         double t = sessionSeconds;
         float half = len / 2f;
         float beam = len * 0.11f;
+        float k1 = len / dp(140f);
         if (crewIsRecording(i)) {
             ensureHull(len);
             float flick = 0.5f + 0.5f * (float) Math.sin(t * 6.3 + i * 2.0);
             scenePaint.setStyle(Paint.Style.STROKE);
-            scenePaint.setStrokeWidth(dp(1.6f));
+            scenePaint.setStrokeWidth(dp(2f));
             scenePaint.setColor(((int) (70 + 110 * flick) << 24) | (ghostInk(col) & 0x00FFFFFF));
-            c.save();
-            c.translate(x, y);
             c.drawPath(hullShape, scenePaint);
-            c.restore();
             // Scanlines across the hull, each flickering on its own.
-            scenePaint.setStrokeWidth(dp(1.1f));
+            scenePaint.setStrokeWidth(dp(1.4f));
             for (int k = 0; k < 4; k++) {
                 float dy = beam * (-0.72f + 0.48f * k);
                 float r = dy / beam;
                 float hl = half * 0.78f * (float) Math.sqrt(Math.max(0f, 1f - r * r));
-                float jit = (float) Math.sin(t * 11 + k * 1.9 + i) * dp(3f);
+                float jit = (float) Math.sin(t * 11 + k * 1.9 + i) * len * 0.02f;
                 int a = (int) (35 + 70 * (0.5f + 0.5f * (float) Math.sin(t * 9 + k * 2.4 + i)));
                 scenePaint.setColor((a << 24) | 0x00FFFFFF);
-                c.drawLine(x - hl + jit, y + dy, x + hl * 0.9f + jit, y + dy, scenePaint);
+                c.drawLine(-hl + jit, dy, hl * 0.9f + jit, dy, scenePaint);
             }
             scenePaint.setStyle(Paint.Style.FILL);
             float sweep = (float) frac(t * 0.55 + i * 0.33);
-            Fx.glow(c, x - half * 0.85f + sweep * half * 1.8f, y, dp(20f), 0x60FFFFFF);
+            Fx.glow(c, -half * 0.85f + sweep * half * 1.8f, 0f, qr(len * 0.12f), 0x60FFFFFF);
             return;
         }
         if (crewIsRival(i)) {
@@ -1616,23 +2992,24 @@ class PaceBoatGame extends GameView {
             // Team chevron on the bow deck.
             scenePaint.setStyle(Paint.Style.STROKE);
             scenePaint.setStrokeCap(Paint.Cap.ROUND);
-            scenePaint.setStrokeWidth(dp(2.6f));
+            scenePaint.setStrokeWidth(dp(2.6f) * k1);
             scenePaint.setColor(dark);
-            c.drawLine(x + half * 0.38f, y - beam * 0.55f, x + half * 0.6f, y, scenePaint);
-            c.drawLine(x + half * 0.6f, y, x + half * 0.38f, y + beam * 0.55f, scenePaint);
+            c.drawLine(half * 0.38f, -beam * 0.55f, half * 0.6f, 0f, scenePaint);
+            c.drawLine(half * 0.6f, 0f, half * 0.38f, beam * 0.55f, scenePaint);
             // Pennant on a staff at the stern, streaming back harder the faster the crew rows.
-            float sx = x - half * 0.74f;
-            float top = y - dp(24f);
-            scenePaint.setStrokeWidth(dp(1.6f));
+            float sx = -half * 0.74f;
+            float top = -dp(30f) * k1;
+            scenePaint.setStrokeWidth(dp(1.8f) * k1);
             scenePaint.setColor(0xFFE6EDF7);
-            c.drawLine(sx, y - beam * 0.2f, sx, top, scenePaint);
+            c.drawLine(sx, -beam * 0.2f, sx, top, scenePaint);
             scenePaint.setStrokeCap(Paint.Cap.BUTT);
             float stream = 0.5f + Math.min(1f, cs / 4f) * 0.5f;
-            float wave = (float) Math.sin(t * 8 + i * 1.7) * dp(2.6f);
+            float wave = (float) Math.sin(t * 8 + i * 1.7) * dp(3f) * k1;
+            float u = dp(1f) * k1;
             flagPath.rewind();
             flagPath.moveTo(sx, top);
-            flagPath.quadTo(sx - dp(10f) * stream, top + dp(1f) - wave, sx - dp(20f) * stream, top + dp(5f) + wave);
-            flagPath.quadTo(sx - dp(10f) * stream, top + dp(8f) - wave * 0.5f, sx, top + dp(10f));
+            flagPath.quadTo(sx - 12f * u * stream, top + u - wave, sx - 24f * u * stream, top + 6f * u + wave);
+            flagPath.quadTo(sx - 12f * u * stream, top + 10f * u - wave * 0.5f, sx, top + 12f * u);
             flagPath.close();
             scenePaint.setStyle(Paint.Style.FILL);
             scenePaint.setColor(col);
@@ -1647,15 +3024,14 @@ class PaceBoatGame extends GameView {
         // The pace boat: a strobe on the bow, two quick flashes a second.
         float ph = (float) frac(t * 1.0);
         boolean lit = ph < 0.08f || (ph > 0.18f && ph < 0.26f);
-        float bx = x + half * 0.9f;
+        float bx = half * 0.9f;
         if (lit) {
-            Fx.glow(c, bx, y, dp(22f), 0xC0FFFFFF);
+            Fx.glow(c, bx, 0f, qr(len * 0.16f), 0xC0FFFFFF);
         }
         scenePaint.setStyle(Paint.Style.FILL);
         scenePaint.setColor(lit ? 0xFFFFFFFF : 0xFF8FA6FF);
-        c.drawCircle(bx, y, dp(3f), scenePaint);
+        c.drawCircle(bx, 0f, dp(3.5f) * k1, scenePaint);
     }
-
     /** A recording's label ink: its colour washed halfway to white, then made translucent. */
     private static int ghostInk(int col) {
         int r = (((col >> 16) & 0xFF) + 255) / 2;
@@ -1792,9 +3168,12 @@ class PaceBoatGame extends GameView {
         }
         panelPaint.setStyle(Paint.Style.FILL);
         panelPaint.setColor(0xFFFFFFFF);
+        // A shader draws at the paint's alpha: used on purpose, so the dimming fades in at the line.
+        panelPaint.setAlpha(Math.max(0, Math.min(255, overlayAlpha)));
         panelPaint.setShader(overlayShader);
         c.drawRect(0, 0, w, h, panelPaint);
         panelPaint.setShader(null);
+        panelPaint.setAlpha(255);
     }
 
     /** Current chevrons and wind streaks in each lane: the water you are choosing between. */
@@ -1902,8 +3281,9 @@ class PaceBoatGame extends GameView {
         if (bubbleCrew < 0 || bubbleCrew >= crewCount() || sessionSeconds >= bubbleUntil || state == State.FINISHED) {
             return;
         }
-        float x = Math.max(dp(150f), Math.min(w - dp(150f), crewX[bubbleCrew]));
-        float y = laneY(crewLanePos[bubbleCrew], waterTop, waterBottom) - dp(40f);
+        float cxw = crewX[bubbleCrew];
+        float x = Math.max(dp(150f), Math.min(w - dp(150f), cxw));
+        float y = Math.max(waterTop + dp(16f), crewDrawY[bubbleCrew] - boatPx * 0.30f - dp(22f));
         float half = bubblePaint.measureText(bubble) / 2f + dp(10f);
         float life = (float) (bubbleUntil - sessionSeconds);
         float pop = Math.min(1f, (2.8f - life) * 8f);
@@ -1914,9 +3294,9 @@ class PaceBoatGame extends GameView {
         rect.offset(dp(2f), dp(3f));
         c.drawRoundRect(rect, dp(9f), dp(9f), scenePaint);
         rect.offset(-dp(2f), -dp(3f));
-        scenePaint.setColor(0xF2F4F4F4);
+        scenePaint.setColor(0xFFF4F4F4);
         c.drawRoundRect(rect, dp(9f), dp(9f), scenePaint);
-        c.drawCircle(crewX[bubbleCrew] < x - dp(20f) ? x - dp(12f) : x + dp(8f), y + dp(4f), dp(4f), scenePaint);
+        c.drawCircle(cxw < x - dp(20f) ? x - dp(12f) : x + dp(8f), y + dp(4f), dp(4f), scenePaint);
         scenePaint.setStyle(Paint.Style.STROKE);
         scenePaint.setStrokeWidth(dp(2f));
         scenePaint.setColor(col);
@@ -1928,31 +3308,36 @@ class PaceBoatGame extends GameView {
         }
     }
 
-    /** The crews that have joined you, rowing behind you in your own boat. */
-    private void drawMates(Canvas c, float x, float y) {
+    /**
+     * The crews that have joined you, rowing behind you in your own boat, in boat space. They swing
+     * with your stroke: forward on the drive, sliding back up the slide on the recovery.
+     */
+    private void drawMates(Canvas c, float len, float ph) {
         int n = mates.size();
         if (n == 0) {
             return;
         }
-        float ph = strokePhase();
         scenePaint.setStyle(Paint.Style.FILL);
+        float r = len * 0.032f;
         for (int m = 0; m < n; m++) {
-            float mx = x - dp(24f) - m * dp(19f) + ph * dp(5f);
-            float my = y - dp(1f) + (float) Math.sin(sessionSeconds * 3 + m) * dp(1.5f);
-            // The oar first, so the rower sits over it.
-            float a = (float) (Math.PI * (0.22 + 0.48 * ph));
-            scenePaint.setStrokeWidth(dp(2f));
+            float mx = -len * 0.22f - m * len * 0.095f + ph * len * 0.03f;
+            float my = (float) Math.sin(sessionSeconds * 3 + m) * len * 0.004f;
+            // The oars first, so the rower sits over them.
+            double a = Math.PI * (0.22 + 0.48 * ph);
+            scenePaint.setStrokeWidth(Math.max(dp(2f), len * 0.012f));
             scenePaint.setStyle(Paint.Style.STROKE);
-            scenePaint.setColor(0xAAE6EDF7);
-            c.drawLine(mx, my, mx - (float) Math.cos(a) * dp(17f), my + (float) Math.sin(a) * dp(17f), scenePaint);
+            scenePaint.setColor(0xCCE6EDF7);
+            float ox = (float) Math.cos(a) * len * 0.13f;
+            float oy = (float) Math.sin(a) * len * 0.13f;
+            c.drawLine(mx, my, mx - ox, my + oy, scenePaint);
+            c.drawLine(mx, my, mx - ox, my - oy, scenePaint);
             scenePaint.setStyle(Paint.Style.FILL);
             scenePaint.setColor(0xFF0B1322);
-            c.drawCircle(mx, my, dp(6.5f), scenePaint);
+            c.drawCircle(mx, my, r * 1.3f, scenePaint);
             scenePaint.setColor(MATE_COLORS[m % MATE_COLORS.length]);
-            c.drawCircle(mx, my, dp(5f), scenePaint);
+            c.drawCircle(mx, my, r, scenePaint);
         }
     }
-
     /** A shout from your own boat: your crew, at the pushes and the sprint. */
     private void drawMateBubble(Canvas c, float x, float y) {
         if (mates.isEmpty() || sessionSeconds >= mateBubbleUntil || state == State.FINISHED) {
@@ -2027,7 +3412,7 @@ class PaceBoatGame extends GameView {
             rect.set(bx, by + dp(11f), bx + run, by + dp(13f));
             c.drawRoundRect(rect, dp(1f), dp(1f), scenePaint);
         }
-        label(c, fill >= 1f ? "THAT'S IT - HOLD IT" : "LIFT YOUR SPEED  ·  " + Math.round(left) + " s",
+        label(c, fill >= 1f ? "THAT'S IT - HOLD IT" : liftText(Math.round(left)),
               cx, y + dp(49f), 9.5f, TEXT, Paint.Align.CENTER);
     }
 
@@ -2042,8 +3427,7 @@ class PaceBoatGame extends GameView {
         panel(c, P_CHIP, cx - dp(78f), y0, cx + dp(78f), y0 + dp(30f), dp(9f),
                 handicapOn ? 0xD8173A44 : 0xC0202634, handicapOn ? 0xE00A1E26 : 0xC8121620,
                 handicapOn ? 0x9935D0BA : 0x664A5568);
-        String v = !handicapOn ? "LEVEL" : String.format(java.util.Locale.US, "%s%.0f m",
-                handicapShown >= 0 ? "+" : "−", Math.abs(handicapShown));
+        String v = !handicapOn ? "LEVEL" : signedM(handicapShown);
         bold(c, v, cx, y0 + dp(15f), 13f, handicapOn ? (handicap() >= 0 ? WARN : ACCENT) : DIM, Paint.Align.CENTER);
         label(c, handicapOn ? "FIELD'S HANDICAP  ·  TAP" : "HANDICAP OFF  ·  TAP", cx, y0 + dp(26f), 8f,
                 FAINT, Paint.Align.CENTER);
@@ -2114,14 +3498,14 @@ class PaceBoatGame extends GameView {
             gapText = "TAKE A STROKE";
             gapColor = DIM;
         } else {
-            gapText = String.format(java.util.Locale.US, "%s%.0f m", gap >= 0 ? "+" : "−", Math.abs(gap));
+            gapText = signedM(gap);
             gapColor = gap >= 0 ? ACCENT : BAD;
         }
         String under;
         if (state == State.READY) {
             under = "the clock starts when you do  ·  tap a lane to choose your water";
         } else if (crewCount() > 1) {
-            under = gap >= 0 ? "LEADING THE FIELD" : "BEHIND " + crewName(lead);
+            under = gap >= 0 ? "LEADING THE FIELD" : behindText(lead);
         } else {
             under = gap >= 0 ? "AHEAD" : "BEHIND";
         }
@@ -2165,7 +3549,7 @@ class PaceBoatGame extends GameView {
 
         // Your pace on the left, the field's on the right, each on its own card.
         float py = hudH * 0.5f;
-        String yourPace = pace(speed);
+        String yourPace = paceC(speed);
         glass(c, P_PACE_L, dp(6f), py - dp(30f), dp(16f) + Math.max(dp(80f), paceLW) + dp(12f), py + dp(23f));
         scenePaint.setStyle(Paint.Style.FILL);
         scenePaint.setColor(ACCENT);
@@ -2194,17 +3578,18 @@ class PaceBoatGame extends GameView {
         // Footer stats, on a glass strip with dividers between the figures.
         float fy = h - dp(14f);
         float col = w / 5f;
-        glass(c, P_FOOTER, dp(10f), h - dp(56f), w - dp(10f), h - dp(4f));
+        // Opaque: the near-bank crowd stands right behind it.
+        panel(c, P_FOOTER, dp(10f), h - dp(56f), w - dp(10f), h - dp(4f), dp(10f), 0xF81A2638, 0xFC0A111C,
+                GLASS_EDGE);
         scenePaint.setStyle(Paint.Style.FILL);
         scenePaint.setColor(0x22FFFFFF);
         for (int k = 1; k < 5; k++) {
             c.drawRect(col * k - dp(0.5f), h - dp(46f), col * k + dp(0.5f), h - dp(14f), scenePaint);
         }
-        stat(c, col * 0.5f, fy, String.format(java.util.Locale.US, "%.0f", raceDistance()),
-                "OF " + raceMeters + " M");
-        stat(c, col * 1.5f, fy, clock(raceTime()), "TIME");
-        stat(c, col * 2.5f, fy, status == null ? "0" : String.valueOf(status.strokeRate), "SPM");
-        stat(c, col * 3.5f, fy, status == null ? "0" : String.valueOf(status.watts), "WATTS");
+        stat(c, col * 0.5f, fy, intStr(Math.max(0, Math.round(raceDistance()))), ofText);
+        stat(c, col * 1.5f, fy, clockC(raceTime()), "TIME");
+        stat(c, col * 2.5f, fy, status == null ? "0" : intStr(status.strokeRate), "SPM");
+        stat(c, col * 3.5f, fy, status == null ? "0" : intStr(status.watts), "WATTS");
         stat(c, col * 4.5f, fy, boostText(boostAt(youLanePos)), LANE_WATER[youLane]);
     }
 
@@ -2213,7 +3598,7 @@ class PaceBoatGame extends GameView {
         float left = (float) Math.max(0, raceMeters - raceDistance());
         float y = hudH * 0.55f + dp(46f);
         float pulse = 1f + 0.06f * (float) Math.sin(sessionSeconds * 8);
-        String head = String.format(java.util.Locale.US, "SPRINT  ·  %.0f m TO GO", left);
+        String head = sprintHead(left);
         bold(c, head, w / 2f, y, 17f * pulse, WARN, Paint.Align.CENTER);
         float widest = textPaint.measureText(head);
         // The bar fills from your usual speed to a little past your top end.
@@ -2236,11 +3621,11 @@ class PaceBoatGame extends GameView {
                 behind = i;
             }
         }
-        String target = fill >= 1f ? "FLAT OUT!" : "PUSH PAST " + pace(hi);
+        String target = fill >= 1f ? "FLAT OUT!" : pushPast(hi);
         if (ahead >= 0 && crewDistance(ahead) - you < 40) {
-            target = String.format(java.util.Locale.US, "CATCH %s  ·  %.0f m", crewName(ahead), crewDistance(ahead) - you);
+            target = sprintTarget(ahead, true, crewDistance(ahead) - you);
         } else if (ahead < 0 && behind >= 0 && you - crewDistance(behind) < 30) {
-            target = String.format(java.util.Locale.US, "HOLD OFF %s  ·  %.0f m", crewName(behind), you - crewDistance(behind));
+            target = sprintTarget(behind, false, you - crewDistance(behind));
         }
         label(c, target, w / 2f, by + dp(20f), 10f, TEXT, Paint.Align.CENTER);
         return Math.max(widest, Math.max(bw, dimPaint.measureText(target)));
@@ -2274,10 +3659,16 @@ class PaceBoatGame extends GameView {
                 scenePaint.setColor(0x1C35D0BA);
                 rect.set(x - dp(6f), ry - dp(12f), x + Math.max(dp(150f), splitsW) + dp(6f), ry + dp(4f));
                 c.drawRoundRect(rect, dp(4f), dp(4f), scenePaint);
-                row = String.format(java.util.Locale.US, "%5d m   %.0f m to go", k * 500, toGo);
+                int tg = (int) Math.round(toGo);
+                if (k != liveRowK || tg != liveRowToGo) {
+                    liveRowK = k;
+                    liveRowToGo = tg;
+                    liveRow = String.format(java.util.Locale.US, "%5d m   %d m to go", k * 500, tg);
+                }
+                row = liveRow;
                 label(c, row, x, ry, 11f, DIM, Paint.Align.LEFT);
             } else {
-                row = String.format(java.util.Locale.US, "%5d m", k * 500);
+                row = splitRowEmpty[k];
                 label(c, row, x, ry, 11f, FAINT, Paint.Align.LEFT);
             }
             widest = Math.max(widest, dimPaint.measureText(row));
@@ -2317,7 +3708,7 @@ class PaceBoatGame extends GameView {
                 scenePaint.setColor(0x2635D0BA);
                 rect.set(x - dp(6f), ry - dp(13f), right - dp(6f), ry + dp(4f));
                 c.drawRoundRect(rect, dp(4f), dp(4f), scenePaint);
-                bold(c, row + "  YOU", x, ry, 12f, ACCENT, Paint.Align.LEFT);
+                bold(c, YOU_ROW[Math.min(YOU_ROW.length - 1, row - 1)], x, ry, 12f, ACCENT, Paint.Align.LEFT);
                 youDrawn = true;
                 row++;
                 r--;
@@ -2328,8 +3719,8 @@ class PaceBoatGame extends GameView {
             }
             int i = order[r];
             double g = crewDistance(i) - you;
-            bold(c, row + "  " + crewName(i), x, ry, 12f, crewColor(i), Paint.Align.LEFT);
-            String gs = String.format(java.util.Locale.US, "%s%.0f m", g >= 0 ? "+" : "−", Math.abs(g));
+            bold(c, standRow(row, i), x, ry, 12f, crewColor(i), Paint.Align.LEFT);
+            String gs = signedM(g);
             label(c, gs, x + dp(150f), ry, 11f, g >= 0 ? BAD : DIM, Paint.Align.LEFT);
             gapW = Math.max(gapW, dimPaint.measureText(gs));
             row++;
@@ -2402,6 +3793,11 @@ class PaceBoatGame extends GameView {
         // included. mateMetres itself is left alone so this race's positions and replay do not move.
         nextFieldMetres = handicapNext + mates.size() * MATE_METRES;
         buildAnalysis(crews);
+        // The finish card's lines, worked out here once rather than in every frame it is shown.
+        finishPushes = "PUSHES ANSWERED  " + pushesAnswered + " OF " + pushesCalled;
+        finishBest = bests.has("time." + raceMeters) ? "best " + clock(bests.get("time." + raceMeters, 0)) : "";
+        finishRecruit = recruited == null ? "" : recruited + " JOIN YOUR CREW";
+        finishHcpFor = Float.NaN;
     }
 
     /* ---------- the week's best-of-three ---------- */
@@ -2601,8 +3997,8 @@ class PaceBoatGame extends GameView {
         }
         if (newBest) {
             bold(c, "NEW PERSONAL BEST", w / 2f, y + dp(18f), 16f, WARN, Paint.Align.CENTER);
-        } else if (bests.has("time." + raceMeters)) {
-            label(c, "best " + clock(bests.get("time." + raceMeters, 0)), w / 2f, y + dp(18f), 12f,
+        } else if (!finishBest.isEmpty()) {
+            label(c, finishBest, w / 2f, y + dp(18f), 12f,
                     FAINT, Paint.Align.CENTER);
         }
         if (!resultQuote.isEmpty()) {
@@ -2614,13 +4010,18 @@ class PaceBoatGame extends GameView {
         drawSeriesPips(c, w / 2f, sy, true);
         bold(c, seriesLine, w / 2f, sy + dp(30f), seriesJustDecided() ? 20f : 14f,
                 seriesDecided ? (seriesYou >= 2 ? ACCENT : BAD) : WARN, Paint.Align.CENTER);
-        String hcp = String.format(java.util.Locale.US, "NEXT RACE: THE FIELD STARTS %.0f m %s%s",
-                Math.abs(nextFieldMetres), nextFieldMetres >= 0 ? "UP" : "BACK",
-                handicapOn ? "" : "  (HANDICAP OFF)");
+        if (finishHcpFor != nextFieldMetres || finishHcpOn != handicapOn) {
+            finishHcpFor = nextFieldMetres;
+            finishHcpOn = handicapOn;
+            finishHcp = String.format(java.util.Locale.US, "NEXT RACE: THE FIELD STARTS %.0f m %s%s",
+                    Math.abs(nextFieldMetres), nextFieldMetres >= 0 ? "UP" : "BACK",
+                    handicapOn ? "" : "  (HANDICAP OFF)");
+        }
+        String hcp = finishHcp;
         label(c, hcp, w / 2f, sy + dp(48f), 11f, DIM, Paint.Align.CENTER);
         finishW = Math.max(widest, dimPaint.measureText(hcp));
         if (pushesCalled > 0) {
-            label(c, "PUSHES ANSWERED  " + pushesAnswered + " OF " + pushesCalled, w / 2f, sy + dp(64f), 11f,
+            label(c, finishPushes, w / 2f, sy + dp(64f), 11f,
                     pushesAnswered * 2 >= pushesCalled ? ACCENT : BAD, Paint.Align.CENTER);
         }
 
@@ -2635,7 +4036,7 @@ class PaceBoatGame extends GameView {
             scenePaint.setStyle(Paint.Style.FILL);
             scenePaint.setColor(MATE_COLORS[(mates.size() - 1) % MATE_COLORS.length]);
             c.drawCircle(mx, ry - (float) Math.abs(Math.sin(recruitAnim * Math.PI)) * dp(22f), dp(7f), scenePaint);
-            bold(c, recruited + " JOIN YOUR CREW", w / 2f + dp(30f), ry + dp(5f), 17f, ACCENT, Paint.Align.LEFT);
+            bold(c, finishRecruit, w / 2f + dp(30f), ry + dp(5f), 17f, ACCENT, Paint.Align.LEFT);
         }
         label(c, splitCount() >= 1 ? "tap for the split-by-split" : "tap to row again", w / 2f, h * 0.955f,
                 11f, FAINT, Paint.Align.CENTER);

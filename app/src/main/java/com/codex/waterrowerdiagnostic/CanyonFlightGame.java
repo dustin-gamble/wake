@@ -93,6 +93,8 @@ final class CanyonFlightGame extends GameView {
     private static final int HIGH_ROAD = 1;
     private static final int SLOT_ROAD = 2;
     private static final String[] ROAD_NAMES = {"LOW", "HIGH", "SLOT"};
+    /** Checkpoint names, so the frame does not build "CP " + i. */
+    private static final String[] CP_LABELS = {"CP", "CP 1", "CP 2", "CP 3", "CP 4", "CP 5", "CP 6", "CP 7"};
 
     private static final class Fork {
         final float start;
@@ -119,6 +121,10 @@ final class CanyonFlightGame extends GameView {
         boolean passed;
         boolean collected;
         boolean skipped;       // on the road not taken
+        /** Drawing only: when it was judged, for the pass flash or the miss shudder. */
+        double resolvedAt = -10;
+        /** Its speed as text, formatted once rather than every frame. */
+        final String label;
 
         Gate(float at, float speed, int pickup, Fork fork, int branch) {
             this.at = at;
@@ -126,6 +132,7 @@ final class CanyonFlightGame extends GameView {
             this.pickup = pickup;
             this.fork = fork;
             this.branch = branch;
+            this.label = String.format(java.util.Locale.US, "%.1f m/s", speed);
         }
     }
 
@@ -196,9 +203,13 @@ final class CanyonFlightGame extends GameView {
     private LinearGradient panelShader;
     private float panelTop = -1f;
     private float panelBottom = -1f;
-    /** How much bigger the hero plane is drawn than the 3.24 one; the rival is a little smaller. */
-    private static final float YOU_SCALE = 1.55f;
-    private static final float RIVAL_SCALE = 1.2f;
+    /**
+     * How much bigger the hero plane is drawn than the 3.24 one; the rival is a little smaller.
+     * 3.27.0: 1.55 -> 2.3, so the plane is ~200 px nose to tail - a hero you can read from the seat,
+     * not a 90 px speck. Drawing only: rings are judged on altitude, never on the plane's outline.
+     */
+    private static final float YOU_SCALE = 2.3f;
+    private static final float RIVAL_SCALE = 1.7f;
     private int streak;
     private double popupUntil;
     private float popupY;
@@ -292,10 +303,143 @@ final class CanyonFlightGame extends GameView {
     /** The gold split for one checkpoint: fixed for the run, so it is formatted once. */
     private String goldSplitText = "";
 
+    /* ---------- 3.27.0 motion pass: everything in this block is drawing only ---------- */
+
+    /** 0..1, up within ~70 ms of the catch and bleeding away through the recovery. */
+    private float thrust;
+    private float lastStrokePhase;
+    private boolean driveWasOn;
+    private double lastCatchAt = -10;
+    /** Peak-held power over this rower's typical watts: how hard the last drive was. */
+    private float powerEnv;
+    /** The plane's visual lift on the drive, px (negative is up), and its spring velocity. */
+    private float liftPx;
+    private float liftVel;
+    /** Visual pitch in radians, nose up positive; bank and wing flex for the near-wing planform. */
+    private float visPitch;
+    private float bank;
+    private float lastPlaneY;
+    /** A miss: the plane shudders for a moment. */
+    private float wobble;
+    private float propAngle;
+    /** Look-ahead: the plane slides left as it goes faster, so more of the canyon is ahead. */
+    private float youXs;
+    /** Camera: eased vertical follow, zoom toward a ring, and a punch on catches and passes. */
+    private float camY;
+    private float camZoom = 1f;
+    private float camPunch;
+    private float pivX;
+    private float pivY;
+    /** Where the catch's shock ring and prop wash were last fired. */
+    private double catchFxAt = -10;
+    /** Smoke trail: world metres, logical y, width and birth time of each puff behind the tail. */
+    private static final int TRAIL = 72;
+    private final float[] trailM = new float[TRAIL];
+    private final float[] trailY = new float[TRAIL];
+    private final float[] trailW = new float[TRAIL];
+    private final float[] trailT = new float[TRAIL];
+    private final boolean[] trailBoost = new boolean[TRAIL];
+    private int trailHead;
+    private int trailCount;
+    private float trailClock;
+    private float dustClock;
+    /** Exhaust puffs and ground dust, kept apart from the ring bursts so neither evicts the other. */
+    private final Fx.Particles dust = new Fx.Particles();
+    /** HUD juice: the score and streak pop, and prizes flying from the plane to the score. */
+    private float scorePop;
+    private float streakPop;
+    private int shownScore;
+    private int shownStreak;
+    private static final int TOKENS = 6;
+    private final float[] tokX = new float[TOKENS];
+    private final float[] tokY = new float[TOKENS];
+    private final float[] tokAge = new float[TOKENS];
+    private final int[] tokCol = new int[TOKENS];
+    private int tokNext;
+    /** Scenery silhouettes: one EVEN_ODD path so an arch can carry its opening. */
+    private final Path ridgeBody = new Path();
+    private final Path ridgeRim = new Path();
+    private final Path ridgeLit = new Path();
+    private final Path crackPath = new Path();
+    private final float[] ptX = new float[600];
+    private final float[] ptY = new float[600];
+    private LinearGradient midLitShader;
+    private LinearGradient farRidgeLit;
+    private int midShadowCol;
+    private int foreCol;
+    private int riverCol;
+    private int riverGlint;
+    /** Cached HUD text, so the frame does not format strings. */
+    private String[] laneLabels = new String[0];
+    private float laneFirst;
+    private int speedKey = Integer.MIN_VALUE;
+    private String speedText = "";
+    private long capKey = Long.MIN_VALUE;
+    private String capText = "";
+    private int previewKey = Integer.MIN_VALUE;
+    private String previewText = "";
+    private long leadKey = Long.MIN_VALUE;
+    private String leadText = "";
+    private long tallyKey = Long.MIN_VALUE;
+    private String tallyText = "";
+    private long scoreKey = Long.MIN_VALUE;
+    private String scoreText = "";
+    private String scoreSub = "";
+    private int streakKey = -1;
+    private String streakText = "";
+    private int clockKey = Integer.MIN_VALUE;
+    private String clockText = "";
+    private int capColor = FAINT;
+    private float camBase = 1f;
+    /** Scenery lift in px (negative is up), from this rower's typical altitude. Drawing only. */
+    private float sceneShift;
+    private double tauntSeenUntil = -1;
+    private double tauntShownAt = -10;
+
     CanyonFlightGame(Context context, PersonalBests bests) {
         super(context);
         this.bests = bests;
         this.map = new CanyonRouteMap(context.getResources().getDisplayMetrics().density);
+        ridgeBody.setFillType(Path.FillType.EVEN_ODD);
+    }
+
+    /** Resets the drawing-only state for a fresh run. Nothing here is read by the game rules. */
+    private void resetMotion() {
+        thrust = 0f;
+        lastStrokePhase = 0f;
+        driveWasOn = false;
+        lastCatchAt = -10;
+        powerEnv = 0f;
+        liftPx = 0f;
+        liftVel = 0f;
+        visPitch = 0f;
+        bank = 0.25f;
+        lastPlaneY = 0f;
+        wobble = 0f;
+        youXs = 0f;
+        camY = 0f;
+        camZoom = 1f;
+        camBase = 1f;
+        camPunch = 0f;
+        catchFxAt = -10;
+        trailHead = 0;
+        trailCount = 0;
+        trailClock = 0f;
+        dustClock = 0f;
+        scorePop = 0f;
+        streakPop = 0f;
+        shownScore = 0;
+        shownStreak = 0;
+        for (int i = 0; i < TOKENS; i++) {
+            tokAge[i] = -1f;
+        }
+        // The altitude scale's labels never change within a run: format them once.
+        laneFirst = (float) Math.ceil(minSpeed * 2f) / 2f;
+        int n = Math.max(0, (int) Math.floor((maxSpeed - laneFirst) / 0.5f) + 1);
+        laneLabels = new String[n];
+        for (int i = 0; i < n; i++) {
+            laneLabels[i] = String.format(java.util.Locale.US, "%.1f", laneFirst + i * 0.5f);
+        }
     }
 
     @Override
@@ -364,6 +508,7 @@ final class CanyonFlightGame extends GameView {
         nextGateAt = 80f;
         nextForkAt = 380f;
         rng.setSeed(77);
+        resetMotion();
     }
 
     /* ---------- the canyon's shape ---------- */
@@ -587,13 +732,14 @@ final class CanyonFlightGame extends GameView {
 
     /** A spinning pickup at the heart of a ring. */
     private void drawPickup(Canvas c, float px, float py, int kind, float phase) {
-        float s = dp(1f);
+        // 3.27.0: 1.5x, to sit in the wider ring and read from the seat.
+        float s = dp(1.5f);
         float spin = Math.max(0.25f, Math.abs((float) Math.cos(sessionSeconds * 2.6 + phase)));
         float bob = (float) Math.sin(sessionSeconds * 3 + phase) * dp(3f);
         py += bob;
         paint.setStyle(Paint.Style.FILL);
         if (kind == GEM) {
-            Fx.glow(c, px, py, dp(28f), 0x6635D0BA);
+            Fx.glow(c, px, py, dp(40f), 0x6635D0BA);
             path.reset();
             path.moveTo(px, py - 13 * s);
             path.lineTo(px + 10 * s * spin, py - 3 * s);
@@ -605,7 +751,7 @@ final class CanyonFlightGame extends GameView {
             paint.setColor(0xAAFFFFFF);
             c.drawRect(px - 2 * s * spin, py - 9 * s, px + 2 * s * spin, py - 2 * s, paint);
         } else if (kind == HEART) {
-            Fx.glow(c, px, py, dp(28f), 0x66F0655D);
+            Fx.glow(c, px, py, dp(40f), 0x66F0655D);
             float r = 6 * s;
             float sx = spin;
             paint.setColor(0xFFF0655D);
@@ -620,7 +766,7 @@ final class CanyonFlightGame extends GameView {
             paint.setColor(0x88FFFFFF);
             c.drawCircle(px - r * 1.1f * sx, py - r * 0.7f, r * 0.3f, paint);
         } else if (kind == STAR) {
-            Fx.glow(c, px, py, dp(34f), 0x77F5C518);
+            Fx.glow(c, px, py, dp(48f), 0x77F5C518);
             path.reset();
             float outer = 15 * s;
             float inner = 6.5f * s;
@@ -643,24 +789,41 @@ final class CanyonFlightGame extends GameView {
         }
     }
 
-    /** Half of every ring on screen: back halves before the plane, front halves after it. */
+    /**
+     * Half of every ring on screen: back halves before the plane, front halves after it.
+     *
+     * <p>3.27.0: wider rings (the vertical size is still {@code band}, the rule), a glow that
+     * breathes faster as you close on it, a beckoning inner ring in the last 40 m, a white flash
+     * and an expanding echo on a pass, and a red shudder on a miss. All read from
+     * {@link Gate#resolvedAt}, which the rules set at the moment they judge the ring.
+     */
     private void drawGates(Canvas c, float w, float youX, float ppm, float band, boolean front) {
         for (Gate g : gates) {
             float gx = youX + (g.at - (float) x) * ppm;
-            if (gx < -dp(60f) || gx > w + dp(60f)) {
+            if (gx < -dp(140f) || gx > w + dp(140f)) {
                 continue;
             }
             float gy = skyBottomY - (skyBottomY - skyTopY) * altFor(g.speed);
+            float age = (float) (sessionSeconds - g.resolvedAt);
+            boolean missed = g.resolved && !g.passed && !g.skipped;
+            if (missed && age < 0.6f) {
+                // A shudder that dies away.
+                gx += (float) Math.sin(age * 70f) * dp(9f) * (1f - age / 0.6f);
+            }
             int col = g.skipped ? 0x44FFFFFF
                     : g.resolved ? (g.passed ? ACCENT : BAD)
                     : g.pickup == STAR ? 0xFFFFB02E : 0xFFF5C518;
-            float rx = dp(22f);
+            float rx = dp(32f);
+            float ahead = g.at - (float) x;
+            float close = g.resolved ? 0f : clamp01(1f - (ahead - 6f) / 40f);
             if (!front) {
                 if (!g.resolved) {
-                    Fx.glow(c, gx, gy, band * 1.4f, 0x55F5C518);
+                    float breathe = 0.5f + 0.5f * (float) Math.sin(sessionSeconds * (3.0 + 6.0 * close) + g.at);
+                    int a = (int) (0x40 + 0x50 * breathe * (0.4f + 0.6f * close));
+                    Fx.glow(c, gx, gy, band * (1.35f + 0.25f * close), (a << 24) | 0xF5C518);
                 }
                 paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(dp(7f));
+                paint.setStrokeWidth(dp(9f));
                 paint.setColor((col & 0x00FFFFFF) | (g.skipped ? 0x22000000 : 0x99000000));
                 c.drawArc(gx - rx, gy - band, gx + rx, gy + band, 90, 180, false, paint);
                 paint.setStyle(Paint.Style.FILL);
@@ -679,32 +842,111 @@ final class CanyonFlightGame extends GameView {
                 }
                 paint.setStyle(Paint.Style.STROKE);
                 // A dark keyline under the ring, so it separates from sunlit rock behind it.
-                paint.setStrokeWidth(dp(12f));
+                paint.setStrokeWidth(dp(15f));
                 paint.setColor(0x55140A14);
                 c.drawArc(gx - rx, gy - band, gx + rx, gy + band, -90, 180, false, paint);
-                paint.setStrokeWidth(dp(8f));
+                paint.setStrokeWidth(dp(10f + 3f * close));
                 paint.setColor(col);
                 c.drawArc(gx - rx, gy - band, gx + rx, gy + band, -90, 180, false, paint);
-                paint.setStrokeWidth(dp(2.5f));
+                paint.setStrokeWidth(dp(3f));
                 paint.setColor(0xCCFFFFFF);
-                c.drawArc(gx - rx + dp(3f), gy - band + dp(3f), gx + rx - dp(3f), gy + band - dp(3f), -80, 160, false, paint);
+                c.drawArc(gx - rx + dp(4f), gy - band + dp(4f), gx + rx - dp(4f), gy + band - dp(4f), -80, 160, false, paint);
+                if (close > 0f) {
+                    // The last 40 m: a ring of light contracts onto the gate, once a second.
+                    float pulse = (float) ((sessionSeconds * 1.4 + g.at) % 1.0);
+                    float k = 1.6f - 0.6f * pulse;
+                    paint.setStrokeWidth(dp(4f));
+                    paint.setColor(((int) (0xB0 * close * (1f - pulse * 0.6f)) << 24) | 0xFFF2B0);
+                    c.drawOval(gx - rx * k, gy - band * k, gx + rx * k, gy + band * k, paint);
+                }
+                if (g.passed && age < 0.5f) {
+                    // The pass: a white flash on the ring, and an echo thrown outward.
+                    float e = age / 0.5f;
+                    float k = 1f + 0.9f * e;
+                    paint.setStrokeWidth(dp(12f) * (1f - e) + dp(2f));
+                    paint.setColor(((int) (0xFF * (1f - e)) << 24) | 0xFFFFFF);
+                    c.drawOval(gx - rx * k * 1.6f, gy - band * k, gx + rx * k * 1.6f, gy + band * k, paint);
+                    if (age < 0.12f) {
+                        paint.setStyle(Paint.Style.FILL);
+                        Fx.glow(c, gx, gy, band * 1.6f, 0xAAFFFFFF);
+                    }
+                }
                 paint.setStyle(Paint.Style.FILL);
                 // Pennants top and bottom.
                 paint.setColor(col);
-                c.drawRect(gx - dp(1.5f), gy - band - dp(22f), gx + dp(1.5f), gy - band, paint);
-                float flap = (float) Math.sin(sessionSeconds * 6 + g.at) * dp(3f);
+                c.drawRect(gx - dp(2f), gy - band - dp(26f), gx + dp(2f), gy - band, paint);
+                float flap = (float) Math.sin(sessionSeconds * 6 + g.at) * dp(4f);
                 path.reset();
-                path.moveTo(gx + dp(1.5f), gy - band - dp(22f));
-                path.lineTo(gx + dp(20f), gy - band - dp(17f) + flap);
-                path.lineTo(gx + dp(1.5f), gy - band - dp(12f));
+                path.moveTo(gx + dp(2f), gy - band - dp(26f));
+                path.lineTo(gx + dp(26f), gy - band - dp(20f) + flap);
+                path.lineTo(gx + dp(2f), gy - band - dp(14f));
                 path.close();
                 c.drawPath(path, paint);
                 if (!g.resolved) {
-                    bold(c, String.format(java.util.Locale.US, "%.1f m/s", g.speed), gx, gy - band - dp(28f),
-                            11f, TEXT, Paint.Align.CENTER);
+                    bold(c, g.label, gx, gy - band - dp(32f), 11f, TEXT, Paint.Align.CENTER);
                 }
             }
         }
+    }
+
+    /**
+     * The next ring, before it is on screen: a ghost of it pinned to the right edge at its real
+     * height, growing as it closes, with its distance and a dotted line to fly along. The rings
+     * are 90-150 m apart and the screen shows ~45 m ahead, so without this the rower often had
+     * nothing to aim at.
+     */
+    private void drawRingPreview(Canvas c, float w, float youX, float ppm, float band) {
+        Gate next = null;
+        for (Gate g : gates) {
+            if (!g.resolved && !g.skipped) {
+                next = g;
+                break;
+            }
+        }
+        if (next == null || !started || over || finished) {
+            return;
+        }
+        float rightEdge = pivX + (w - pivX) / camZoom;
+        float gx = youX + (next.at - (float) x) * ppm;
+        // Inboard of the activity's camera button on the right edge; it hands over to the real
+        // ring the moment that one comes on screen.
+        float ex = rightEdge - dp(96f);
+        if (gx < rightEdge + dp(30f)) {
+            return;
+        }
+        float dist = next.at - (float) x;
+        float near = clamp01(1f - (dist - 40f) / 160f);
+        float gy = skyBottomY - (skyBottomY - skyTopY) * altFor(next.speed);
+        float k = 0.45f + 0.4f * near;
+        float rx = dp(32f) * k;
+        float rb = band * k;
+        float breathe = 0.5f + 0.5f * (float) Math.sin(sessionSeconds * (3 + 4 * near));
+        Fx.glow(c, ex, gy, rb * 1.5f, ((int) (0x30 + 0x40 * breathe) << 24) | 0xF5C518);
+        // A dotted glide path back toward the plane at the ring's height.
+        paint.setStyle(Paint.Style.FILL);
+        float dot = dp(14f);
+        float drift = (float) ((x * ppm) % dot);
+        for (int i = 1; i < 26; i++) {
+            float dx = ex - rx - i * dot + drift;
+            int a = (int) (0x90 * (1f - i / 26f));
+            paint.setColor((a << 24) | 0xFFE7A0);
+            c.drawCircle(dx, gy, dp(2.6f), paint);
+        }
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(6f));
+        paint.setColor(next.pickup == STAR ? 0xDDFFB02E : 0xDDF5C518);
+        c.drawOval(ex - rx, gy - rb, ex + rx, gy + rb, paint);
+        paint.setStrokeWidth(dp(2f));
+        paint.setColor(0xAAFFFFFF);
+        c.drawOval(ex - rx + dp(4f), gy - rb + dp(4f), ex + rx - dp(4f), gy + rb - dp(4f), paint);
+        paint.setStyle(Paint.Style.FILL);
+        int key = Math.round(dist);
+        if (key != previewKey) {
+            previewKey = key;
+            previewText = key + " m";
+        }
+        bold(c, previewText, ex, gy - rb - dp(10f), 14f, 0xFFFFE7A0, Paint.Align.CENTER);
+        bold(c, next.label, ex, gy + rb + dp(22f), 11f, TEXT, Paint.Align.CENTER);
     }
 
     /**
@@ -719,7 +961,9 @@ final class CanyonFlightGame extends GameView {
         long k0 = (long) Math.floor(left / stepM);
         for (int side = 0; side < 2; side++) {
             path.reset();
-            float edgeY = side == 0 ? -dp(40f) : h + dp(40f);
+            // Far past the frame: the camera follows the plane up and down, so the rock has to
+            // reach well beyond what the old fixed view showed.
+            float edgeY = side == 0 ? -h * 0.5f : h * 1.5f;
             path.moveTo(-dp(40f), edgeY);
             boolean visible = false;
             for (long k = k0; k * stepM <= right; k++) {
@@ -878,14 +1122,20 @@ final class CanyonFlightGame extends GameView {
                 continue;
             }
             corridor(at);
-            float top = Math.max(-dp(20f), yOf(cCeil));
-            float bot = Math.min(h + dp(20f), yOf(cFloor));
+            // The curtain runs past the frame, since the camera moves; the posts and the text are
+            // kept inside what the camera actually shows.
+            float roof = yOf(cCeil);
+            float floor = yOf(cFloor);
+            float viewTop = (dp(96f) - pivY) / camZoom + pivY + camY;
+            float viewBot = (h - dp(90f) - pivY) / camZoom + pivY + camY;
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(((exit ? 0xFFFFFFFF : at <= x ? 0x5535D0BA : 0xFFF5C518) & 0x00FFFFFF)
+                    | (at <= x ? 0x11000000 : 0x33000000));
+            c.drawRect(gx - dp(4f), Math.max(-h * 0.4f, roof), gx + dp(4f), Math.min(h * 1.4f, floor), paint);
+            float top = Math.max(viewTop, roof);
+            float bot = Math.min(viewBot, floor);
             boolean done = at <= x;
             int col = exit ? 0xFFFFFFFF : done ? 0x5535D0BA : 0xFFF5C518;
-            paint.setStyle(Paint.Style.FILL);
-            // A light curtain you fly through.
-            paint.setColor((col & 0x00FFFFFF) | (done ? 0x11000000 : 0x33000000));
-            c.drawRect(gx - dp(4f), top, gx + dp(4f), bot, paint);
             // Posts.
             paint.setColor(col);
             c.drawRect(gx - dp(7f), top, gx + dp(7f), top + dp(16f), paint);
@@ -900,20 +1150,23 @@ final class CanyonFlightGame extends GameView {
                 Fx.glow(c, gx, (top + bot) / 2f, dp(120f), 0x55FFFFFF);
                 bold(c, "CANYON EXIT", gx, top + dp(10f), 13f, 0xFFFFFFFF, Paint.Align.CENTER);
             } else if (!done) {
-                bold(c, "CP " + i, gx, top + dp(32f), 12f, col, Paint.Align.CENTER);
+                bold(c, CP_LABELS[Math.min(CP_LABELS.length - 1, i)], gx, top + dp(32f), 12f, col, Paint.Align.CENTER);
                 label(c, goldSplitText, gx, top + dp(46f), 8.5f, 0xFFFFD36A, Paint.Align.CENTER);
             }
         }
     }
 
     /**
-     * A high-wing plane pointing right, pitched with the climb. 3.25.0: drawn in its own
-     * coordinates and scaled, so it can be the hero of the frame - a shaded, tapered fuselage
-     * (light from above), a wing with a lit leading edge, a glazed cabin with a glint, fixed gear,
-     * a spinner and a translucent propeller disc with a blade blur that turns with speed.
+     * A high-wing plane pointing right. Drawn in its own coordinates and scaled, so it can be the
+     * hero of the frame - a shaded, tapered fuselage, a glazed cabin, fixed gear, a spinner.
+     *
+     * <p>3.27.0, the stroke drives it: {@code pitch} (radians, nose up) comes from the drive,
+     * {@code thrustV} brightens the propeller disc, streams prop wash back over the fuselage and
+     * lights the exhaust; {@code bankV} rocks the near wing into view as a planform, and the same
+     * thrust bends its tip upward under load. Every part is a transform of a few cached shapes.
      */
-    private void drawPlane(Canvas c, float px, float py, float speed, float roll, int body, int trim,
-                           float scale, boolean you) {
+    private void drawPlane(Canvas c, float px, float py, float speed, float pitch, float thrustV, float bankV,
+                           float propA, int body, int trim, float scale, boolean you) {
         float s = dp(1f);
         LinearGradient shade = you ? planeShaderYou : planeShaderRival;
         if (shade == null) {
@@ -931,12 +1184,19 @@ final class CanyonFlightGame extends GameView {
         int dark = Daylight.blend(body, 0xFF1A1020, 0.45f);
         c.save();
         c.translate(px, py);
-        c.rotate((float) Math.toDegrees(-roll * 0.6f));
+        c.rotate((float) Math.toDegrees(-pitch));
         c.scale(scale, scale);
         paint.setStyle(Paint.Style.FILL);
-        // Far-side tailplane, behind the fuselage.
+        // Far-side tailplane, behind the fuselage, its elevator raised on the pull.
         paint.setColor(dark);
         c.drawRoundRect(-45 * s, -3 * s, -27 * s, 1 * s, 2 * s, 2 * s, paint);
+        path.rewind();
+        path.moveTo(-44 * s, -2 * s);
+        path.lineTo(-51 * s, -2.5f * s - thrustV * 4f * s);
+        path.lineTo(-51 * s, 0.5f * s - thrustV * 4f * s);
+        path.lineTo(-44 * s, 1 * s);
+        path.close();
+        c.drawPath(path, paint);
         // Fin, with a trim-coloured tip.
         path.rewind();
         path.moveTo(-26 * s, -6 * s);
@@ -979,7 +1239,7 @@ final class CanyonFlightGame extends GameView {
         path.close();
         paint.setColor(trim);
         c.drawPath(path, paint);
-        // Engine cowling: the nose, a shade darker, with a panel seam.
+        // Engine cowling: the nose, a shade darker.
         path.rewind();
         path.moveTo(31 * s, 0);
         path.cubicTo(31 * s, -5 * s, 27 * s, -8 * s, 21 * s, -8 * s);
@@ -988,6 +1248,12 @@ final class CanyonFlightGame extends GameView {
         path.close();
         paint.setColor(0x40000000);
         c.drawPath(path, paint);
+        // Exhaust stack under the cowling: it glows on the drive.
+        paint.setColor(0xFF2A2530);
+        c.drawRoundRect(17 * s, 6.5f * s, 24 * s, 9 * s, 1.2f * s, 1.2f * s, paint);
+        if (thrustV > 0.05f) {
+            Fx.glow(c, 17 * s, 8 * s, 9 * s, ((int) (0xC0 * thrustV) << 24) | 0xFF9A3D);
+        }
         // Cabin glazing with a glint.
         path.rewind();
         path.moveTo(4 * s, -8.3f * s);
@@ -997,6 +1263,11 @@ final class CanyonFlightGame extends GameView {
         path.close();
         paint.setColor(0xFF27445E);
         c.drawPath(path, paint);
+        if (you) {
+            // The pilot, leaning back on the pull.
+            paint.setColor(0xFF1A2A3A);
+            c.drawCircle((10.5f - thrustV * 1.2f) * s, -5.6f * s, 2.2f * s, paint);
+        }
         path.rewind();
         path.moveTo(6 * s, -7.6f * s);
         path.lineTo(9.5f * s, -7.5f * s);
@@ -1033,14 +1304,65 @@ final class CanyonFlightGame extends GameView {
         c.drawCircle(-40 * s, 3.8f * s, 1.6f * s, paint);
         paint.setColor(0xFFB8B8C0);
         c.drawCircle(15 * s, 16 * s, 1.3f * s, paint);
-        // Propeller: a translucent disc, a blade blur that swings with the spin, and the spinner.
-        paint.setColor(0x30FFFFFF);
-        c.drawOval(33.5f * s, -19 * s, 36.5f * s, 19 * s, paint);
-        float blade = (float) Math.abs(Math.sin(sessionSeconds * (20 + speed * 10))) * 17 * s + 2 * s;
+        // The near wing, seen as the plane rocks toward you: its tip swings down with the bank and
+        // springs up under the load of the drive. Top surface when it drops, underside when it rises.
+        float tipY = 30f * bankV - 9f * thrustV;
+        if (Math.abs(tipY) > 1.5f) {
+            float root = -10.5f;
+            float tip = root + tipY;
+            float sweep = 3f + 2f * thrustV;
+            path.rewind();
+            path.moveTo(16 * s, root * s);
+            path.lineTo(-14 * s, root * s);
+            path.lineTo((-9 + sweep) * s, tip * s);
+            path.quadTo((1 + sweep) * s, (tip + (tipY > 0 ? 1.5f : -1.5f)) * s, (11 + sweep) * s, tip * s);
+            path.close();
+            // Cool grey on top so it separates from the white fuselage it crosses; dark underneath.
+            paint.setColor(tipY > 0 ? Daylight.blend(body, 0xFF8C9CB0, 0.32f) : Daylight.blend(body, 0xFF1A1020, 0.42f));
+            c.drawPath(path, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1f * s);
+            paint.setColor((dark & 0x00FFFFFF) | 0x99000000);
+            c.drawPath(path, paint);
+            // Aileron line and a trim stripe at the tip.
+            paint.setStrokeWidth(1.6f * s);
+            paint.setColor(trim);
+            c.drawLine((-9 + sweep) * s, tip * s, (11 + sweep) * s, tip * s, paint);
+            paint.setStrokeWidth(0.8f * s);
+            paint.setColor(0x55000000);
+            float mid = root + tipY * 0.55f;
+            c.drawLine((-11.5f + sweep * 0.55f) * s, mid * s, (-2 + sweep * 0.55f) * s, mid * s, paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
+        // Propeller: a disc that brightens with thrust, three ghost positions of the blades, a hot
+        // rim on the drive, and the spinner.
+        float disc = 21f;
+        paint.setColor(((int) (0x22 + 0x55 * thrustV) << 24) | 0xFFFFFF);
+        c.drawOval(33f * s, -disc * s, 37f * s, disc * s, paint);
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(2.4f * s);
-        paint.setColor(0x99E8E8F0);
-        c.drawLine(35 * s, -blade, 35 * s, blade, paint);
+        paint.setStrokeWidth(2.6f * s);
+        for (int k = 0; k < 3; k++) {
+            float a = propA - k * 0.35f;
+            float b = (float) Math.cos(a) * disc;
+            paint.setColor(((int) ((0xB0 - k * 0x38) * (0.55f + 0.45f * thrustV)) << 24) | 0xE8E8F0);
+            c.drawLine(35 * s, -b * s, 35 * s, b * s, paint);
+        }
+        if (thrustV > 0.05f) {
+            paint.setStrokeWidth(1.6f * s);
+            paint.setColor(((int) (0xCC * thrustV) << 24) | 0xFFFFFF);
+            c.drawOval(32.5f * s, -(disc + 1) * s, 37.5f * s, (disc + 1) * s, paint);
+            if (you) {
+                // Prop wash: dashes streaming back over and under the fuselage while you pull.
+                for (int i = 0; i < 5; i++) {
+                    float ph = (float) ((sessionSeconds * 2.6 + i * 0.21) % 1.0);
+                    float yy = i == 0 ? -17f : i == 1 ? 12f : i == 2 ? -21f : i == 3 ? 17f : -15f;
+                    float x0 = 30f - ph * 90f;
+                    paint.setStrokeWidth((2.2f - ph) * s);
+                    paint.setColor(((int) (0xD0 * thrustV * (1f - ph)) << 24) | 0xFFFFFF);
+                    c.drawLine(x0 * s, yy * s, (x0 - 16f - 14f * thrustV) * s, (yy + ph * 2f) * s, paint);
+                }
+            }
+        }
         paint.setStrokeCap(Paint.Cap.BUTT);
         paint.setStyle(Paint.Style.FILL);
         path.rewind();
@@ -1055,35 +1377,133 @@ final class CanyonFlightGame extends GameView {
         c.restore();
     }
 
-    /**
-     * The plane's shadow on whatever is under it - the canyon floor, a fork spire, or the near
-     * wall - sharper and darker the lower you fly, and thrown left because the sun is high on the
-     * right. Drawing only: nothing here is read by the rock or ring tests.
-     */
-    private void drawPlaneShadow(Canvas c, float h, float youX, float youY, float ppm) {
+    /** Logical x of a point on the plane, given in its own units (before pitch and scale). */
+    private float planePtX(float px, float ux, float uy, float pitch, float scale) {
+        float cs = (float) Math.cos(-pitch);
+        float sn = (float) Math.sin(-pitch);
+        return px + (ux * cs - uy * sn) * scale * dp(1f);
+    }
+
+    /** Logical y of a point on the plane, given in its own units (before pitch and scale). */
+    private float planePtY(float py, float ux, float uy, float pitch, float scale) {
+        float cs = (float) Math.cos(-pitch);
+        float sn = (float) Math.sin(-pitch);
+        return py + (ux * sn + uy * cs) * scale * dp(1f);
+    }
+
+    /** The surface under screen x: the canyon floor, a fork spire, or the near rock, whichever is highest. */
+    private float groundAt(float sx, float sy, float h, float ppm) {
         corridor(x);
-        float ground = Math.min(yOf(cFloor), nearWallY(youX, h, ppm));
+        float rock = nearWallY(sx, h, ppm);
+        if (rock <= sy) {
+            // A pillar standing taller than the plane is behind it: the ground under the plane is
+            // the canyon floor in front of that pillar.
+            rock = h * NEAR_VALLEY + sceneShift;
+        }
+        float ground = Math.min(yOf(cFloor), rock);
         for (int i = 0; i < rockCount; i++) {
             float top = yOf(rockHi[i]);
-            if (top > youY && top < ground) {
+            if (top > sy && top < ground) {
                 ground = top;
             }
         }
-        ground = Math.min(ground, h - dp(6f));
+        return Math.min(ground, h * 1.05f);
+    }
+
+    /**
+     * The plane's shadow on whatever is under it, sharper and darker the lower you fly, and thrown
+     * left because the sun is high on the right. When you are low the ground rushes: streaks along
+     * the surface under you. Drawing only: nothing here is read by the rock or ring tests.
+     */
+    private void drawPlaneShadow(Canvas c, float h, float youX, float youY, float ppm) {
+        float ground = groundAt(youX, youY, h, ppm);
         float dist = ground - youY;
         if (dist < dp(26f)) {
             return;
         }
         float near = clamp01(1f - dist / (h * 0.75f));
         float sw = dp(52f) * YOU_SCALE * (1.3f - 0.45f * near);
-        float sh = sw * 0.12f;
+        float sh = sw * 0.1f;
         float sx = youX - dist * 0.18f;
-        int a = (int) (26 + 80 * near);
+        ground = groundAt(sx, youY, h, ppm);
+        int a = (int) (26 + 90 * near);
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(((a / 2) << 24) | 0x1A0810);
         c.drawOval(sx - sw * 1.2f, ground - sh * 1.5f, sx + sw * 1.2f, ground + sh * 1.5f, paint);
         paint.setColor((a << 24) | 0x1A0810);
         c.drawOval(sx - sw * 0.8f, ground - sh, sx + sw * 0.8f, ground + sh, paint);
+        // Ground rush: within ~a quarter screen of the rock, skimming streaks under the plane.
+        float rush = clamp01(1f - dist / (h * 0.35f));
+        if (rush > 0.05f && started && !over && !finished) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            float spanR = dp(520f);
+            double run = x * ppm * 1.25;
+            for (int i = 0; i < 10; i++) {
+                int hs = hash(i, 211);
+                float gx = youX + dp(220f) - (float) ((run + (hs % 997)) % spanR);
+                float gy = groundAt(gx, youY, h, ppm) - dp(3f + (hs >>> 10 & 7));
+                if (gy < youY + dp(20f)) {
+                    continue;
+                }
+                float len = dp(24f + (hs >>> 4 & 31)) * (0.6f + rush);
+                paint.setStrokeWidth(dp(2f + rush * 2f));
+                paint.setColor(((int) (0xA0 * rush) << 24) | 0xFFE2B8);
+                c.drawLine(gx, gy, gx + len, gy, paint);
+            }
+            paint.setStrokeCap(Paint.Cap.BUTT);
+            paint.setStyle(Paint.Style.FILL);
+        }
+    }
+
+    /**
+     * The smoke trail: puffs laid behind the tail as you fly, so it records your path - it swells
+     * on every drive, thins through the recovery, and its waves are your strokes, one per crest.
+     */
+    private void drawTrail(Canvas c, float youX, float ppm, float tailX, float tailY, float tailW, boolean boostNow) {
+        if (trailCount == 0) {
+            return;
+        }
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        float px = tailX;
+        float py = tailY;
+        float pw = tailW;
+        boolean pb = boostNow;
+        for (int pass = 0; pass < 2; pass++) {
+            px = tailX;
+            py = tailY;
+            pw = tailW;
+            pb = boostNow;
+            for (int k = 0; k < trailCount; k++) {
+                int i = (trailHead - 1 - k + TRAIL) % TRAIL;
+                float qx = youX + (trailM[i] - (float) x) * ppm;
+                float qy = trailY[i];
+                float age = (float) (sessionSeconds - trailT[i]);
+                float life = clamp01(1f - age / 2.8f);
+                if (life <= 0f) {
+                    break;
+                }
+                // Puffs spread as they age.
+                float width = trailW[i] * (1f + age * 0.9f);
+                if (pass == 0) {
+                    paint.setStrokeWidth((width + pw) * 0.5f);
+                    int col = trailBoost[i] || pb ? 0xFFB050 : 0xFFFFFF;
+                    paint.setColor(((int) (0x70 * life) << 24) | col);
+                } else {
+                    paint.setStrokeWidth(Math.max(dp(1.5f), (width + pw) * 0.18f));
+                    int col = trailBoost[i] || pb ? 0xFFE8A0 : 0xFFFFFF;
+                    paint.setColor(((int) (0xB8 * life * life) << 24) | col);
+                }
+                c.drawLine(px, py, qx, qy, paint);
+                px = qx;
+                py = qy;
+                pw = width;
+                pb = trailBoost[i];
+            }
+        }
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setStyle(Paint.Style.FILL);
     }
 
     /**
@@ -1102,22 +1522,30 @@ final class CanyonFlightGame extends GameView {
         if (onScreen) {
             Fx.glow(c, rx, ry, dp(58f), 0x44FF6FA8);
             // Contrail, from its tail.
-            float tail = dp(48f) * RIVAL_SCALE;
+            float tail = dp(44f) * RIVAL_SCALE;
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeWidth(dp(3.5f));
+            paint.setStrokeWidth(dp(6f));
             paint.setColor(0x66FF9ABF);
-            c.drawLine(rx - tail, ry, rx - tail - rivalSpeed * dp(18f), ry + dp(2f), paint);
-            paint.setStrokeWidth(dp(1.5f));
-            paint.setColor(0x44FFFFFF);
-            c.drawLine(rx - tail, ry - dp(1f), rx - tail - rivalSpeed * dp(12f), ry, paint);
+            c.drawLine(rx - tail, ry, rx - tail - rivalSpeed * dp(40f), ry + dp(3f), paint);
+            paint.setStrokeWidth(dp(2f));
+            paint.setColor(0x55FFFFFF);
+            c.drawLine(rx - tail, ry - dp(1f), rx - tail - rivalSpeed * dp(28f), ry + dp(1f), paint);
             paint.setStrokeCap(Paint.Cap.BUTT);
             paint.setStyle(Paint.Style.FILL);
-            drawPlane(c, rx, ry, rivalSpeed, 0f, 0xFFE8557F, 0xFF2A1220, RIVAL_SCALE, false);
+            // Its own rhythm: it is not on your stroke, so it gets a steady free-running cycle.
+            float rcyc = 0.5f + 0.5f * (float) Math.sin(sessionSeconds * 2.6);
+            float rclimb = (float) Math.sin(sessionSeconds * 2.6 - 0.8) * 0.08f;
+            drawPlane(c, rx, ry - rcyc * dp(8f), rivalSpeed, rclimb + rcyc * 0.1f, rcyc,
+                    0.3f + 0.15f * (float) Math.sin(sessionSeconds * 0.7), (float) (sessionSeconds * 70.0),
+                    0xFFE8557F, 0xFF2A1220, RIVAL_SCALE, false);
         } else {
             // Off screen: a chevron on the edge it went out of, with the gap.
             boolean ahead = rivalX > x;
-            float ex = ahead ? w - dp(26f) : dp(26f);
+            // Pinned to the edges the camera actually shows, which move in when it zooms.
+            float leftEdge = pivX - pivX / camZoom;
+            float rightEdge = pivX + (w - pivX) / camZoom;
+            float ex = ahead ? rightEdge - dp(80f) : leftEdge + dp(30f);
             float ey = Math.max(skyTopY + dp(30f), Math.min(skyBottomY - dp(30f), ry));
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(0xFFE8557F);
@@ -1131,19 +1559,30 @@ final class CanyonFlightGame extends GameView {
             bold(c, Math.round(Math.abs(rivalX - x)) + " m", ex, ey + dp(30f), 11f, 0xFFE8557F, Paint.Align.CENTER);
         }
         if (sessionSeconds < rivalTauntUntil) {
-            float bx = onScreen ? rx : (rivalX > x ? w - dp(120f) : dp(120f));
-            float by = onScreen ? ry - dp(56f) : skyTopY + dp(70f);
-            paint.setColor(0xEE1A1016);
-            paint.setTextSize(dp(11f));
-            float tw = paint.measureText(rivalTaunt) + dp(22f);
-            c.drawRoundRect(bx - tw / 2f, by - dp(15f), bx + tw / 2f, by + dp(9f), dp(11f), dp(11f), paint);
+            float bx = onScreen ? rx : (rivalX > x ? pivX + (w - pivX) / camZoom - dp(200f)
+                    : pivX - pivX / camZoom + dp(160f));
+            float by = onScreen ? ry - dp(74f) : skyTopY + dp(70f);
+            // Measured at the size it is drawn (textDp), and popped in by scale - never faded.
+            textPaint.setTextSize(dp(textDp(11f)));
+            float tw = textPaint.measureText(rivalTaunt) + dp(26f);
+            if (rivalTauntUntil != tauntSeenUntil) {
+                tauntSeenUntil = rivalTauntUntil;
+                tauntShownAt = sessionSeconds;
+            }
+            float age = (float) (sessionSeconds - tauntShownAt);
+            float pop = 1f + 0.3f * Math.max(0f, 1f - age / 0.3f);
+            c.save();
+            c.scale(pop, pop, bx, by + dp(19f));
+            paint.setColor(0xFF1A1016);
+            c.drawRoundRect(bx - tw / 2f, by - dp(18f), bx + tw / 2f, by + dp(10f), dp(12f), dp(12f), paint);
             path.reset();
-            path.moveTo(bx - dp(6f), by + dp(8f));
-            path.lineTo(bx + dp(4f), by + dp(8f));
-            path.lineTo(bx - dp(1f), by + dp(19f));
+            path.moveTo(bx - dp(7f), by + dp(9f));
+            path.lineTo(bx + dp(5f), by + dp(9f));
+            path.lineTo(bx - dp(1f), by + dp(21f));
             path.close();
             c.drawPath(path, paint);
             bold(c, rivalTaunt, bx, by + dp(2f), 11f, 0xFFFF9ABF, Paint.Align.CENTER);
+            c.restore();
         }
     }
 
@@ -1248,6 +1687,7 @@ final class CanyonFlightGame extends GameView {
         int lit = Daylight.blend(Daylight.blend(cloud, top, 0.1f), top, stars * 0.6f);
         int under = Daylight.blend(Daylight.blend(cloud, top, 0.42f), top, stars * 0.6f);
         int crown = Daylight.blend(lit, Daylight.blend(sun, 0xFFFFFFFF, 0.6f), 0.6f);
+        cam(c, 0.1f, 0.06f, 0f);
         for (int i = 0; i < 6; i++) {
             float span = w + dp(400f);
             float cx = (float) (((i * 377 + 90) - x * ppm * (0.05 + i * 0.02)) % span);
@@ -1281,6 +1721,22 @@ final class CanyonFlightGame extends GameView {
         }
         paint.setStrokeCap(Paint.Cap.BUTT);
         paint.setStyle(Paint.Style.FILL);
+        c.restore();
+    }
+
+    /**
+     * Push a camera for one layer: {@code fy} of the vertical follow and {@code fz} of the zoom, so
+     * far layers move less than near ones and the depth holds. Pair with {@code c.restore()}.
+     * Purely a transform at draw time: every rule works in the unmoved frame. {@code fs} is the
+     * share of {@link #sceneShift} the layer takes: 1 for the near rock, less for far layers so the
+     * sky stays open, 0 for the rings, rock and planes.
+     */
+    private void cam(Canvas c, float fy, float fz, float fs) {
+        c.save();
+        float z = 1f + (camZoom - 1f) * fz;
+        c.translate(pivX, pivY);
+        c.scale(z, z);
+        c.translate(-pivX, -pivY - camY * fy + sceneShift * fs);
     }
 
     private static int land(int col, float dusk) {
@@ -1325,6 +1781,15 @@ final class CanyonFlightGame extends GameView {
         roofRimCol = land(0xFFB0604A, dusk);
         strataDark = 0x2A200814;
         strataLight = (((int) (0x1C * (1f - dusk))) << 24) | 0xFFE0B0;
+        // 3.27.0 layers: the far wall's lit faces fade into its shadow, the mid layer sits between
+        // the far haze and the near rock, the river reflects the sky, the foreground is near-black.
+        farRidgeLit = new LinearGradient(0, h * 0.46f, 0, h * 0.72f, farLit, farLit & 0x00FFFFFF, clamp);
+        midShadowCol = land(Daylight.blend(0xFF7A3A48, hz, 0.3f), dusk);
+        int midLit = land(Daylight.blend(Daylight.blend(0xFFD27A48, sun, 0.28f), hz, 0.2f), dusk);
+        midLitShader = new LinearGradient(0, h * 0.54f, 0, h * 0.8f, midLit, midLit & 0x00FFFFFF, clamp);
+        foreCol = land(0xFF2A121C, Math.min(1f, dusk + 0.35f));
+        riverCol = Daylight.blend(Daylight.blend(hz, Daylight.top(t), 0.45f), 0xFF140A18, dusk * 0.6f);
+        riverGlint = Daylight.blend(sun, 0xFFFFFFFF, 0.55f);
     }
 
     /** A full-width haze band: everything drawn before it recedes into the horizon colour. */
@@ -1332,25 +1797,256 @@ final class CanyonFlightGame extends GameView {
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
         paint.setShader(haze);
-        c.drawRect(-dp(20f), from, w + dp(20f), h + dp(20f), paint);
+        c.drawRect(-dp(20f), from, w + dp(20f), h * 1.5f, paint);
         paint.setShader(null);
     }
 
-    /** The farthest layer: a low range of buttes, mostly haze, scrolled at 0.12. */
+    /* ---------- scenery (3.27.0): six layers, each its own speed, none of them a repeating saw ---------- */
+
+    /** Scroll factors: the share of the plane's ground speed each layer moves at. */
+    private static final float F_RANGE = 0.07f;
+    private static final float F_FAR = 0.16f;
+    private static final float F_MID = 0.32f;
+    private static final float F_MESA = 0.5f;
+    private static final float F_NEAR = 0.8f;
+    private static final float F_FORE = 1.45f;
+    /** The near rock's floor and height, shared by its drawing and the shadow that lands on it. */
+    private static final float NEAR_VALLEY = 0.92f;
+    private static final float NEAR_AMP = 0.36f;
+
+    private static final int SH_MESA = 0;
+    private static final int SH_BUTTE = 1;
+    private static final int SH_SPIRES = 2;
+    private static final int SH_HOODOO = 3;
+    private static final int SH_RIDGE = 4;
+    private static final int SH_LOW = 5;
+    private static final int SH_ARCH = 6;
+    private static final int SH_KNOLL = 7;
+    private static final int SH_BOULDER = 8;
+    private static final int SH_BOULDERS = 9;
+    private static final int SH_GAP = 10;
+    private static final int SH_LEDGE = 11;
+    /** Silhouettes on a unit segment: x across, y as a share of the segment's height. */
+    private static final float[][] SHAPE_X = {
+            {0f, 0.10f, 0.16f, 0.62f, 0.70f, 1f},
+            {0f, 0.28f, 0.34f, 0.37f, 0.55f, 0.58f, 0.64f, 1f},
+            {0f, 0.18f, 0.27f, 0.31f, 0.36f, 0.45f, 0.50f, 0.56f, 1f},
+            {0f, 0.12f, 0.17f, 0.22f, 0.30f, 0.36f, 0.41f, 0.50f, 0.56f, 0.62f, 0.72f, 1f},
+            {0f, 0.35f, 0.48f, 0.56f, 0.82f, 1f},
+            {0f, 0.45f, 1f},
+            {0f, 0.08f, 0.12f, 0.88f, 0.92f, 1f},
+            {0f, 0.25f, 0.45f, 0.65f, 1f},
+            {0f, 0.04f, 0.14f, 0.3f, 0.5f, 0.7f, 0.86f, 0.96f, 1f},
+            {0f, 0.03f, 0.1f, 0.22f, 0.34f, 0.42f, 0.5f, 0.6f, 0.72f, 0.82f, 0.92f, 1f},
+            {0f, 1f},
+            {0f, 0.06f, 0.1f, 0.5f, 0.56f, 0.62f, 0.95f, 1f},
+    };
+    private static final float[][] SHAPE_Y = {
+            {0f, 0.18f, 1f, 1f, 0.22f, 0f},
+            {0f, 0.12f, 1.05f, 1.12f, 1.12f, 1.05f, 0.12f, 0f},
+            {0f, 0.3f, 1.25f, 0.55f, 0.6f, 0.95f, 0.4f, 0.25f, 0f},
+            {0f, 0.45f, 0.58f, 0.42f, 0.78f, 0.84f, 0.52f, 0.66f, 0.70f, 0.38f, 0.22f, 0f},
+            {0f, 0.72f, 0.78f, 0.66f, 0.2f, 0f},
+            {0f, 0.1f, 0f},
+            {0f, 0.2f, 0.95f, 0.95f, 0.2f, 0f},
+            {0f, 0.35f, 0.42f, 0.28f, 0f},
+            {0f, 0.2f, 0.32f, 0.4f, 0.42f, 0.38f, 0.28f, 0.16f, 0f},
+            {0f, 0.14f, 0.24f, 0.3f, 0.26f, 0.14f, 0.2f, 0.34f, 0.38f, 0.32f, 0.18f, 0f},
+            {0f, 0f},
+            {0f, 0.5f, 0.62f, 0.62f, 0.4f, 0.42f, 0.42f, 0f},
+    };
+    private static final int[] FAR_KINDS = {SH_MESA, SH_BUTTE, SH_RIDGE, SH_LOW, SH_SPIRES, SH_MESA, SH_KNOLL};
+    private static final int[] MID_KINDS = {SH_BUTTE, SH_ARCH, SH_LOW, SH_MESA, SH_HOODOO, SH_KNOLL, SH_LOW, SH_SPIRES};
+    private static final int[] NEAR_KINDS = {SH_HOODOO, SH_SPIRES, SH_BOULDER, SH_RIDGE, SH_GAP, SH_LEDGE,
+            SH_BOULDERS, SH_KNOLL, SH_BUTTE, SH_LOW, SH_RIDGE, SH_BOULDER};
+    private static final int[] FORE_KINDS = {SH_GAP, SH_BOULDER, SH_LOW, SH_SPIRES, SH_BOULDERS, SH_GAP, SH_KNOLL,
+            SH_HOODOO, SH_GAP, SH_BOULDER, SH_LEDGE, SH_GAP};
+
+    /** A well-mixed hash of a segment index, so no layer ever repeats a pattern. */
+    private static int hash(long n, int salt) {
+        long z = n * 0x9E3779B97F4A7C15L + salt * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        return (int) (z ^ (z >>> 31)) & 0x7FFFFFFF;
+    }
+
+    /**
+     * One scenery layer: segments of mixed silhouettes (mesas, buttes, needles, hoodoos, ridges,
+     * arches, saddles) chosen by a hash of their world index. The body is one path, every face that
+     * looks right toward the sun is lit as a strip, and the sun-facing edges carry a rim. Four
+     * draws a layer however many shapes are on screen, plus strata when asked.
+     */
+    private void ridge(Canvas c, float w, double scroll, float step, float valley, float amp, float bottom,
+                       int salt, int[] kinds, LinearGradient body, int bodyCol, LinearGradient lit,
+                       int rimCol, float rimW, boolean strata, float h) {
+        double segs = Math.floor(scroll / step);
+        float off = (float) (scroll - segs * step);
+        long base = (long) segs;
+        int n = 0;
+        ridgeBody.rewind();
+        ridgeRim.rewind();
+        ridgeLit.rewind();
+        for (int k = -1; k * step - off <= w + step && n < ptX.length - 16; k++) {
+            long seg = base + k;
+            int hs = hash(seg, salt);
+            int kind = kinds[hs % kinds.length];
+            float a = amp * shapeHeight(hs);
+            float cell = k * step - off;
+            float span = step * shapeSpan(hs, kind);
+            float x0 = cell + (step - span) * shapeOffset(hs);
+            float[] sx = SHAPE_X[kind];
+            float[] sy = SHAPE_Y[kind];
+            // Flat valley from the cell's edge to where its shape starts, so spacing varies.
+            if (n == 0) {
+                ptX[n] = cell;
+                ptY[n] = valley;
+                n++;
+            }
+            for (int i = 0; i < sx.length; i++) {
+                ptX[n] = x0 + sx[i] * span;
+                ptY[n] = valley - sy[i] * a;
+                n++;
+            }
+            if (kind == SH_ARCH) {
+                // The opening, cut by the even-odd fill: you see the far canyon through it.
+                float l = x0 + 0.3f * span;
+                float r = x0 + 0.72f * span;
+                float top = valley - a * 0.62f;
+                float foot = valley + dp(3f);
+                float shoulder = (r - l) * 0.35f;
+                ridgeBody.moveTo(l, foot);
+                ridgeBody.lineTo(l, top + shoulder);
+                ridgeBody.quadTo(l, top, (l + r) / 2f, top);
+                ridgeBody.quadTo(r, top, r, top + shoulder);
+                ridgeBody.lineTo(r, foot);
+                ridgeBody.close();
+            }
+        }
+        if (n < 2) {
+            return;
+        }
+        ridgeBody.moveTo(ptX[0], bottom);
+        for (int i = 0; i < n; i++) {
+            ridgeBody.lineTo(ptX[i], ptY[i]);
+        }
+        ridgeBody.lineTo(ptX[n - 1], bottom);
+        ridgeBody.close();
+        for (int i = 0; i + 1 < n; i++) {
+            float dx = ptX[i + 1] - ptX[i];
+            float dy = ptY[i + 1] - ptY[i];
+            if (dx <= 0.5f) {
+                continue;
+            }
+            if (lit != null && dy > dp(3f)) {
+                ridgeLit.moveTo(ptX[i], ptY[i]);
+                ridgeLit.lineTo(ptX[i + 1], ptY[i + 1]);
+                ridgeLit.lineTo(ptX[i + 1], bottom);
+                ridgeLit.lineTo(ptX[i], bottom);
+                ridgeLit.close();
+            }
+            // The rim catches the sun on tops and right-facing slopes, not on the shadowed climbs.
+            if (dy >= -dx * 0.35f && (ptY[i] < valley - 1f || ptY[i + 1] < valley - 1f)) {
+                ridgeRim.moveTo(ptX[i], ptY[i]);
+                ridgeRim.lineTo(ptX[i + 1], ptY[i + 1]);
+            }
+        }
+        paint.setStyle(Paint.Style.FILL);
+        if (body != null) {
+            paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
+            paint.setShader(body);
+        } else {
+            paint.setColor(bodyCol);
+        }
+        c.drawPath(ridgeBody, paint);
+        paint.setShader(null);
+        if (lit != null) {
+            paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
+            paint.setShader(lit);
+            c.drawPath(ridgeLit, paint);
+            paint.setShader(null);
+        }
+        if (strata) {
+            c.save();
+            c.clipPath(ridgeBody);
+            for (int j = 0; j < 6; j++) {
+                float sy = valley - amp * 1.1f + j * amp * 0.32f;
+                paint.setColor((j & 1) == 0 ? strataDark : strataLight);
+                c.drawRect(-dp(20f), sy, w + dp(20f), sy + dp(5f + (j % 3) * 4f), paint);
+            }
+            c.restore();
+        }
+        if (rimW > 0f) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeWidth(rimW);
+            paint.setColor(rimCol);
+            c.drawPath(ridgeRim, paint);
+            paint.setStrokeCap(Paint.Cap.BUTT);
+            paint.setStyle(Paint.Style.FILL);
+        }
+    }
+
+    /** A segment's height as a share of its layer's: from a low lump to the full height. */
+    private static float shapeHeight(int hs) {
+        return 0.38f + 0.62f * ((hs >>> 12) & 0xFF) / 255f;
+    }
+
+    /** How much of its cell a shape takes: arches and mesas stay wide, the rest vary a lot. */
+    private static float shapeSpan(int hs, int kind) {
+        float r = ((hs >>> 20) & 0xFF) / 255f;
+        return kind == SH_ARCH || kind == SH_MESA ? 0.85f + 0.15f * r : 0.42f + 0.58f * r;
+    }
+
+    /** Where in its cell a shape sits, 0 left to 1 right. */
+    private static float shapeOffset(int hs) {
+        return ((hs >>> 4) & 0xFF) / 255f;
+    }
+
+    /** Height of a {@link #ridge} layer at screen x, from the same hash: where a shadow lands. */
+    private float ridgeY(double scroll, float step, float valley, float amp, int salt, int[] kinds, float sx) {
+        double u = scroll + sx;
+        long seg = (long) Math.floor(u / step);
+        int hs = hash(seg, salt);
+        int kind = kinds[hs % kinds.length];
+        float a = amp * shapeHeight(hs);
+        float span = shapeSpan(hs, kind);
+        float f = (float) ((u - seg * (double) step) / step);
+        f = (f - (1f - span) * shapeOffset(hs)) / span;
+        if (f <= 0f || f >= 1f) {
+            return valley;
+        }
+        float[] X = SHAPE_X[kind];
+        float[] Y = SHAPE_Y[kind];
+        for (int i = 0; i + 1 < X.length; i++) {
+            if (f <= X[i + 1]) {
+                float t = (f - X[i]) / Math.max(1e-4f, X[i + 1] - X[i]);
+                return valley - (Y[i] + (Y[i + 1] - Y[i]) * t) * a;
+            }
+        }
+        return valley;
+    }
+
+    /** Screen y of the near rock at {@code sx}: where the plane's shadow and the dust land. */
+    private float nearWallY(float sx, float h, float ppm) {
+        return ridgeY(x * ppm * F_NEAR, dp(150f), h * NEAR_VALLEY, h * NEAR_AMP, 37, NEAR_KINDS, sx) + sceneShift;
+    }
+
+    /** The farthest layer: a low range of buttes, mostly haze. */
     private void drawRange(Canvas c, float w, float h, float ppm) {
         float step = dp(170f);
-        double scroll = x * ppm * 0.12;
+        double scroll = x * ppm * F_RANGE;
         float off = (float) (scroll % step);
         int base = (int) Math.floor(scroll / step);
         float valley = h * 0.62f;
+        float bottom = h * 1.5f;
         path.rewind();
-        path.moveTo(-off - step, h);
+        path.moveTo(-off - step, bottom);
         path.lineTo(-off - step, valley);
         float end = -off;
         for (int n = -1; n * step - off <= w + step; n++) {
             float px = n * step - off;
-            int seed = base + n;
-            float top = h * (0.47f + ((seed * 2971) & 3) * 0.022f);
+            int seed = hash(base + n, 5);
+            float top = h * (0.47f + (seed & 3) * 0.022f);
             path.lineTo(px + step * 0.16f, top + dp(7f));
             path.lineTo(px + step * 0.22f, top);
             path.lineTo(px + step * 0.58f, top);
@@ -1359,194 +2055,332 @@ final class CanyonFlightGame extends GameView {
             path.lineTo(px + step, valley);
             end = px + step;
         }
-        path.lineTo(end, h);
+        path.lineTo(end, bottom);
         path.close();
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(rangeCol);
         c.drawPath(path, paint);
     }
 
-    private static float peakY(int k, int layer, float h) {
-        return h * (0.55f + ((k * 7919) % 5) * 0.08f) - layer * h * 0.1f;
+    /** The far wall: buttes and needles, hazy, at a sixth of your speed. */
+    private void drawFar(Canvas c, float w, float h, float ppm) {
+        ridge(c, w, x * ppm * F_FAR, dp(150f), h * 0.68f, h * 0.2f, h * 1.5f, 11, FAR_KINDS,
+                null, farShadowCol, farRidgeLit, (nearRimCol & 0x00FFFFFF) | ((nearRimCol >>> 25) << 24),
+                dp(1.5f), false, h);
     }
 
     /**
-     * A jagged canyon wall, far (layer 0, scrolled at 0.25) or near (layer 1, at 0.6). Same
-     * silhouette as 3.24; now the down-sloping face of every peak is a sunlit spur, the rest is
-     * violet shadow, the ridgelines catch a rim of light and the near wall carries level strata.
+     * The middle distance, the layer that was missing: buttes, an arch you can see through,
+     * hoodoos, and the river on the canyon floor at their feet, glinting as it flows.
      */
-    private void drawWall(Canvas c, float w, float h, float ppm, int layer) {
-        float step = dp(90f);
-        double scroll = x * ppm * (layer == 0 ? 0.25 : 0.6);
-        float off = (float) (scroll % step);
-        int base = (int) Math.floor(scroll / step);
-        path.rewind();
-        path2.rewind();
-        path3.rewind();
-        path.moveTo(-off, h);
-        for (int n = 0; -off + n * step <= w + step; n++) {
-            float px = -off + n * step;
-            float pk = peakY(base + n, layer, h);
-            float vx = px + step * 0.5f;
-            float vy = pk + h * 0.06f;
-            path.lineTo(px, pk);
-            path.lineTo(vx, vy);
-            path2.moveTo(px, pk);
-            path2.lineTo(vx, vy);
-            path2.lineTo(px + step * 0.62f, h);
-            path2.lineTo(px + step * 0.08f, h);
-            path2.close();
-            path3.moveTo(px, pk);
-            path3.lineTo(vx, vy);
-        }
-        path.lineTo(w + step, h);
-        path.close();
+    private void drawMid(Canvas c, float w, float h, float ppm) {
+        float valley = h * 0.78f;
+        double scroll = x * ppm * F_MID;
+        ridge(c, w, scroll, dp(190f), valley, h * 0.24f, h * 1.5f, 23, MID_KINDS,
+                null, midShadowCol, midLitShader, nearRimCol, dp(2f), false, h);
+        // The river: sky reflected in a ribbon of water, with sun glints drifting downstream.
         paint.setStyle(Paint.Style.FILL);
-        if (layer == 0) {
-            paint.setColor(farShadowCol);
-        } else {
-            paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
-            paint.setShader(nearShadowShader);
-        }
-        c.drawPath(path, paint);
-        paint.setShader(null);
-        paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
-        paint.setShader(layer == 0 ? farLitShader : nearLitShader);
-        c.drawPath(path2, paint);
-        paint.setShader(null);
-        if (layer == 1) {
-            c.save();
-            c.clipPath(path);
-            for (int j = 0; j < 6; j++) {
-                float sy = h * (0.58f + j * 0.075f);
-                paint.setColor((j & 1) == 0 ? strataDark : strataLight);
-                c.drawRect(-dp(20f), sy, w + dp(20f), sy + dp(5f + (j % 3) * 4f), paint);
-            }
-            c.restore();
-        }
+        paint.setColor(0x55200814);
+        c.drawRect(-dp(20f), valley - dp(4f), w + dp(20f), valley - dp(1f), paint);
+        paint.setColor(riverCol);
+        c.drawRect(-dp(20f), valley - dp(1f), w + dp(20f), valley + dp(9f), paint);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
-        paint.setStrokeWidth(dp(layer == 0 ? 1.5f : 2.5f));
-        paint.setColor(layer == 0 ? (nearRimCol & 0x00FFFFFF) | ((nearRimCol >>> 25) << 24) : nearRimCol);
-        c.drawPath(path3, paint);
+        double flow = scroll + sessionSeconds * dp(22f);
+        float span = w + dp(60f);
+        for (int i = 0; i < 26; i++) {
+            int hs = hash(i, 71);
+            float len = dp(8f + (hs & 15) * 1.3f);
+            float gx = (float) (((hs >>> 4) % 1000) / 1000.0 * span - flow % span);
+            if (gx < -dp(40f)) {
+                gx += span;
+            }
+            float tw = 0.5f + 0.5f * (float) Math.sin(sessionSeconds * (3.0 + (hs & 7) * 0.4) + i);
+            paint.setStrokeWidth(dp(2f));
+            paint.setColor(((int) (0x30 + 0xB0 * tw) << 24) | (riverGlint & 0x00FFFFFF));
+            float gy = valley + dp(1.5f + ((hs >>> 9) & 3) * 1.8f);
+            c.drawLine(gx, gy, gx + len, gy, paint);
+        }
         paint.setStrokeCap(Paint.Cap.BUTT);
         paint.setStyle(Paint.Style.FILL);
     }
 
-    /** Screen y of the near wall's surface at {@code sx}: where the plane's shadow lands. */
-    private float nearWallY(float sx, float h, float ppm) {
-        float step = dp(90f);
-        double scroll = x * ppm * 0.6;
-        float off = (float) (scroll % step);
-        int base = (int) Math.floor(scroll / step);
-        float rel = sx + off;
-        int n = (int) Math.floor(rel / step);
-        float fx = rel - n * step;
-        float pk = peakY(base + n, 1, h);
-        float vy = pk + h * 0.06f;
-        float half = step * 0.5f;
-        if (fx <= half) {
-            return pk + (vy - pk) * (fx / half);
+    /** The near rock you fly over: hoodoos, needles, ledges, with strata - the shadow lands here. */
+    private void drawNear(Canvas c, float w, float h, float ppm) {
+        float valley = h * NEAR_VALLEY;
+        ridge(c, w, x * ppm * F_NEAR, dp(150f), valley, h * NEAR_AMP, h * 1.5f, 37, NEAR_KINDS,
+                nearShadowShader, 0, nearLitShader, nearRimCol, dp(2.5f), true, h);
+        // The canyon floor in front of the near rock: rows of sun-flecked scrub and stones that
+        // move faster the nearer they are, from the rock's pace toward the foreground's - the
+        // floor rushes past in perspective rather than sitting as a flat dark band.
+        float floorTop = valley + dp(10f);
+        float floorBot = h * 1.3f;
+        for (int row = 0; row < 7; row++) {
+            float t = row / 6f;
+            float ry = floorTop + (floorBot - floorTop) * t * t;
+            float f = F_NEAR + (F_FORE - F_NEAR) * t;
+            double rs = x * ppm * f;
+            float rspan = w + dp(200f);
+            float size = 0.7f + 1.1f * t;
+            for (int i = 0; i < 9; i++) {
+                int hs = hash(row * 31 + i, 151);
+                float bx = (float) (((hs % 1000) / 1000.0) * rspan - rs % rspan);
+                if (bx < -dp(100f)) {
+                    bx += rspan;
+                }
+                float bw = dp(10f + ((hs >>> 10) & 15)) * size;
+                float bh = dp(3f + ((hs >>> 14) & 3)) * size;
+                paint.setColor(((int) (0x40 + 0x40 * t) << 24) | 0x12040A);
+                c.drawOval(bx - bw, ry - bh, bx + bw, ry + bh * 1.2f, paint);
+                // The sun catches its top.
+                paint.setColor(((int) (0x50 * (1f - t * 0.5f)) << 24) | (nearRimCol & 0x00FFFFFF));
+                c.drawOval(bx - bw * 0.7f, ry - bh * 1.1f, bx + bw * 0.5f, ry - bh * 0.3f, paint);
+            }
         }
-        return vy + (peakY(base + n + 1, 1, h) - vy) * ((fx - half) / half);
     }
 
-    /** x of a mesa's slanted left side at height {@code y}. */
-    private static float mesaLeft(float foot, float shoulder, float top, float h, float y) {
-        return foot + (shoulder - foot) * (h - y) / (h - top);
-    }
-
-    /** x of a mesa's slanted right side at height {@code y}. */
-    private static float mesaRight(float shoulder, float foot, float top, float h, float y) {
-        return shoulder + (foot - shoulder) * (y - top) / (h - top);
+    /** Dark rock that whips past in front of everything, faster than the plane: the ground rush. */
+    private void drawFore(Canvas c, float w, float h, float ppm) {
+        ridge(c, w, x * ppm * F_FORE, dp(230f), h * 0.98f, h * 0.2f, h * 1.6f, 53, FORE_KINDS,
+                null, foreCol, null, (nearRimCol & 0x00FFFFFF) | 0x55000000, dp(2f), false, h);
     }
 
     /**
-     * Mesas between the far wall and the near one. Flat-topped on purpose: the walls either side
-     * are jagged, so repeating that shape a third time reads as one wall, not as distance. Scrolled
-     * at 0.4 - between the far 0.25 and the near 0.6.
-     *
-     * <p>3.25.0: a sunlit face that hazes toward its foot, a violet shadow flank on the left, a
-     * bright sun-facing flank on the right, a lit top under a cap-rock shadow, and level strata
-     * cut to the slanted sides. Every mesa goes into the same few multi-contour paths, so the whole
-     * layer is six draws however many are on screen.
+     * The pillar layer between the mid distance and the near rock. 3.27.0 round 2: these were
+     * flat-topped boxes with the same stripes; each is now one of seven kinds from a hash of its
+     * world index - a stepped mesa, a notched butte, a hoodoo with a rounded cap on a neck, a
+     * balanced rock, a pair of needles, a plain tapered column, or nothing (a gap) - with its own
+     * width, taper, shadow flank, strata spacing and cracks. Still a handful of draws for the layer:
+     * every pillar goes into the same six paths.
      */
     private void drawMesas(Canvas c, float w, float h, float ppm) {
-        float step = dp(210f);
-        double scroll = x * ppm * 0.4;
-        float off = (float) (scroll % step);
-        int base = (int) (scroll / step);
-        for (int pass = 0; pass < 2; pass++) {
-            path.rewind();
-            path2.rewind();
-            path3.rewind();
-            for (int k = -1; k * step - off <= w + step; k++) {
-                float px = k * step - off;
-                int seed = base + k;
-                float top = h * (0.44f + ((seed * 6421) & 3) * 0.05f);
-                float wide = step * (0.46f + ((seed * 3571) & 3) * 0.1f);
-                float l1 = px + step * 0.1f;
-                float r1 = px + wide;
-                float r0 = r1 + step * 0.13f;
-                float tall = h - top;
-                if (pass == 0) {
-                    path.moveTo(px, h);
-                    path.lineTo(l1, top);
-                    path.lineTo(r1, top);
-                    path.lineTo(r0, h);
-                    path.close();
-                    float sw = (wide - step * 0.1f) * 0.2f;
-                    path2.moveTo(px, h);
-                    path2.lineTo(l1, top);
-                    path2.lineTo(l1 + sw, top);
-                    path2.lineTo(px + sw * 1.5f, h);
-                    path2.close();
-                    path3.moveTo(r1 - dp(7f), top);
-                    path3.lineTo(r1, top);
-                    path3.lineTo(r0, h);
-                    path3.lineTo(r0 - dp(12f), h);
-                    path3.close();
-                } else {
-                    for (int j = 0; j < 4; j++) {
-                        float ya = top + tall * (0.14f + j * 0.18f);
-                        float yb = ya + tall * (j == 0 ? 0.035f : 0.055f);
-                        Path band = (j & 1) == 0 ? path : path2;
-                        band.moveTo(mesaLeft(px, l1, top, h, ya), ya);
-                        band.lineTo(mesaRight(r1, r0, top, h, ya), ya);
-                        band.lineTo(mesaRight(r1, r0, top, h, yb), yb);
-                        band.lineTo(mesaLeft(px, l1, top, h, yb), yb);
-                        band.close();
-                    }
-                    // The shadow under the cap rock, and the sunlit top itself.
-                    float ya = top + dp(3f);
-                    float yb = top + dp(10f);
-                    path.moveTo(mesaLeft(px, l1, top, h, ya), ya);
-                    path.lineTo(mesaRight(r1, r0, top, h, ya), ya);
-                    path.lineTo(mesaRight(r1, r0, top, h, yb), yb);
-                    path.lineTo(mesaLeft(px, l1, top, h, yb), yb);
-                    path.close();
-                    path3.addRect(l1 - dp(2f), top - dp(2f), r1 + dp(2f), top + dp(2.5f), Path.Direction.CW);
-                }
+        // Cells of 300 dp grouped in fours: each group of four holds a run of 1-3 pillars and then
+        // open space, so they stand in clusters with the mid layer and sky showing between.
+        float step = dp(300f);
+        double scroll = x * ppm * F_MESA;
+        double segs = Math.floor(scroll / step);
+        float off = (float) (scroll - segs * step);
+        long base = (long) segs;
+        float hb = h * 1.5f;
+        path.rewind();
+        path2.rewind();
+        path3.rewind();
+        ridgeLit.rewind();
+        ridgeRim.rewind();
+        crackPath.rewind();
+        for (int k = -1; k * step - off <= w + step; k++) {
+            long idx = base + k;
+            // Floor division without Math.floorDiv, which is API 24 (minSdk is 23).
+            long group = idx >= 0 ? idx / 4L : (idx - 3L) / 4L;
+            int inGroup = (int) (idx - group * 4L);
+            int gseed = hash(group, 89);
+            int run = 1 + gseed % 3;
+            int start = (gseed >>> 8) % (4 - run + 1);
+            if (inGroup < start || inGroup >= start + run) {
+                continue;
             }
-            paint.setStyle(Paint.Style.FILL);
-            if (pass == 0) {
-                paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
-                paint.setShader(mesaShader);
-                c.drawPath(path, paint);
-                paint.setShader(null);
-                paint.setColor(mesaShadowCol);
-                c.drawPath(path2, paint);
-                paint.setColor(mesaHiCol);
-                c.drawPath(path3, paint);
-            } else {
-                paint.setColor(0x38200814);
-                c.drawPath(path, paint);
-                paint.setColor(strataLight);
-                c.drawPath(path2, paint);
-                paint.setColor(mesaHiCol);
-                c.drawPath(path3, paint);
+            float cell = k * step - off;
+            int seed = hash(idx, 97);
+            float r1 = ((seed >>> 3) & 0xFF) / 255f;
+            float r2 = ((seed >>> 11) & 0xFF) / 255f;
+            float r3 = ((seed >>> 19) & 0xFF) / 255f;
+            // Kinds by weight: the odd-shaped ones (hoodoo, balanced rock, needles) about 1 in 6.
+            int pick = (seed >>> 24) & 63;
+            int kind = pick < 4 ? 2 : pick < 8 ? 3 : pick < 11 ? 4 : pick < 32 ? 0 : pick < 48 ? 1 : 6;
+            // Heights vary a lot, and each group leans taller or lower as a whole.
+            float groupLean = (((gseed >>> 16) & 0xFF) / 255f - 0.5f) * 0.12f;
+            float top = h * (0.36f + 0.3f * r1 + groupLean);
+            float wide = step * (kind == 2 || kind == 3 ? 0.3f + 0.15f * r2 : 0.5f + 0.42f * r2);
+            // Pillars in a run lean toward each other so a group reads as one cluster.
+            float l = cell + (step - wide) * (inGroup == start ? 0.65f + 0.35f * r3 : 0.35f * r3);
+            float r = l + wide;
+            float sl = 0.04f + 0.14f * r2;
+            float sr = 0.03f + 0.12f * r1;
+            switch (kind) {
+                case 0: { // stepped mesa: one or two narrower upper tiers
+                    column(l, r, top, hb, sl, sr, seed, h, 0f);
+                    float tl = l + wide * (0.08f + 0.3f * r3);
+                    float tr = tl + wide * (0.35f + 0.25f * r1);
+                    float tierTop = top - h * (0.035f + 0.04f * r2);
+                    column(tl, Math.min(r - dp(6f), tr), tierTop, top + dp(2f), 0.08f, 0.08f, seed >>> 1, h, 0f);
+                    if (((seed >>> 2) & 3) == 0) {
+                        float ttl = tl + (tr - tl) * 0.25f;
+                        column(ttl, ttl + (tr - tl) * 0.4f, tierTop - h * 0.03f, tierTop + dp(2f), 0.1f, 0.1f,
+                                seed >>> 4, h, 0f);
+                    }
+                    break;
+                }
+                case 1: // notched butte
+                    column(l, r, top, hb, sl, sr, seed, h, wide * (0.08f + 0.1f * r3));
+                    break;
+                case 2: { // hoodoo: a stout neck under a rounded cap stone
+                    float cx = (l + r) / 2f;
+                    float neck = wide * 0.7f;
+                    column(cx - neck / 2f, cx + neck / 2f, top, hb, 0.06f + 0.06f * r2, 0.05f + 0.06f * r1, seed, h, 0f);
+                    capStone(cx + wide * 0.04f, top, wide * (0.85f + 0.2f * r3), h * (0.03f + 0.015f * r1));
+                    break;
+                }
+                case 3: { // balanced rock: a column, a pinched neck, a boulder perched off-centre
+                    column(l, r, top, hb, 0.05f, 0.05f, seed, h, 0f);
+                    float cx = (l + r) / 2f;
+                    column(cx - wide * 0.18f, cx + wide * 0.18f, top - h * 0.018f, top + dp(2f), 0.1f, 0.1f, seed >>> 2, h, 0f);
+                    capStone(cx + wide * (0.12f * (r3 - 0.5f)), top - h * 0.018f, wide * (1.1f + 0.3f * r1),
+                            h * (0.04f + 0.02f * r2));
+                    break;
+                }
+                case 4: { // two needles of different heights
+                    float nw = wide * 0.38f;
+                    column(l, l + nw, top, hb, 0.1f, 0.1f, seed, h, 0f);
+                    column(r - nw * 0.8f, r, top + h * (0.04f + 0.08f * r3), hb, 0.1f, 0.12f, seed >>> 3, h, 0f);
+                    break;
+                }
+                default: // plain tapered column, with a lower shoulder beside it half the time
+                    column(l, r, top, hb, sl * 1.4f, sr * 1.4f, seed, h, 0f);
+                    if ((seed & 1) == 0) {
+                        float sw = wide * 0.45f;
+                        column(r - dp(4f), r + sw, top + h * (0.06f + 0.08f * r3), hb, 0.05f, sr * 1.6f, seed >>> 6, h, 0f);
+                    }
+                    break;
             }
         }
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
+        paint.setShader(mesaShader);
+        c.drawPath(path, paint);
+        paint.setShader(null);
+        paint.setColor(mesaShadowCol);
+        c.drawPath(path2, paint);
+        paint.setColor(0x38200814);
+        c.drawPath(ridgeLit, paint);
+        paint.setColor(strataLight);
+        c.drawPath(ridgeRim, paint);
+        paint.setColor(mesaHiCol);
+        c.drawPath(path3, paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(1.6f));
+        paint.setStrokeJoin(Paint.Join.ROUND);
+        paint.setColor(0x66200814);
+        c.drawPath(crackPath, paint);
+        paint.setStrokeJoin(Paint.Join.MITER);
+        paint.setStyle(Paint.Style.FILL);
+    }
+
+    /**
+     * One tapered column into the pillar paths: body, a shadow flank of its own width, a sunlit
+     * right edge, a lit top (split around a notch if {@code notch} > 0), strata at its own spacing,
+     * and a crack or two. {@code sl}/{@code sr}: how far each side leans out per pixel of height.
+     */
+    private void column(float l, float r, float top, float foot, float sl, float sr, int seed, float h, float notch) {
+        float tall = foot - top;
+        float fl = l - sl * tall;
+        float fr = r + sr * tall;
+        float wide = r - l;
+        float m = l + wide * (0.4f + 0.2f * ((seed >>> 5) & 7) / 7f);
+        path.moveTo(fl, foot);
+        path.lineTo(l, top);
+        if (notch > 0f) {
+            path.lineTo(m - notch, top);
+            path.lineTo(m, top + notch * 1.1f);
+            path.lineTo(m + notch * 0.8f, top);
+        }
+        path.lineTo(r, top);
+        path.lineTo(fr, foot);
+        path.close();
+        // Shadow flank: its own share of the width, widening toward the foot.
+        float sw = wide * (0.12f + 0.26f * ((seed >>> 8) & 15) / 15f);
+        path2.moveTo(l, top);
+        path2.lineTo(l + sw, top);
+        path2.lineTo(fl + sw * 1.4f, foot);
+        path2.lineTo(fl, foot);
+        path2.close();
+        if (notch > 0f) {
+            // The notch's left wall faces away from the sun.
+            path2.moveTo(m - notch, top);
+            path2.lineTo(m, top + notch * 1.1f);
+            path2.lineTo(m - notch * 0.4f, top + notch * 1.6f);
+            path2.close();
+        }
+        // Sunlit right edge and the lit top.
+        float hw = dp(3f + 7f * ((seed >>> 12) & 7) / 7f);
+        path3.moveTo(r - hw, top);
+        path3.lineTo(r, top);
+        path3.lineTo(fr, foot);
+        path3.lineTo(fr - hw * 1.6f, foot);
+        path3.close();
+        if (notch > 0f) {
+            path3.addRect(l - dp(1f), top - dp(1.5f), m - notch, top + dp(2f), Path.Direction.CW);
+            path3.addRect(m + notch * 0.8f, top - dp(1.5f), r + dp(1f), top + dp(2f), Path.Direction.CW);
+        } else {
+            path3.addRect(l - dp(1f), top - dp(1.5f), r + dp(1f), top + dp(2f), Path.Direction.CW);
+        }
+        if (tall < h * 0.08f) {
+            return;
+        }
+        // Strata: 2-5 bands at this column's own spacing and thickness, light and dark.
+        int bands = 2 + (seed >>> 15) % 4;
+        float y = top + h * (0.02f + 0.03f * ((seed >>> 17) & 3));
+        for (int j = 0; j < bands && y < top + h * 0.5f; j++) {
+            int bj = (seed >>> (j * 3)) & 7;
+            float th = dp(3f + bj * 1.2f);
+            float ya = y;
+            float yb = y + th;
+            Path band = ((seed >>> (20 + j)) & 1) == 0 ? ridgeLit : ridgeRim;
+            band.moveTo(l - sl * (ya - top), ya);
+            band.lineTo(r + sr * (ya - top), ya);
+            band.lineTo(r + sr * (yb - top), yb);
+            band.lineTo(l - sl * (yb - top), yb);
+            band.close();
+            y = yb + h * (0.025f + 0.012f * bj);
+        }
+        // A crack or two, jagged, running down from the cap.
+        if (wide > dp(40f)) {
+            int cracks = 1 + ((seed >>> 23) & 1);
+            for (int q = 0; q < cracks; q++) {
+                float cx = l + wide * (0.3f + 0.45f * (((seed >>> (24 + q * 2)) & 3) / 3f));
+                float cy = top + dp(6f);
+                crackPath.moveTo(cx, cy);
+                for (int z = 0; z < 4; z++) {
+                    cx += ((z & 1) == 0 ? 1 : -1) * dp(3f + ((seed >>> (z + q)) & 3) * 2f);
+                    cy += h * (0.035f + 0.015f * ((seed >>> (z * 2 + q)) & 3));
+                    crackPath.lineTo(cx, cy);
+                }
+            }
+        }
+    }
+
+    /** A rounded cap stone (hoodoo cap or balanced boulder) on the pillar paths, shaded beneath. */
+    private void capStone(float cx, float baseY, float capW, float capH) {
+        float hw = capW / 2f;
+        path.addOval(cx - hw, baseY - capH, cx + hw, baseY + capH * 0.35f, Path.Direction.CW);
+        path2.addOval(cx - hw * 0.92f, baseY - capH * 0.05f, cx + hw * 0.92f, baseY + capH * 0.38f, Path.Direction.CW);
+        path3.addOval(cx + hw * 0.1f, baseY - capH * 0.95f, cx + hw * 0.78f, baseY - capH * 0.45f, Path.Direction.CW);
+    }
+
+    /**
+     * Wind: streaks across the whole frame that lengthen and thicken with your speed against your
+     * own range, and run hot orange under boost. Screen space, over the scenery.
+     */
+    private void drawWind(Canvas c, float w, float h, float speedNorm, float ppm) {
+        float strength = Math.max(speedNorm * 0.9f + 0.1f, boostGlow);
+        if (strength <= 0.05f) {
+            return;
+        }
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        double run = x * ppm * 2.4 + sessionSeconds * dp(260f);
+        for (int i = 0; i < 18; i++) {
+            int hs = hash(i, 131);
+            float y = h * (0.14f + ((hs & 1023) / 1023f) * 0.8f);
+            float len = dp(60f + (hs >>> 10 & 63) * 2.2f) * (0.5f + strength) * (1f + boostGlow);
+            float span = w + len + dp(200f);
+            float sx = (float) (span - ((run * (0.8 + ((hs >>> 16) & 7) * 0.08) + (hs >>> 3) % 997) % span)) - len;
+            paint.setStrokeWidth(dp(1.6f + (hs & 3) * 0.6f) * (0.7f + 0.6f * strength));
+            int a = (int) (0x18 + 0x58 * strength);
+            paint.setColor(boostGlow > 0.2f ? (a << 24) | 0xFFC07A : (a << 24) | 0xFFFFFF);
+            c.drawLine(sx, y, sx + len, y, paint);
+        }
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setStyle(Paint.Style.FILL);
     }
 
     private float altFor(float speed) {
@@ -1640,6 +2474,11 @@ final class CanyonFlightGame extends GameView {
         boostGlow += ((boosting() ? 1f : 0f) - boostGlow) * Math.min(1f, dt * 5f);
         skyTopY = h * 0.10f;
         skyBottomY = h * 0.86f;
+        // Drawing only: lift the scenery so the tallest near pillars stand level with where this
+        // rower usually flies. The plane then flies down among the rock tops instead of over a
+        // backdrop. Rings, rock and every rule stay in the unmoved frame.
+        float typicalY = skyBottomY - (skyBottomY - skyTopY) * altFor((float) profile.typicalSpeed());
+        sceneShift = Math.max(-h * 0.32f, Math.min(0f, typicalY - h * (NEAR_VALLEY - NEAR_AMP * 1.15f)));
         spawnGates();
         // Altitude follows a rolling average of speed (about 1.5 s) and ignores changes under
         // 0.1 m/s, so the dip between two strokes no longer sends the wing through the floor.
@@ -1670,7 +2509,13 @@ final class CanyonFlightGame extends GameView {
 
         float skyTop = skyTopY;
         float skyBottom = skyBottomY;
-        float youX = w * 0.28f;
+        // Drawing only: where the plane sits across the screen. It slides left as you go faster, so
+        // more canyon opens up ahead. Rings are judged in metres and on altitude, never on this.
+        float speedNorm = clamp01((speed - (float) profile.lowSpeed())
+                / Math.max(0.3f, (float) (profile.highSpeed() - profile.lowSpeed())));
+        float youXTarget = w * (0.27f - 0.04f * speedNorm);
+        youXs = youXs == 0f ? youXTarget : youXs + (youXTarget - youXs) * Math.min(1f, dt * 1.5f);
+        float youX = youXs;
         float ppm = w / 60f;
         float youY = skyBottom - (skyBottom - skyTop) * altitude;
         float band = (skyBottom - skyTop) * RING_BAND;
@@ -1733,6 +2578,7 @@ final class CanyonFlightGame extends GameView {
                     continue;
                 }
                 g.resolved = true;
+                g.resolvedAt = sessionSeconds;
                 float gy = skyBottom - (skyBottom - skyTop) * altFor(g.speed);
                 float dy = Math.abs(youY - gy);
                 if (dy <= band) {
@@ -1780,7 +2626,9 @@ final class CanyonFlightGame extends GameView {
                         fx.burst(youX - dp(30f), youY, 10, dp(90f), 0.4f, dp(2.5f), 0xFFFF8A3D, false);
                     }
                     popup(text, col, youY);
+                    ringPassFx(youX, youY, col);
                 } else {
+                    ringMissFx(youX, youY, gy);
                     loseLife(youX, youY);
                     if (over) {
                         break;
@@ -1866,6 +2714,9 @@ final class CanyonFlightGame extends GameView {
             lastPhase = phase;
         }
 
+        stepMotion(dt, w, h, speed, speedNorm, youX, youY, ppm);
+        float planeY = youY + liftPx;
+
         c.save();
         c.translate(shake.dx, shake.dy);
         if (skyShader == null || skyHeight != h || skyT != dayT) {
@@ -1882,65 +2733,77 @@ final class CanyonFlightGame extends GameView {
         c.drawRect(-dp(20f), -dp(20f), w + dp(20f), h + dp(20f), paint);
         paint.setShader(null);
         drawSkyLife(c, w, h, ppm, dayT);
-        // The canyon in four layers, far to near, each hazier than the one in front of it: a low
-        // range, the far wall, the mesas, the near wall.
+        // The canyon in six layers, far to near, each at its own speed and each following the
+        // camera less the farther away it is: range, far wall, the mid layer with its river,
+        // mesas, the near rock, and (after the plane) foreground rock that whips past.
+        cam(c, 0.12f, 0.2f, 0.6f);
         drawRange(c, w, h, ppm);
         drawHaze(c, w, h, hazeFar, h * 0.46f);
-        drawWall(c, w, h, ppm, 0);
+        c.restore();
+        cam(c, 0.25f, 0.35f, 0.75f);
+        drawFar(c, w, h, ppm);
+        c.restore();
+        cam(c, 0.45f, 0.55f, 0.85f);
+        drawMid(c, w, h, ppm);
         drawHaze(c, w, h, hazeNear, h * 0.58f);
+        c.restore();
+        cam(c, 0.65f, 0.75f, 0.95f);
         drawMesas(c, w, h, ppm);
-        drawWall(c, w, h, ppm, 1);
-        // Speed lanes on the left as a subtle altitude scale.
-        for (float sp = (float) Math.ceil(minSpeed * 2f) / 2f; sp <= maxSpeed; sp += 0.5f) {
-            float ly = skyBottom - (skyBottom - skyTop) * altFor(sp);
-            paint.setColor(0x22FFFFFF);
-            c.drawLine(0, ly, w, ly, paint);
-            label(c, String.format(java.util.Locale.US, "%.1f", sp), dp(6f), ly - dp(3f), 8f, 0x66FFFFFF,
-                    Paint.Align.LEFT);
+        c.restore();
+        cam(c, 1f, 1f, 1f);
+        drawNear(c, w, h, ppm);
+        c.restore();
+        cam(c, 1f, 1f, 0f);
+        // Speed lanes as a subtle altitude scale; their figures are drawn on the HUD, unzoomed.
+        paint.setColor(0x22FFFFFF);
+        paint.setStrokeWidth(dp(1.5f));
+        for (int i = 0; i < laneLabels.length; i++) {
+            float ly = skyBottom - (skyBottom - skyTop) * altFor(laneFirst + i * 0.5f);
+            c.drawLine(-dp(20f), ly, w + dp(20f), ly, paint);
         }
         // The closing rock and any fork spires, in front of the far scenery, behind the plane.
         drawCorridor(c, w, h, youX, ppm, dusk);
         drawForks(c, w, youX, ppm, dusk);
-        drawPlaneShadow(c, h, youX, youY, ppm);
+        drawPlaneShadow(c, h, youX, planeY, ppm);
         drawCheckpoints(c, w, h, youX, ppm);
         // Gates: the back half of each ring now, the front half after the plane, so you fly through.
         drawGates(c, w, youX, ppm, band, false);
         drawRival(c, w, youX, ppm);
-        // You: a little plane, pitched by the climb, with a contrail and prop blur.
-        float climb = dt > 0 && lastYouY != 0f ? (lastYouY - youY) / dt : 0f;
-        lastYouY = youY;
-        pitch += (Math.max(-0.5f, Math.min(0.5f, climb / dp(160f))) - pitch) * Math.min(1f, 4f * dt);
-        Fx.glow(c, youX, youY, dp(84f), boostGlow > 0.2f ? 0x88FF8A3D : streak >= 3 ? 0x66F5C518 : 0x4035D0BA);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeCap(Paint.Cap.ROUND);
-        // Contrails from the tail of the bigger plane.
-        float tail = dp(50f) * YOU_SCALE * 0.9f;
-        // The tail drops as the nose pitches up: its distance times the 0.6 rad-per-pitch rotation.
-        float tailY = youY + pitch * tail * 0.6f;
-        for (int k = 0; k < 3; k++) {
-            int trail = boostGlow > 0.2f ? (k == 0 ? 0xCCFFD36A : k == 1 ? 0x88FF8A3D : 0x55FF6A2A)
-                    : (k == 0 ? 0x88FFFFFF : k == 1 ? 0x55FFFFFF : 0x33FFFFFF);
-            paint.setColor(trail);
-            paint.setStrokeWidth(dp(5f - k * 1.3f) * (1f + boostGlow));
-            float tx = youX - tail - dp(14f) - k * speed * dp(16f) - boostGlow * dp(100f);
-            c.drawLine(youX - tail, tailY, tx - speed * dp(12f), tailY + k * dp(3.5f), paint);
-        }
-        paint.setStrokeCap(Paint.Cap.BUTT);
-        paint.setStyle(Paint.Style.FILL);
+        // You: the smoke trail first, laid from the tail, then the plane over it.
+        float tailX = planePtX(youX, -44f, -1f, visPitch, YOU_SCALE);
+        float tailY = planePtY(planeY, -44f, -1f, visPitch, YOU_SCALE);
+        drawTrail(c, youX, ppm, tailX, tailY, trailWidthNow(), boostGlow > 0.3f);
+        int glowA = (int) (0x40 + 0x40 * thrust);
+        Fx.glow(c, youX, planeY, dp(120f), boostGlow > 0.2f ? 0x88FF8A3D
+                : streak >= 3 ? (glowA << 24) | 0xF5C518 : (glowA << 24) | 0x35D0BA);
         boolean hurt = sessionSeconds < hurtUntil;
         boolean grace = sessionSeconds < graceUntil && !boosting();
         if ((!hurt && !grace) || ((int) (sessionSeconds * 10) % 2 == 0)) {
-            drawPlane(c, youX, youY, speed, pitch, 0xFFF4F4F4, ACCENT, YOU_SCALE, true);
+            drawPlane(c, youX, planeY, speed, visPitch, thrust, bank, propAngle, 0xFFF4F4F4, ACCENT, YOU_SCALE, true);
         }
+        drawCatchRing(c, youX, planeY);
         drawGates(c, w, youX, ppm, band, true);
+        dust.draw(c);
         fx.draw(c);
+        drawRingPreview(c, w, youX, ppm, band);
         if (sessionSeconds < popupUntil) {
-            // Clear of the bigger plane's nose and propeller.
-            float rise = (float) (1.1 - (popupUntil - sessionSeconds)) * dp(50f);
-            bold(c, popupText, youX + dp(62f), popupY - dp(34f) - rise, 20f, popupColor, Paint.Align.LEFT);
+            // Clear of the bigger plane's nose and propeller; pops in big and settles, never fades.
+            float age = (float) (1.1 - (popupUntil - sessionSeconds));
+            float rise = age * dp(50f);
+            float pop = 1f + 0.45f * Math.max(0f, 1f - age / 0.22f);
+            float px = youX + dp(96f);
+            float py = popupY + liftPx - dp(52f) - rise;
+            c.save();
+            c.scale(pop, pop, px, py);
+            bold(c, popupText, px, py, 20f, popupColor, Paint.Align.LEFT);
+            c.restore();
         }
         c.restore();
-        Fx.speedLines(c, paint, w, h, speed + boostGlow * 3f, sessionSeconds, dp(1f));
+        cam(c, 1.25f, 1.15f, 0.45f);
+        drawFore(c, w, h, ppm);
+        c.restore();
+        c.restore();
+        drawWind(c, w, h, speedNorm, ppm);
         if (hurt) {
             Fx.vignette(c, w, h, 0.7f, 0x8A1010);
         } else if (boostGlow > 0.05f) {
@@ -1950,34 +2813,62 @@ final class CanyonFlightGame extends GameView {
         }
 
         // HUD.
+        // The altitude scale's figures, placed where the camera put each lane.
+        for (int i = 0; i < laneLabels.length; i++) {
+            float ly = screenY(skyBottom - (skyBottom - skyTop) * altFor(laneFirst + i * 0.5f));
+            if (ly > dp(70f) && ly < h - dp(80f)) {
+                label(c, laneLabels[i], dp(6f), ly - dp(3f), 8f, 0x66FFFFFF, Paint.Align.LEFT);
+            }
+        }
         for (int i = 0; i < LIVES; i++) {
             paint.setColor(i < lives ? ACCENT : 0x33FFFFFF);
             c.drawCircle(dp(18f) + i * dp(18f), dp(20f), dp(6f), paint);
         }
-        label(c, gems + " prizes  ·  " + shaves + " shaves  ·  " + golds + "G " + silvers + "S " + bronzes + "B",
-                dp(12f), dp(42f), 8.5f, FAINT, Paint.Align.LEFT);
-        bold(c, String.valueOf(score), w / 2f, dp(30f), 24f, TEXT, Paint.Align.CENTER);
-        label(c, streak >= 2 ? "SCORE  ·  " + passed + " GATES  ·  STREAK x" + streak : "SCORE  ·  " + passed + " GATES",
-                w / 2f, dp(44f), 8.5f, streak >= 3 ? 0xFFF5C518 : FAINT, Paint.Align.CENTER);
+        long tk = ((((long) gems * 1000L + shaves) * 1000L + golds) * 1000L + silvers) * 1000L + bronzes;
+        if (tk != tallyKey) {
+            tallyKey = tk;
+            tallyText = gems + " prizes  ·  " + shaves + " shaves  ·  " + golds + "G " + silvers + "S " + bronzes + "B";
+        }
+        label(c, tallyText, dp(12f), dp(42f), 8.5f, FAINT, Paint.Align.LEFT);
+        drawScore(c, w, dt);
         // The race: who is ahead, and how far is left.
         float lead = (float) (x - rivalX);
-        label(c, started ? (lead >= 0 ? "LEADING BY " + Math.round(lead) + " m"
-                        : "RIVAL AHEAD BY " + Math.round(-lead) + " m") + "   ·   "
-                        + Math.max(0, Math.round(EXIT_METRES - x)) + " m TO THE EXIT"
-                        : "THE RIVAL IS WARMING UP",
-                w / 2f, dp(58f), 9f, lead >= 0 ? ACCENT : 0xFFE8557F, Paint.Align.CENTER);
-        bold(c, String.format(java.util.Locale.US, "%.1f m/s", speed), w - dp(16f), dp(30f), 18f, ACCENT,
-                Paint.Align.RIGHT);
-        label(c, Daylight.phaseName(phase) + "  ·  " + clock(activeSeconds), w - dp(16f), dp(44f), 8.5f,
-                0xFFFFC27A, Paint.Align.RIGHT);
+        long lk = started ? ((long) (Math.round(lead) + 100000) * 100000L + Math.max(0, Math.round(EXIT_METRES - x))) : -1L;
+        if (lk != leadKey) {
+            leadKey = lk;
+            leadText = started ? (lead >= 0 ? "LEADING BY " + Math.round(lead) + " m"
+                    : "RIVAL AHEAD BY " + Math.round(-lead) + " m") + "   ·   "
+                    + Math.max(0, Math.round(EXIT_METRES - x)) + " m TO THE EXIT"
+                    : "THE RIVAL IS WARMING UP";
+        }
+        label(c, leadText, w / 2f, dp(58f), 9f, lead >= 0 ? ACCENT : 0xFFE8557F, Paint.Align.CENTER);
+        int sk = Math.round(speed * 10f);
+        if (sk != speedKey) {
+            speedKey = sk;
+            speedText = String.format(java.util.Locale.US, "%.1f m/s", sk / 10f);
+        }
+        bold(c, speedText, w - dp(16f), dp(30f), 18f, ACCENT, Paint.Align.RIGHT);
+        int ck = phase * 1000000 + (int) activeSeconds;
+        if (ck != clockKey) {
+            clockKey = ck;
+            clockText = Daylight.phaseName(phase) + "  ·  " + clock(activeSeconds);
+        }
+        label(c, clockText, w - dp(16f), dp(44f), 8.5f, 0xFFFFC27A, Paint.Align.RIGHT);
         float mapW = Math.min(dp(230f), w * 0.3f);
         map.draw(c, w - dp(16f) - mapW, dp(64f), mapW, (float) (x / EXIT_METRES), forkChoices,
                 Math.max(5, forksTaken), ROAD_NAMES, unlockScore,
                 (int) (EXIT_METRES / CHECK_METRES) - 1, checkIndex, golds);
         drawBoostMeter(c, w, h);
         if (sessionSeconds < bannerUntil) {
+            // Pops in big and settles; never fades.
+            float age = (float) (2.4 - (bannerUntil - sessionSeconds));
+            float pop = 1f + 0.3f * Math.max(0f, 1f - age / 0.25f);
+            c.save();
+            c.scale(pop, pop, w / 2f, h * 0.2f);
             bold(c, bannerText, w / 2f, h * 0.2f, 18f, bannerColor, Paint.Align.CENTER);
+            c.restore();
         }
+        drawTokens(c, w, dt);
         Gate next = null;
         for (Gate g : gates) {
             if (!g.resolved) {
@@ -1996,48 +2887,373 @@ final class CanyonFlightGame extends GameView {
         corridor(x);
         float roofGap = youY - yOf(cCeil);
         float floorGap = yOf(cFloor) - youY;
-        String cap;
-        int col = FAINT;
-        if (!started) {
-            cap = "TAKE A STROKE TO TAKE OFF  ·  " + Math.round(EXIT_METRES) + " m TO THE CANYON EXIT";
-        } else if (over) {
-            cap = "DOWN  ·  score " + score + "  ·  " + passed + " gates, " + Math.round(x) + " m  ·  tap to fly again";
-            col = BAD;
-        } else if (finished) {
-            cap = "";
-        } else if (boosting()) {
-            cap = "BOOST  -  THE ROCK CANNOT TOUCH YOU";
-            col = 0xFFFF8A3D;
-        } else if (scrapeTime > 0.05f) {
-            // Covers the fork spire too, which is neither the roof nor the floor.
-            cap = scrapeHigh ? "SCRAPING THE ROOF - EASE OFF" : "SCRAPING ROCK - PULL UP";
-            col = BAD;
-        } else if (nextFork != null) {
-            cap = String.format(java.util.Locale.US, "FORK IN %d m  ·  %s",
-                    Math.max(0, Math.round(nextFork.start - x)),
-                    nextFork.slot ? "CLIMB FOR THE STARS, HOLD STEADY FOR THE SLOT, SETTLE FOR THE LOW"
-                            : "CLIMB FOR THE HIGH ROAD, SETTLE FOR THE LOW");
-            col = 0xFFF5C518;
-        } else if (roofGap < dp(28f)) {
-            cap = "ROOF CLOSING - EASE OFF";
-            col = WARN;
-        } else if (floorGap < dp(28f)) {
-            cap = "ROCK BELOW - PULL UP";
-            col = WARN;
-        } else if (next != null) {
-            float diff = next.speed - speed;
-            cap = Math.abs(diff) < 0.5f ? "LINED UP - HOLD IT"
-                    : diff > 0 ? String.format(java.util.Locale.US, "CLIMB  +%.1f m/s  ·  %d m", diff, Math.round(next.at - x))
-                    : String.format(java.util.Locale.US, "DIVE  %.1f m/s  ·  %d m", diff, Math.round(next.at - x));
-            col = Math.abs(diff) < 0.5f ? ACCENT : WARN;
-        } else {
-            cap = "CLEAR SKIES";
-        }
+        String cap = caption(speed, next, nextFork, roofGap, floorGap);
+        int col = capColor;
         if (cap.length() > 0) {
             bold(c, cap, w / 2f, h - dp(16f), 12f, col, Paint.Align.CENTER);
         }
         if (finished) {
             drawPhotoFinish(c, w, h);
+        }
+    }
+
+    /**
+     * The bottom caption: what to do next. Same messages and the same order as before; the text
+     * is rebuilt only when what it says changes, not formatted every frame.
+     */
+    private String caption(float speed, Gate next, Fork nextFork, float roofGap, float floorGap) {
+        long key;
+        if (!started) {
+            key = 1L << 56;
+            if (key != capKey) {
+                capText = "TAKE A STROKE TO TAKE OFF  ·  " + Math.round(EXIT_METRES) + " m TO THE CANYON EXIT";
+            }
+            capColor = FAINT;
+        } else if (over) {
+            key = (2L << 56) + ((long) score << 32) + ((long) passed << 16) + Math.round(x);
+            if (key != capKey) {
+                capText = "DOWN  ·  score " + score + "  ·  " + passed + " gates, " + Math.round(x) + " m  ·  tap to fly again";
+            }
+            capColor = BAD;
+        } else if (finished) {
+            key = 3L << 56;
+            capText = "";
+            capColor = FAINT;
+        } else if (boosting()) {
+            key = 4L << 56;
+            capText = "BOOST  -  THE ROCK CANNOT TOUCH YOU";
+            capColor = 0xFFFF8A3D;
+        } else if (scrapeTime > 0.05f) {
+            // Covers the fork spire too, which is neither the roof nor the floor.
+            key = (5L << 56) + (scrapeHigh ? 1 : 0);
+            capText = scrapeHigh ? "SCRAPING THE ROOF - EASE OFF" : "SCRAPING ROCK - PULL UP";
+            capColor = BAD;
+        } else if (nextFork != null) {
+            int d = Math.max(0, Math.round(nextFork.start - (float) x));
+            key = (6L << 56) + ((long) (nextFork.slot ? 1 : 0) << 32) + d;
+            if (key != capKey) {
+                capText = String.format(java.util.Locale.US, "FORK IN %d m  ·  %s", d,
+                        nextFork.slot ? "CLIMB FOR THE STARS, HOLD STEADY FOR THE SLOT, SETTLE FOR THE LOW"
+                                : "CLIMB FOR THE HIGH ROAD, SETTLE FOR THE LOW");
+            }
+            capColor = 0xFFF5C518;
+        } else if (roofGap < dp(28f)) {
+            key = 7L << 56;
+            capText = "ROOF CLOSING - EASE OFF";
+            capColor = WARN;
+        } else if (floorGap < dp(28f)) {
+            key = 8L << 56;
+            capText = "ROCK BELOW - PULL UP";
+            capColor = WARN;
+        } else if (next != null) {
+            float diff = next.speed - speed;
+            int d = Math.round(next.at - (float) x);
+            if (Math.abs(diff) < 0.5f) {
+                key = 9L << 56;
+                capText = "LINED UP - HOLD IT";
+                capColor = ACCENT;
+            } else {
+                // Keyed on the figure as printed, so it is formatted only when it changes.
+                int tenths = Math.round(diff * 10f);
+                key = ((diff > 0 ? 10L : 11L) << 56) + ((long) (tenths + 1000) << 24) + (d + 100000);
+                if (key != capKey) {
+                    capText = diff > 0
+                            ? String.format(java.util.Locale.US, "CLIMB  +%.1f m/s  ·  %d m", diff, d)
+                            : String.format(java.util.Locale.US, "DIVE  %.1f m/s  ·  %d m", diff, d);
+                }
+                capColor = WARN;
+            }
+        } else {
+            key = 12L << 56;
+            capText = "CLEAR SKIES";
+            capColor = FAINT;
+        }
+        capKey = key;
+        return capText;
+    }
+
+    /** Logical y to screen y through the main camera (the shake is left out: the HUD does not shake). */
+    private float screenY(float ly) {
+        return pivY + camZoom * (ly - pivY - camY);
+    }
+
+    /** Logical x to screen x through the main camera. */
+    private float screenX(float lx) {
+        return pivX + camZoom * (lx - pivX);
+    }
+
+    /**
+     * Everything that moves with the stroke, stepped once a frame. Drawing only: the rules above
+     * have already run on the unmoved altitude, so nothing here can change a pass, a fork or a
+     * scrape.
+     *
+     * <p>The drive is read from {@link #strokePhase()} - rising means the handle is being pulled -
+     * and turned into {@link #thrust}, which climbs within ~70 ms of the catch and bleeds away
+     * through the recovery. From it: the plane lifts and pitches up, the prop surges, the smoke
+     * swells, and the camera punches in; through the recovery it noses over and glides back down.
+     */
+    private void stepMotion(float dt, float w, float h, float speed, float speedNorm, float youX, float youY,
+                            float ppm) {
+        boolean live = started && !over && !finished;
+        float p = strokePhase();
+        boolean driveOn = live && dt > 0f && (p > lastStrokePhase + 1e-4f || p >= 0.999f);
+        if (dt > 0f) {
+            lastStrokePhase = p;
+        }
+        if (driveOn && !driveWasOn && sessionSeconds - lastCatchAt > 0.7) {
+            lastCatchAt = sessionSeconds;
+            catchFx(youX, youY + liftPx, speed, ppm);
+        }
+        driveWasOn = driveOn;
+        thrust += ((driveOn ? 1f : 0f) - thrust) * Math.min(1f, dt * (driveOn ? 14f : 2.4f));
+        float watts = status != null ? status.watts : 0f;
+        float norm = watts / (float) Math.max(40.0, profile.typicalWatts());
+        powerEnv = Math.max(Math.min(2f, norm), powerEnv - dt * 0.45f);
+
+        // Honest near anything that is judged: within ~35 m of a ring or a fork, or close to rock,
+        // the lift fades to nothing, so the plane is drawn exactly where the rules see it.
+        float honest = 0f;
+        for (Gate g : gates) {
+            if (g.resolved) {
+                continue;
+            }
+            honest = Math.max(honest, clamp01(1f - (g.at - (float) x - 8f) / 30f));
+            break;
+        }
+        for (int i = 0; i < forks.size(); i++) {
+            Fork f = forks.get(i);
+            if (f.chosen < 0) {
+                honest = Math.max(honest, clamp01(1f - (f.start - (float) x - 10f) / 35f));
+            }
+        }
+        corridor(x);
+        if (cFork != null) {
+            honest = 1f;
+        }
+        float rockGap = Math.min(youY - yOf(cCeil), yOf(cFloor) - youY);
+        honest = Math.max(honest, clamp01(1f - (rockGap - dp(30f)) / dp(60f)));
+        float liftTarget = live ? -thrust * dp(26f) * (1f - honest) : 0f;
+        // A damped spring, sub-stepped so a long frame cannot make it ring.
+        float rem = dt;
+        while (rem > 0f) {
+            float st = Math.min(rem, 1f / 60f);
+            liftVel += ((liftTarget - liftPx) * 70f - liftVel * 13f) * st;
+            liftPx += liftVel * st;
+            rem -= st;
+        }
+        float planeY = youY + liftPx;
+
+        // Pitch: from the climb itself, plus the pull and the glide; a shudder after a miss.
+        float climbVel = dt > 0f && lastPlaneY != 0f ? (lastPlaneY - planeY) / dt : 0f;
+        lastPlaneY = planeY;
+        float climbP = Math.max(-0.3f, Math.min(0.3f, climbVel / dp(300f)));
+        float pitchT = climbP * 0.6f + (live ? thrust * 0.16f - (1f - thrust) * 0.07f : 0f);
+        wobble = Math.max(0f, wobble - dt * 1.6f);
+        pitchT += wobble * (float) Math.sin(sessionSeconds * 24.0) * 0.3f;
+        visPitch += (pitchT - visPitch) * Math.min(1f, dt * 9f);
+        float bankT = 0.28f + 0.18f * (float) Math.sin(sessionSeconds * 0.55) + (live ? (1f - thrust) * 0.12f : 0f);
+        bank += (bankT - bank) * Math.min(1f, dt * 4f);
+        propAngle += dt * 6.2832f * (9f + 8f * speedNorm + 16f * thrust);
+        if (propAngle > 628.32f) {
+            propAngle -= 628.32f;
+        }
+
+        // Camera: pivot on the plane, follow a third of its height so it stays clear of the HUD,
+        // lean in toward a ring, and punch on catches and passes.
+        pivX = youX;
+        pivY = planeY;
+        // Follow 40% of the plane's height, so at a typical altitude it sits ~0.39 h down the
+        // screen, among the rock tops, and at its highest still clears the top HUD (~0.28 h).
+        float camT = (planeY - h * 0.5f) * 0.4f;
+        camY += (camT - camY) * Math.min(1f, dt * 2.2f);
+        float ringNear = 0f;
+        for (Gate g : gates) {
+            if (g.resolved) {
+                continue;
+            }
+            float ahead = g.at - (float) x;
+            ringNear = ahead > -3f ? clamp01(1f - (ahead - 4f) / 26f) : 0f;
+            break;
+        }
+        camBase += (1f + 0.06f * ringNear - camBase) * Math.min(1f, dt * 2.5f);
+        camPunch = Math.max(0f, camPunch - dt * (camPunch * 6f + 0.01f));
+        camZoom = camBase + camPunch;
+
+        // Smoke: a puff from the tail every 40 ms while flying.
+        if (live) {
+            trailClock += dt;
+            if (trailClock >= 0.04f) {
+                trailClock = 0f;
+                float tx = planePtX(youX, -44f, -1f, visPitch, YOU_SCALE);
+                float ty = planePtY(planeY, -44f, -1f, visPitch, YOU_SCALE);
+                int i = trailHead;
+                trailM[i] = (float) x + (tx - youX) / ppm;
+                trailY[i] = ty;
+                trailW[i] = trailWidthNow();
+                trailT[i] = (float) sessionSeconds;
+                trailBoost[i] = boostGlow > 0.3f;
+                trailHead = (trailHead + 1) % TRAIL;
+                trailCount = Math.min(TRAIL, trailCount + 1);
+            }
+        }
+        // Ground rush: when you are low, the rock under you throws up dust.
+        float ground = groundAt(youX, planeY, h, ppm);
+        float prox = ground > planeY + dp(20f) ? clamp01(1f - (ground - planeY) / (h * 0.35f)) : 0f;
+        if (live && prox > 0.15f) {
+            dustClock += dt;
+            float every = 0.06f / prox;
+            int guard = 0;
+            while (dustClock > every && guard++ < 4) {
+                dustClock -= every;
+                float r = (float) Math.random();
+                float dx = youX - dp(80f) + r * dp(200f);
+                float gy = groundAt(dx, planeY, h, ppm);
+                if (gy < planeY + dp(20f)) {
+                    continue;
+                }
+                dust.spawn(dx, gy - dp(2f), -speed * ppm * (0.5f + 0.5f * r), -dp(40f + 90f * r) * prox,
+                        0.8f, dp(3f + 4f * r), 0xAAE0B58A, true);
+            }
+        } else {
+            dustClock = 0f;
+        }
+        dust.step(dt, dp(260f));
+    }
+
+    /** How thick the smoke is right now: thin on the recovery, swelling with the drive and its power. */
+    private float trailWidthNow() {
+        float pw = Math.max(0.4f, Math.min(1.6f, 0.4f + 0.6f * powerEnv));
+        return dp(3f) + dp(12f) * thrust * pw + boostGlow * dp(8f);
+    }
+
+    /** The catch: exhaust puffs, a shock ring off the propeller, and a small camera punch. */
+    private void catchFx(float youX, float planeY, float speed, float ppm) {
+        catchFxAt = sessionSeconds;
+        camPunch = Math.max(camPunch, 0.016f);
+        float ex = planePtX(youX, 18f, 9f, visPitch, YOU_SCALE);
+        float ey = planePtY(planeY, 18f, 9f, visPitch, YOU_SCALE);
+        for (int k = 0; k < 5; k++) {
+            float r = (float) Math.random();
+            dust.spawn(ex, ey, -speed * ppm * 0.6f - dp(40f + 70f * r), dp(-10f + 30f * r),
+                    0.9f, dp(5f + 4f * r), 0x99ECE4DC, false);
+        }
+    }
+
+    /** A ring of air thrown off the propeller at the catch, the visual beat of each stroke. */
+    private void drawCatchRing(Canvas c, float youX, float planeY) {
+        float age = (float) (sessionSeconds - catchFxAt);
+        if (age > 0.4f || age < 0f) {
+            return;
+        }
+        float e = age / 0.4f;
+        float nx = planePtX(youX, 36f, 0f, visPitch, YOU_SCALE);
+        float ny = planePtY(planeY, 36f, 0f, visPitch, YOU_SCALE);
+        float ry = dp(50f) + e * dp(70f);
+        float rx = ry * 0.32f;
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(5f) * (1f - e) + dp(1f));
+        paint.setColor(((int) (0xC0 * (1f - e)) << 24) | 0xFFFFFF);
+        c.drawOval(nx - rx - e * dp(30f), ny - ry, nx + rx - e * dp(30f), ny + ry, paint);
+        paint.setStyle(Paint.Style.FILL);
+    }
+
+    /** A clean pass: a punch in, and the prize flies from the plane to the score. */
+    private void ringPassFx(float youX, float youY, int col) {
+        camPunch = Math.max(camPunch, 0.045f);
+        int i = tokNext;
+        tokNext = (tokNext + 1) % TOKENS;
+        tokX[i] = screenX(youX) + shake.dx;
+        tokY[i] = screenY(youY + liftPx) + shake.dy;
+        tokAge[i] = 0f;
+        tokCol[i] = col;
+    }
+
+    /** A miss: red shards off the ring, a shudder through the plane, and the word. */
+    private void ringMissFx(float youX, float youY, float gy) {
+        wobble = 1f;
+        fx.burst(youX + dp(10f), gy, 26, dp(220f), 0.7f, dp(4f), 0xFFF0655D, false);
+        popup("MISSED", BAD, youY);
+    }
+
+    /** Prizes in flight to the score, on an arc; the score pops as each lands. */
+    private void drawTokens(Canvas c, float w, float dt) {
+        float tx = w / 2f;
+        float ty = dp(22f);
+        for (int i = 0; i < TOKENS; i++) {
+            if (tokAge[i] < 0f) {
+                continue;
+            }
+            tokAge[i] += dt;
+            float t = tokAge[i] / 0.6f;
+            if (t >= 1f) {
+                tokAge[i] = -1f;
+                scorePop = 1f;
+                continue;
+            }
+            float e = t * t;
+            float px = tokX[i] + (tx - tokX[i]) * e;
+            float py = tokY[i] + (ty - tokY[i]) * e - (float) Math.sin(Math.PI * t) * dp(90f);
+            Fx.glow(c, px, py, dp(34f), (tokCol[i] & 0x00FFFFFF) | 0xAA000000);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(tokCol[i]);
+            c.drawCircle(px, py, dp(9f), paint);
+            paint.setColor(0xCCFFFFFF);
+            c.drawCircle(px - dp(2.5f), py - dp(2.5f), dp(3f), paint);
+        }
+    }
+
+    /** The score, popping when a prize lands or it changes; a streak badge that pops on each gain. */
+    private void drawScore(Canvas c, float w, float dt) {
+        boolean inFlight = false;
+        for (int i = 0; i < TOKENS; i++) {
+            if (tokAge[i] >= 0f) {
+                inFlight = true;
+                break;
+            }
+        }
+        if (score != shownScore) {
+            shownScore = score;
+            if (!inFlight) {
+                scorePop = 1f;
+            }
+        }
+        if (streak != shownStreak) {
+            if (streak > shownStreak && streak >= 2) {
+                streakPop = 1f;
+            }
+            shownStreak = streak;
+        }
+        scorePop = Math.max(0f, scorePop - dt * 4f);
+        streakPop = Math.max(0f, streakPop - dt * 3f);
+        long sk = ((long) score << 32) + ((long) passed << 12) + Math.min(4095, streak);
+        if (sk != scoreKey) {
+            scoreKey = sk;
+            scoreText = String.valueOf(score);
+            scoreSub = streak >= 2 ? "SCORE  ·  " + passed + " GATES  ·  STREAK x" + streak
+                    : "SCORE  ·  " + passed + " GATES";
+        }
+        float pop = 1f + 0.4f * scorePop * scorePop;
+        c.save();
+        c.scale(pop, pop, w / 2f, dp(22f));
+        if (scorePop > 0.05f) {
+            Fx.glow(c, w / 2f, dp(20f), dp(46f), ((int) (0x90 * scorePop) << 24) | 0xF5C518);
+        }
+        bold(c, scoreText, w / 2f, dp(30f), 24f, scorePop > 0.3f ? 0xFFFFE7A0 : TEXT, Paint.Align.CENTER);
+        c.restore();
+        label(c, scoreSub, w / 2f, dp(44f), 8.5f, streak >= 3 ? 0xFFF5C518 : FAINT, Paint.Align.CENTER);
+        if (streak >= 2) {
+            if (streak != streakKey) {
+                streakKey = streak;
+                streakText = "x" + streak;
+            }
+            float bx = w / 2f + dp(92f);
+            float by = dp(26f);
+            float sp = 1f + 0.6f * streakPop * streakPop;
+            c.save();
+            c.scale(sp, sp, bx, by);
+            Fx.glow(c, bx, by - dp(6f), dp(40f), ((int) (0x50 + 0x80 * streakPop) << 24) | 0xF5C518);
+            bold(c, streakText, bx, by + dp(4f), 20f, 0xFFF5C518, Paint.Align.CENTER);
+            c.restore();
         }
     }
 

@@ -248,6 +248,64 @@ final class NightGridGame extends GameView {
     private int bannerColor;
     private float bannerTime;
 
+    /* ---- 3.27.0 motion pass: everything below is visual state, never read by the game rules. ---- */
+    /** Surges of current launched from the generator at every catch, racing down the line. */
+    private static final int MAX_PACKETS = 6;
+    private final float[] pkU = new float[MAX_PACKETS];      // distance along the route, px
+    private final float[] pkStr = new float[MAX_PACKETS];    // strength; 0 = free slot
+    private final float[] pkX = new float[MAX_PACKETS];      // head x this frame, for the town
+    private final boolean[] pkShort = new boolean[MAX_PACKETS];
+    private final boolean[] pkBank = new boolean[MAX_PACKETS];
+    private float pkSpeed;
+    private float pkDecay;
+    private float lineY0;
+    private float lastStrokePhase;
+    /** Whether the stroke phase was rising last frame, and when the last catch fired. */
+    private boolean phaseRising;
+    private double lastCatchAt = -10;
+    /** 1 at the catch, falling over ~0.4 s: the generator's flare. */
+    private float genKick;
+    /** The grid's visible voltage: ~1 when supply meets demand, sagging through the recovery when short. */
+    private float volt;
+    /** Brownout: the chance a lit window drops out this instant. */
+    private float brownP;
+    /** Water wheel speed, rev/s, from the paddle's real rate against this rower's typical rate. */
+    private static final float WHEEL_REV = 0.42f;
+    private float wheelRate;
+    private float paddleTypical;
+    private float churnAcc;
+    /** The storm as the sky shows it: builds for half a minute before the storm, not just during. */
+    private float stormVis;
+    private float cloudFlash;
+    private int cloudFlashIdx;
+    private double cloudFlashNext;
+    private float trainPos;
+    private float trainSpeed;
+    private float carPos;
+    private float carSpeed;
+    private float signChase;
+    /** When each house last came on (rooms light one by one) and last went off. */
+    private final float[] houseOnAt = new float[MAX_HOUSES];
+    private final float[] houseOffAt = new float[MAX_HOUSES];
+    /** Per-house state handed to drawWindow for the house being drawn. */
+    private int curWin;
+    private final Fx.Shake shake = new Fx.Shake();
+    /* Hero mill and bank geometry, set in ensureScene. */
+    private float wheelX;
+    private float wheelY;
+    private float wheelR;
+    private float dynX;
+    private float dynY;
+    private float mastX;
+    private float mastTop;
+    private float batX0;
+    private float batTop;
+    private float portalX;
+    private final Path trackPath = new Path();
+    private final Path catPath = new Path();
+    private final Path conePath = new Path();
+    private static final String[] SIGN = {"N", "I", "G", "H", "T", "", "G", "R", "I", "D"};
+
     private int monthSeason;
     private int seasonOverride = -1;
     private long tzOffsetMs;
@@ -362,6 +420,19 @@ final class NightGridGame extends GameView {
         townFlow = 0f;
         newContract();
         java.util.Arrays.fill(bornAt, -1f);
+        java.util.Arrays.fill(houseOnAt, -1f);
+        java.util.Arrays.fill(houseOffAt, -1f);
+        java.util.Arrays.fill(on, false);
+        java.util.Arrays.fill(pkStr, 0f);
+        genKick = 0f;
+        volt = 0f;
+        brownP = 0f;
+        wheelRate = 0f;
+        stormVis = 0f;
+        cloudFlash = 0f;
+        phaseRising = false;
+        lastCatchAt = -10;
+        lastStrokePhase = 0f;
         long now = System.currentTimeMillis();
         tzOffsetMs = java.util.TimeZone.getDefault().getOffset(now);
         int month = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH); // 0 = January
@@ -699,8 +770,9 @@ final class NightGridGame extends GameView {
         float tx;
         float ty;
         if (charges) {
-            tx = w * 0.06f;
-            ty = h * 0.50f;
+            // The tip of the lightning mast over the battery bank (3.27.0: the bank moved up the hill).
+            tx = mastX;
+            ty = mastTop;
         } else {
             tx = w * (0.3f + rnd.nextFloat() * 0.65f);
             ty = hillY(tx, h) + dp(6f);
@@ -717,7 +789,9 @@ final class NightGridGame extends GameView {
         boltCharges = charges;
         flash = charges ? 1f : 0.55f;
         if (charges) {
-            fx.burst(tx, ty, 22, dp(140f), 0.8f, dp(2.4f), 0xFFBFE4FF, true);
+            fx.burst(tx, ty, 30, dp(200f), 0.9f, dp(3f), 0xFFBFE4FF, true);
+            fx.burst(batX0 + dp(66f), batTop + dp(25f), 16, dp(120f), 0.6f, dp(2.4f), 0xFF6FD8FF, true);
+            shake.kick(dp(7f));
         }
     }
 
@@ -727,7 +801,7 @@ final class NightGridGame extends GameView {
     private void drawNightSky(Canvas c, float w, float h) {
         double t = sessionSeconds;
         double star = (t % 7) / 7;
-        if (star < 0.1 && stormAmt < 0.5f) {
+        if (star < 0.1 && stormVis < 0.3f) {
             float f = (float) (star / 0.1);
             float sx = w * (0.15f + 0.4f * (float) ((Math.floor(t / 7) * 0.37) % 1.0)) + f * w * 0.25f;
             float sy = h * 0.05f + f * h * 0.12f;
@@ -743,40 +817,362 @@ final class NightGridGame extends GameView {
             c.drawOval(cx - dp(110f), cy - dp(14f), cx + dp(110f), cy + dp(14f), paint);
             c.drawOval(cx - dp(50f), cy - dp(30f), cx + dp(56f), cy + dp(6f), paint);
         }
-        // Storm clouds roll in over everything and hide the stars.
-        if (stormAmt > 0.02f) {
-            int a = (int) (230 * stormAmt);
-            for (int i = 0; i < 7; i++) {
-                float cx = (float) (((i * 331) + t * dp(40f)) % (w + dp(400f))) - dp(200f);
-                float cy = h * (0.06f + (i % 3) * 0.06f);
-                paint.setColor((a << 24) | (i % 2 == 0 ? 0x1A2233 : 0x232C3E));
-                c.drawOval(cx - dp(220f), cy - dp(46f), cx + dp(220f), cy + dp(46f), paint);
-                c.drawOval(cx - dp(100f), cy - dp(80f), cx + dp(120f), cy + dp(20f), paint);
+    }
+
+    private static final int STORM_PUFFS = 11;
+
+    /**
+     * 3.27.0: the storm is weather you can watch coming. Half a minute out, a cloud bank starts
+     * rolling in from the right, flickering with lightning inside it; it covers the moon, the wind
+     * picks up, and by the time STORM starts it has the whole sky and the rain is on. The front's
+     * position is {@link #stormVis}, so it moves on the rowing clock like the event itself.
+     */
+    private void drawStormSky(Canvas c, float w, float h) {
+        if (stormVis < 0.02f) {
+            return;
+        }
+        double t = sessionSeconds;
+        paint.setColor(alpha(0.55f * stormVis, 0x04070E));
+        c.drawRect(0, 0, w, h * 0.52f, paint);
+        float flick = cloudFlash * (((int) (cloudFlash * 11)) % 2 == 0 ? 1f : 0.45f);
+        if (flick > 0.02f) {
+            paint.setColor(alpha(0.10f * flick, 0xBFD4FF));
+            c.drawRect(0, 0, w, h * 0.52f, paint);
+        }
+        float front = w * (1.08f - 1.4f * stormVis);
+        float span = w * 1.7f;
+        float wind = dp(22f + 80f * stormVis);
+        for (int i = 0; i < STORM_PUFFS; i++) {
+            float x = (float) (((i * span / STORM_PUFFS) - t * wind) % span);
+            if (x < 0) {
+                x += span;
+            }
+            x -= w * 0.3f;
+            if (x < front - dp(80f) || x > w + dp(260f)) {
+                continue;
+            }
+            // Clouds pop in at full opacity as the front reaches them, growing from 55% to full
+            // size: an alpha fade made a flat translucent grey disc (round 1 read it as a UFO).
+            float a = Math.min(1f, (x - front + dp(80f)) / dp(280f)) * Math.min(1f, stormVis * 1.8f);
+            float grow = 0.55f + 0.45f * a;
+            float cy = h * (0.07f + (i % 3) * 0.075f) + (float) Math.sin(t * 0.3 + i) * dp(6f);
+            float rw = dp(190f + (i % 4) * 30f) * grow;
+            float rh = dp(56f + (i % 2) * 14f) * grow;
+            boolean litUp = flick > 0.02f && cloudFlashIdx == i;
+            int body = i % 2 == 0 ? 0xFF1A2232 : 0xFF1E273A;
+            int top = i % 2 == 0 ? 0xFF2A3550 : 0xFF2E3A56;
+            int edge = 0xFF080B13;
+            if (litUp) {
+                body = mixColor(body, 0xFF8FA4C8, flick);
+                top = mixColor(top, 0xFFD8E4FF, flick);
+                soft(c, coolG, x, cy - rh * 0.4f, rw * 1.3f, rh * 2.4f, flick * 0.9f);
+            }
+            // Three passes over the same lobes: a dark rim, the body, then moonlit crowns.
+            for (int pass = 0; pass < 3; pass++) {
+                float grow2 = pass == 0 ? dp(5f) : 0f;
+                paint.setColor(pass == 0 ? edge : pass == 1 ? body : top);
+                if (pass < 2) {
+                    // Flat-bottomed base the lobes sit on, darker underneath.
+                    c.drawRoundRect(x - rw - grow2, cy - rh * 0.35f - grow2, x + rw + grow2, cy + rh * 0.45f + grow2,
+                            rh * 0.4f, rh * 0.4f, paint);
+                }
+                for (int k = 0; k < 7; k++) {
+                    int v = mix(i * 13 + k);
+                    float f = (k + 0.5f) / 7f;
+                    float arch = (float) Math.sin(Math.PI * f);
+                    float r = rh * (0.42f + 0.5f * arch) * (0.85f + ((v >>> 4) & 15) / 15f * 0.3f);
+                    float lx = x - rw * 0.82f + f * rw * 1.64f + (((v >>> 9) & 15) - 7.5f) * dp(1.5f);
+                    float ly = cy - rh * 0.15f - arch * rh * 0.55f;
+                    if (pass == 2) {
+                        c.drawCircle(lx - r * 0.18f, ly - r * 0.22f, r * 0.62f, paint);
+                    } else {
+                        c.drawCircle(lx, ly, r + grow2, paint);
+                    }
+                }
+                if (pass == 1) {
+                    // Shadowed underside.
+                    paint.setColor(0xFF111724);
+                    c.drawRoundRect(x - rw * 0.92f, cy + rh * 0.12f, x + rw * 0.92f, cy + rh * 0.45f,
+                            rh * 0.2f, rh * 0.2f, paint);
+                }
+            }
+            // Dark rain curtains hanging under the bank once it is raining.
+            float rain = Math.max(0f, Math.min(1f, (stormVis - 0.4f) / 0.6f));
+            if (rain > 0.02f) {
+                paint.setColor(alpha(0.16f * rain * a, 0x6A80A8));
+                path.rewind();
+                path.moveTo(x - rw * 0.7f, cy + rh * 0.5f);
+                path.lineTo(x + rw * 0.6f, cy + rh * 0.5f);
+                path.lineTo(x + rw * 0.4f - dp(60f), h * 0.5f);
+                path.lineTo(x - rw * 0.8f - dp(60f), h * 0.5f);
+                path.close();
+                c.drawPath(path, paint);
             }
         }
     }
 
-    /** A night train along the hills, every window lit - more lights to power in spirit. */
-    private void drawTrain(Canvas c, float w, float h) {
-        double t = sessionSeconds;
-        float span = w + dp(900f);
-        float head = (float) ((t * dp(70f)) % span) - dp(450f);
-        for (int car = 0; car < 6; car++) {
-            float x0 = head - car * dp(62f);
-            if (x0 < -dp(70f) || x0 > w + dp(70f)) {
+    /** Rail level behind the town, rising gently to the right, out of a tunnel by the mill. */
+    private float trackY(float x, float w, float h) {
+        return h * 0.588f + x / Math.max(1f, w) * dp(10f);
+    }
+
+    /** The middle of the valley road at {@code x}; it falls 26 dp from right to left. */
+    private float roadCY(float x, float w, float h) {
+        return h * 0.80f + dp(26f) * (1f - x / Math.max(1f, w));
+    }
+
+    /**
+     * 3.27.0: an electric night train that runs on YOUR power. It comes out of a tunnel by the mill
+     * and crosses the valley at a speed set by supply against demand - it crawls when the grid is
+     * short and stands dark when you stop - with its windows on the grid's voltage, a flash down
+     * the carriages and a spark at the pantograph as each surge passes over it.
+     */
+    private void drawTrain(Canvas c, float w, float h, float level) {
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(2f));
+        paint.setColor(0xFF2A3448);
+        c.drawPath(trackPath, paint);
+        paint.setStrokeWidth(dp(1.4f));
+        paint.setColor(0xFF2E3A52);
+        c.drawPath(catPath, paint);
+        paint.setStyle(Paint.Style.FILL);
+        float py = trackY(portalX, w, h);
+        paint.setColor(0xFF2A3040);
+        c.drawRoundRect(portalX - dp(30f), py - dp(54f), portalX + dp(18f), py + dp(4f), dp(22f), dp(22f), paint);
+        paint.setColor(0xFF05080E);
+        c.drawRoundRect(portalX - dp(22f), py - dp(46f), portalX + dp(10f), py + dp(2f), dp(16f), dp(16f), paint);
+
+        float carL = dp(104f);
+        float carH = dp(30f);
+        float gap = dp(7f);
+        int cars = 5;
+        float len = cars * (carL + gap);
+        float span = w - portalX + len + dp(700f);
+        float head = portalX + (trainPos % span);
+        if (head - len > w) {
+            return; // between runs
+        }
+        float b = Math.max(0f, Math.min(1.1f, volt)) * Math.min(1f, level * 3f);
+        int slice = (int) (sessionSeconds * 12);
+        c.save();
+        c.clipRect(portalX, 0, w + dp(300f), h);
+        for (int j = 0; j < cars; j++) {
+            float x1 = head - j * (carL + gap);
+            float x0 = x1 - carL;
+            if (x1 < portalX || x0 > w + dp(220f)) {
                 continue;
             }
-            // On the hillside below the power line, not riding on it.
-            float ground = h * 0.50f + (float) Math.sin((x0 + dp(28f)) / dp(160f)) * dp(26f) + dp(46f);
-            paint.setColor(0xFF1B2638);
-            c.drawRoundRect(x0, ground - dp(22f), x0 + dp(56f), ground - dp(4f), dp(4f), dp(4f), paint);
-            paint.setColor(0xFFFFD27A);
-            for (int win = 0; win < 4; win++) {
-                c.drawRect(x0 + dp(6f) + win * dp(12f), ground - dp(18f), x0 + dp(13f) + win * dp(12f), ground - dp(11f), paint);
+            float mid = (x0 + x1) / 2f;
+            float ty = trackY(mid, w, h);
+            float kick = kickAt(mid, ty - dp(50f));
+            float roof = ty - carH - dp(4f);
+            if (b > 0.05f) {
+                soft(c, warmG, mid, ty - carH * 0.55f, carL * 0.7f, carH * 1.2f, 0.22f * b + 0.25f * Math.min(1f, kick));
             }
-            if (car == 0) {
-                Fx.glow(c, x0 + dp(60f), ground - dp(12f), dp(40f), 0x66FFF1B0);
+            paint.setColor(0xFF1E2A40);
+            c.drawRoundRect(x0, roof, x1, ty - dp(4f), j == 0 ? dp(14f) : dp(5f), j == 0 ? dp(14f) : dp(5f), paint);
+            paint.setColor(0x30A8C4E8); // moon along the roof
+            c.drawRect(x0 + dp(6f), roof + dp(1f), x1 - dp(6f), roof + dp(3f), paint);
+            paint.setColor(alpha(0.4f + 0.6f * b, 0x35D0BA));
+            c.drawRect(x0 + dp(4f), ty - dp(12f), x1 - dp(4f), ty - dp(9f), paint);
+            int win = mixColor(0xFF4A3A22, 0xFFFFE6A0, b);
+            win = mixColor(win, 0xFFFFFCF0, kick * 0.8f);
+            for (int k = 0; k < 6; k++) {
+                float wx = x0 + dp(9f) + k * dp(15.5f);
+                boolean drop = brownP > 0f && (mix(j * 16 + k + slice * 131) & 255) < brownP * 256;
+                paint.setColor(b < 0.05f ? 0xFF141A26 : drop ? 0xFF3A2E1E : win);
+                c.drawRect(wx, roof + dp(6f), wx + dp(10f), roof + dp(17f), paint);
             }
+            paint.setColor(0xFF0B1018);
+            c.drawCircle(x0 + dp(14f), ty - dp(3f), dp(4.5f), paint);
+            c.drawCircle(x0 + dp(26f), ty - dp(3f), dp(4.5f), paint);
+            c.drawCircle(x1 - dp(26f), ty - dp(3f), dp(4.5f), paint);
+            c.drawCircle(x1 - dp(14f), ty - dp(3f), dp(4.5f), paint);
+            if (j == 0) {
+                // The pantograph up to the wire, sparking as a surge goes by.
+                float pxm = x1 - dp(44f);
+                float catY = ty - dp(52f);
+                paint.setStrokeWidth(dp(2f));
+                paint.setColor(0xFF4A5468);
+                c.drawLine(pxm - dp(10f), roof, pxm, roof - dp(9f), paint);
+                c.drawLine(pxm, roof - dp(9f), pxm - dp(8f), catY, paint);
+                c.drawLine(pxm - dp(16f), catY, pxm, catY, paint);
+                if (kick > 0.15f) {
+                    soft(c, coolG, pxm - dp(8f), catY, dp(10f) + dp(26f) * kick, dp(10f) + dp(26f) * kick, kick);
+                    paint.setColor(0xFFF4FAFF);
+                    c.drawCircle(pxm - dp(8f), catY, dp(2.5f) + dp(2f) * kick, paint);
+                }
+                // Headlamp and its beam down the line.
+                if (b > 0.05f) {
+                    conePath.rewind();
+                    conePath.moveTo(x1, ty - dp(16f));
+                    conePath.lineTo(x1 + dp(220f), ty - dp(40f));
+                    conePath.lineTo(x1 + dp(220f), ty + dp(6f));
+                    conePath.close();
+                    paint.setColor(alpha(0.13f * b, 0xFFF1B0));
+                    c.drawPath(conePath, paint);
+                    soft(c, hotG, x1 - dp(2f), ty - dp(16f), dp(22f), dp(18f), 0.9f * b);
+                }
+                paint.setColor(b > 0.05f ? 0xFFFFF6D8 : 0xFF3A4254);
+                c.drawCircle(x1 - dp(4f), ty - dp(16f), dp(3.2f), paint);
+            }
+        }
+        c.restore();
+    }
+
+    private static final int[] CAR_COL = {0xFFB8C2D4, 0xFFB04A40, 0xFF3F6A9A, 0xFFD8B04A};
+
+    /**
+     * 3.27.0: the valley road. Street lamps come on from the mill outward as the town lights, sit on
+     * the grid's voltage (flickering in a brownout) and flare one after another as a surge passes,
+     * so every stroke is seen crossing the whole screen. Traffic thickens as the town lights up and
+     * moves at a pace set by supply.
+     */
+    private void drawRoad(Canvas c, float w, float h, float level, float share) {
+        float roadY = h * 0.80f;
+        paint.setColor(0xFF1B2433);
+        path.rewind();
+        path.moveTo(-dp(4f), roadY + dp(12f));
+        path.lineTo(w + dp(4f), roadY - dp(14f));
+        path.lineTo(w + dp(4f), roadY + dp(14f));
+        path.lineTo(-dp(4f), roadY + dp(40f));
+        path.close();
+        c.drawPath(path, paint);
+        paint.setStrokeWidth(dp(1.4f));
+        paint.setColor(0x26A8C4E8);
+        c.drawLine(-dp(4f), roadY + dp(12f), w + dp(4f), roadY - dp(14f), paint);
+        paint.setColor(0x33FFF1B0);
+        for (float rx = -dp(20f); rx < w; rx += dp(70f)) {
+            float ry = roadCY(rx, w, h);
+            c.drawRect(rx, ry - dp(1.5f), rx + dp(30f), ry + dp(1.5f), paint);
+        }
+        int slice = (int) (sessionSeconds * 12);
+        float b = Math.max(0f, Math.min(1.1f, volt));
+        int n = 13;
+        for (int k = 0; k < n; k++) {
+            float lx = w * 0.25f + k * (w * 0.74f) / (n - 1);
+            float base = roadCY(lx, w, h) - dp(15f);
+            float lampY = base - dp(48f);
+            paint.setColor(0xFF2E3848);
+            c.drawRect(lx - dp(1.6f), lampY, lx + dp(1.6f), base, paint);
+            c.drawRect(lx, lampY - dp(1.5f), lx + dp(12f), lampY + dp(1.5f), paint);
+            boolean litL = level > 0.03f && share >= (k + 1f) / (n + 1f) * 0.98f;
+            boolean drop = brownP > 0f && (mix(k * 37 + slice * 977) & 255) < brownP * 256;
+            if (litL && !drop) {
+                float kick = kickAt(lx, lampY);
+                kick = Math.min(1f, kick);
+                soft(c, warmG, lx + dp(10f), roadCY(lx, w, h) - dp(4f), dp(54f), dp(12f), 0.3f * b + 0.2f * kick);
+                soft(c, warmG, lx + dp(10f), lampY + dp(3f), dp(30f) + dp(16f) * kick, dp(30f) + dp(16f) * kick,
+                        0.45f * b + 0.3f * kick);
+                paint.setColor(mixColor(0xFFFFE08A, 0xFFFFFFFF, kick));
+            } else {
+                paint.setColor(0xFF3A4254);
+            }
+            c.drawCircle(lx + dp(10f), lampY + dp(3f), dp(3.4f), paint);
+        }
+        int nCars = 2 + Math.round(3 * share);
+        float spanC = w + dp(320f);
+        for (int i = 0; i < nCars; i++) {
+            boolean east = i % 2 == 0;
+            float x = ((carPos * (1f + 0.09f * (i % 3)) + i * spanC * 0.37f) % spanC) - dp(160f);
+            if (!east) {
+                x = w - x;
+            }
+            float dir = east ? 1f : -1f;
+            float cy = roadCY(x, w, h) + (east ? -dp(6f) : dp(7f));
+            conePath.rewind();
+            conePath.moveTo(x + dir * dp(26f), cy - dp(5f));
+            conePath.lineTo(x + dir * dp(170f), cy - dp(18f));
+            conePath.lineTo(x + dir * dp(170f), cy + dp(9f));
+            conePath.close();
+            paint.setColor(0x24FFF1B0);
+            c.drawPath(conePath, paint);
+            soft(c, hotG, x + dir * dp(27f), cy - dp(5f), dp(20f), dp(13f), 0.85f);
+            paint.setColor(CAR_COL[i % CAR_COL.length]);
+            c.drawRoundRect(x - dp(26f), cy - dp(11f), x + dp(26f), cy + dp(2f), dp(4f), dp(4f), paint);
+            c.drawRoundRect(x - dp(13f) - dir * dp(3f), cy - dp(20f), x + dp(11f) - dir * dp(3f), cy - dp(8f),
+                    dp(5f), dp(5f), paint);
+            paint.setColor(0xFF2A3446);
+            c.drawRect(x - dp(10f) - dir * dp(3f), cy - dp(17f), x + dp(8f) - dir * dp(3f), cy - dp(10f), paint);
+            paint.setColor(0xFF0B1018);
+            c.drawCircle(x - dp(15f), cy + dp(2f), dp(4.5f), paint);
+            c.drawCircle(x + dp(15f), cy + dp(2f), dp(4.5f), paint);
+            paint.setColor(0xFFFFF6D8);
+            c.drawRect(x + dir * dp(22f) - dp(2f), cy - dp(8f), x + dir * dp(22f) + dp(2f), cy - dp(3f), paint);
+            paint.setColor(0xFFFF5A5A);
+            c.drawRect(x - dir * dp(24f) - dp(2f), cy - dp(8f), x - dir * dp(24f) + dp(2f), cy - dp(4f), paint);
+        }
+    }
+
+    /**
+     * 3.27.0: a bulb-lit NIGHT GRID sign on the right of the valley. Its letters come on left to
+     * right with the town, the border bulbs chase round at a pace set by supply, letters drop out in
+     * a brownout, and it flares as each surge reaches it.
+     */
+    private void drawSign(Canvas c, float w, float h, float level, float share) {
+        float cx = w * 0.80f;
+        float top = h * 0.645f;
+        float sw = dp(178f);
+        float sh = dp(70f);
+        float x0 = cx - sw;
+        float x1 = cx + sw;
+        float y1 = top + sh;
+        float ground = roadCY(cx, w, h) - dp(16f);
+        paint.setColor(0xFF2A3446);
+        c.drawRect(x0 + dp(34f), y1, x0 + dp(43f), ground, paint);
+        c.drawRect(x1 - dp(43f), y1, x1 - dp(34f), ground, paint);
+        boolean powered = level > 0.03f && share > 0.02f;
+        float kick = powered ? kickAt(cx, top) : 0f;
+        float b = powered ? Math.max(0.3f, Math.min(1.1f, volt)) : 0f;
+        if (powered) {
+            soft(c, warmG, cx, top + sh * 0.5f, sw * 1.5f, sh * 1.7f, 0.2f * b + 0.25f * kick);
+        }
+        paint.setColor(0xFF111724);
+        c.drawRoundRect(x0, top, x1, y1, dp(10f), dp(10f), paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(2f));
+        paint.setColor(0xFF3A4458);
+        c.drawRoundRect(x0, top, x1, y1, dp(10f), dp(10f), paint);
+        paint.setStyle(Paint.Style.FILL);
+        int slice = (int) (sessionSeconds * 12);
+        int chase = (int) signChase;
+        int bulbOn = mixColor(0xFFFFD27A, 0xFFFFFFFF, kick);
+        // 16 along the top, 3 down the right, 16 back along the bottom, 3 up the left: clockwise.
+        for (int q = 0; q < 38; q++) {
+            float bx;
+            float by;
+            if (q < 16) {
+                bx = x0 + dp(12f) + q * (2 * sw - dp(24f)) / 15f;
+                by = top + dp(7f);
+            } else if (q < 19) {
+                bx = x1 - dp(7f);
+                by = top + dp(7f) + (q - 15) * (sh - dp(14f)) / 4f;
+            } else if (q < 35) {
+                bx = x1 - dp(12f) - (q - 19) * (2 * sw - dp(24f)) / 15f;
+                by = y1 - dp(7f);
+            } else {
+                bx = x0 + dp(7f);
+                by = y1 - dp(7f) - (q - 34) * (sh - dp(14f)) / 4f;
+            }
+            boolean lit = powered && (q + chase) % 3 != 0
+                    && !(brownP > 0f && (mix(q * 19 + slice * 311) & 255) < brownP * 256);
+            paint.setColor(lit ? bulbOn : 0xFF3A3445);
+            c.drawCircle(bx, by, dp(2.6f), paint);
+        }
+        float adv = dp(31f);
+        float lx0 = cx - adv * (SIGN.length - 1) / 2f;
+        int neon = mixColor(mixColor(0xFF2E7A70, 0xFF8FFFE6, b), 0xFFFFFFFF, kick * 0.7f);
+        for (int j = 0; j < SIGN.length; j++) {
+            if (SIGN[j].isEmpty()) {
+                continue;
+            }
+            float lx = lx0 + j * adv;
+            boolean lit = powered && share >= (j + 0.5f) / SIGN.length * 0.98f
+                    && !(brownP > 0f && (mix(j * 53 + slice * 613) & 255) < brownP * 200);
+            if (lit) {
+                soft(c, coolG, lx, top + sh * 0.56f, dp(24f), dp(28f), 0.3f * b + 0.35f * kick);
+            }
+            bold(c, SIGN[j], lx, top + dp(47f), 24f, lit ? neon : 0xFF2A3040, Paint.Align.CENTER);
         }
     }
 
@@ -787,12 +1183,12 @@ final class NightGridGame extends GameView {
     private void drawValleyLife(Canvas c, float w, float h, float share) {
         double t = sessionSeconds;
         // Aurora above the hills once the town is lit.
-        if (share > 0.6f && stormAmt < 0.5f) {
+        if (share > 0.6f && stormVis < 0.5f) {
             paint.setStyle(Paint.Style.STROKE);
             for (int i = 0; i < 3; i++) {
                 // Wide and faint: hard ribbons looked pasted over the stars on the tablet.
                 paint.setStrokeWidth(dp(26f + i * 18f));
-                paint.setColor((((int) (14 * (share - 0.6f) / 0.4f * (1 - stormAmt))) << 24) | (i == 1 ? 0x7FE6C8 : 0x6FD8FF));
+                paint.setColor((((int) (14 * (share - 0.6f) / 0.4f * (1 - stormVis))) << 24) | (i == 1 ? 0x7FE6C8 : 0x6FD8FF));
                 path.reset();
                 for (float x = -dp(40f); x <= w + dp(40f); x += dp(60f)) {
                     float y = h * (0.22f + i * 0.04f) + (float) Math.sin(x / dp(220f) + t * 0.4 + i) * dp(26f);
@@ -827,35 +1223,6 @@ final class NightGridGame extends GameView {
                 c.drawCircle(tx, hubY - dp(3f), dp(2f), paint);
             }
         }
-        // A road along the valley with a car's headlights sweeping across.
-        float roadY = h * 0.80f;
-        paint.setColor(0xFF1B2433);
-        path.reset();
-        path.moveTo(-dp(4f), roadY + dp(18f));
-        path.lineTo(w + dp(4f), roadY - dp(8f));
-        path.lineTo(w + dp(4f), roadY + dp(8f));
-        path.lineTo(-dp(4f), roadY + dp(34f));
-        path.close();
-        c.drawPath(path, paint);
-        // Centre line, dashed, following the same slope.
-        paint.setColor(0x33FFF1B0);
-        for (float rx = -dp(20f); rx < w; rx += dp(70f)) {
-            float ry = roadY + dp(26f) - (rx / w) * dp(26f);
-            c.drawRect(rx, ry - dp(1.5f), rx + dp(30f), ry + dp(1.5f), paint);
-        }
-        float carX = (float) ((t * dp(70f)) % (w + dp(200f))) - dp(100f);
-        float carY = roadY + dp(22f) - (carX / w) * dp(26f);
-        Fx.glow(c, carX + dp(26f), carY, dp(40f), 0x66FFF1B0);
-        paint.setColor(0xFFE8EDF5);
-        c.drawRoundRect(carX - dp(14f), carY - dp(7f), carX + dp(14f), carY + dp(3f), dp(3f), dp(3f), paint);
-        c.drawRoundRect(carX - dp(7f), carY - dp(13f), carX + dp(7f), carY - dp(5f), dp(3f), dp(3f), paint);
-        paint.setColor(0xFF1B2433);
-        c.drawCircle(carX - dp(8f), carY + dp(3f), dp(3f), paint);
-        c.drawCircle(carX + dp(8f), carY + dp(3f), dp(3f), paint);
-        paint.setColor(0xFFFFF1B0);
-        c.drawRect(carX + dp(11f), carY - dp(4f), carX + dp(15f), carY - dp(1f), paint);
-        paint.setColor(0xFFFF6B6B);
-        c.drawRect(carX - dp(12f), carY - dp(4f), carX - dp(9f), carY - dp(1f), paint);
     }
 
     /** Fireflies over the bank and the moon broken up in the river. */
@@ -868,7 +1235,7 @@ final class NightGridGame extends GameView {
             paint.setColor(0x66E9EEF5);
             c.drawRect(rx - len / 2f, ry, rx + len / 2f, ry + dp(1.5f), paint);
         }
-        if (season() == WINTER || stormAmt > 0.5f) {
+        if (season() == WINTER || stormVis > 0.5f) {
             return; // no fireflies in the snow or the rain
         }
         int n = season() == SUMMER ? 26 : 14;
@@ -884,46 +1251,102 @@ final class NightGridGame extends GameView {
         }
     }
 
-    /** The battery bank and its lightning mast, on the hill above the wheel. */
+    /**
+     * The battery bank and its lightning mast, on the hill above the mill (3.27.0: bigger, and up
+     * where the storm can be seen hitting it). The mast tip glows as a storm builds - that is where
+     * a surge strikes - and the cable to the generator house carries the bank's current while it
+     * discharges.
+     */
     private void drawBattery(Canvas c, float w, float h) {
-        float x0 = w * 0.025f;
-        float top = h * 0.64f;
-        float cellW = dp(20f);
-        float cellH = dp(36f);
-        float gap = dp(6f);
-        float mastX = w * 0.06f;
-        // Mast.
+        double t = sessionSeconds;
+        float x0 = batX0;
+        float top = batTop;
+        float cellW = dp(28f);
+        float cellH = dp(50f);
+        float gap = dp(7f);
+        float bankR = x0 + 4 * (cellW + gap) - gap;
+        float mastBase = Math.max(top + cellH, hillY(mastX, h) + dp(6f));
+        // Mast: a tapering lattice from the hillside up to the strike ball.
         paint.setColor(0xFF4A5468);
-        c.drawRect(mastX - dp(2f), h * 0.50f, mastX + dp(2f), top, paint);
-        paint.setStrokeWidth(dp(1.5f));
-        c.drawLine(mastX - dp(10f), top, mastX, h * 0.56f, paint);
-        c.drawLine(mastX + dp(10f), top, mastX, h * 0.56f, paint);
-        paint.setColor(boltLife > 0 && boltCharges ? 0xFFBFE4FF : 0xFF8A93A6);
-        c.drawCircle(mastX, h * 0.50f, dp(3.5f), paint);
-        // Cable to the generator shed.
+        paint.setStrokeWidth(dp(2.4f));
+        c.drawLine(mastX - dp(9f), mastBase, mastX - dp(1.5f), mastTop + dp(6f), paint);
+        c.drawLine(mastX + dp(9f), mastBase, mastX + dp(1.5f), mastTop + dp(6f), paint);
+        paint.setStrokeWidth(dp(1.3f));
+        for (int k = 0; k < 6; k++) {
+            float f0 = k / 6f;
+            float f1 = (k + 1) / 6f;
+            float y0 = mastBase + (mastTop - mastBase) * f0;
+            float y1 = mastBase + (mastTop - mastBase) * f1;
+            float h0 = dp(9f) - dp(7.5f) * f0;
+            float h1 = dp(9f) - dp(7.5f) * f1;
+            c.drawLine(mastX - h0, y0, mastX + h1, y1, paint);
+            c.drawLine(mastX + h0, y0, mastX - h1, y1, paint);
+        }
+        boolean hit = boltLife > 0 && boltCharges;
+        // St Elmo's fire on the tip as the storm builds: this is where to aim a surge.
+        if (stormVis > 0.05f) {
+            float fl = 0.75f + 0.25f * (float) Math.sin(t * 11);
+            soft(c, coolG, mastX, mastTop, dp(16f) + dp(40f) * stormVis, dp(16f) + dp(40f) * stormVis,
+                    0.5f * stormVis * fl);
+        }
+        if (hit) {
+            soft(c, hotG, mastX, mastTop, dp(90f), dp(90f), Math.min(1f, boltLife / 0.3f));
+        }
+        paint.setColor(hit ? 0xFFF4FAFF : stormVis > 0.3f ? 0xFFBFE4FF : 0xFF8A93A6);
+        c.drawCircle(mastX, mastTop, dp(5f), paint);
+        // The cable down to the generator house, cyan current running it while the bank discharges.
+        float cx0 = bankR;
+        float cy0 = top + cellH * 0.55f;
+        float cx1 = (genX0 + genX1) / 2f - dp(30f);
+        float cy1 = genPeakY + dp(20f);
+        paint.setStrokeWidth(dp(2.4f));
         paint.setColor(0xFF2A3648);
-        paint.setStrokeWidth(dp(2f));
-        c.drawLine(x0 + 4 * (cellW + gap), top + cellH * 0.5f, w * 0.12f + dp(40f), h * 0.84f - dp(30f), paint);
+        c.drawLine(cx0, cy0, cx1, cy1, paint);
+        if (boostW > 1f) {
+            float a = Math.min(1f, boostW / 40f);
+            for (int d = 0; d < 4; d++) {
+                float f = (float) ((t * 1.4 + d / 4.0) % 1.0);
+                float px = cx0 + (cx1 - cx0) * f;
+                float py = cy0 + (cy1 - cy0) * f;
+                soft(c, coolG, px, py, dp(16f), dp(16f), a);
+                paint.setColor(0xFFE0F8FF);
+                c.drawCircle(px, py, dp(3f), paint);
+            }
+        }
+        // Concrete pad, then the four cells.
+        paint.setColor(0xFF1A2130);
+        c.drawRect(x0 - dp(6f), top + cellH, bankR + dp(6f), top + cellH + dp(8f), paint);
+        int fillCol = phase == BLACKOUT && !blackoutFailed ? 0xFFF0B132 : 0xFF6FD8FF;
+        if (hit) {
+            fillCol = mixColor(fillCol, 0xFFFFFFFF, Math.min(1f, boltLife / 0.3f));
+        }
         for (int k = 0; k < 4; k++) {
             float cx = x0 + k * (cellW + gap);
             paint.setColor(0xFF1E2636);
-            c.drawRoundRect(cx, top, cx + cellW, top + cellH, dp(3f), dp(3f), paint);
+            c.drawRoundRect(cx, top, cx + cellW, top + cellH, dp(4f), dp(4f), paint);
             paint.setColor(0x22A8C4E8); // moonlit edge of the case
-            c.drawRect(cx + cellW - dp(2.5f), top + dp(2f), cx + cellW - dp(1f), top + cellH - dp(2f), paint);
+            c.drawRect(cx + cellW - dp(3f), top + dp(2f), cx + cellW - dp(1f), top + cellH - dp(2f), paint);
             paint.setColor(0xFF4A5468);
-            c.drawRect(cx + cellW * 0.3f, top - dp(4f), cx + cellW * 0.7f, top, paint);
+            c.drawRect(cx + cellW * 0.3f, top - dp(5f), cx + cellW * 0.7f, top, paint);
             float fill = Math.max(0f, Math.min(1f, battery * 4 - k));
             if (fill > 0) {
-                paint.setColor(phase == BLACKOUT && !blackoutFailed ? 0xFFF0B132 : 0xFF6FD8FF);
-                c.drawRect(cx + dp(3f), top + cellH - dp(3f) - (cellH - dp(6f)) * fill, cx + cellW - dp(3f), top + cellH - dp(3f), paint);
+                float ft = top + cellH - dp(4f) - (cellH - dp(8f)) * fill;
+                paint.setColor(fillCol);
+                c.drawRect(cx + dp(4f), ft, cx + cellW - dp(4f), top + cellH - dp(4f), paint);
                 paint.setColor(0x40FFFFFF); // glass highlight down the left of the charge
-                c.drawRect(cx + dp(4f), top + cellH - dp(3f) - (cellH - dp(6f)) * fill, cx + dp(7f), top + cellH - dp(3f), paint);
+                c.drawRect(cx + dp(5f), ft, cx + dp(9f), top + cellH - dp(4f), paint);
+                if (boostW > 1f) {
+                    // Draining: bubbles of charge rising out of the cell.
+                    float f = (float) ((t * 1.8 + k * 0.3) % 1.0);
+                    paint.setColor(0xAAFFFFFF);
+                    c.drawCircle(cx + cellW * 0.6f, top + cellH - dp(6f) - f * (cellH - dp(12f)) * fill, dp(2f), paint);
+                }
             }
         }
         if (battery > 0.02f) {
-            glow(c, x0 + 2 * (cellW + gap), top + cellH * 0.5f, dp(60f), ((int) (40 + 60 * battery) << 24) | 0x6FD8FF);
+            soft(c, coolG, (x0 + bankR) / 2f, top + cellH * 0.5f, dp(110f), dp(70f), 0.12f + 0.25f * battery);
         }
-        label(c, "BATTERY " + Math.round(battery * 100) + "%", x0, top + cellH + dp(14f), 10f,
+        label(c, "BATTERY " + Math.round(battery * 100) + "%", x0, top + cellH + dp(22f), 10f,
                 battery > 0 ? 0xFF9FD8FF : FAINT, Paint.Align.LEFT);
     }
 
@@ -932,20 +1355,19 @@ final class NightGridGame extends GameView {
      * spend, on carrying a peak or a blackout, or on wiring in a neighbouring town.
      */
     private void drawDischarge(Canvas c, float w, float h) {
-        float x0 = w * 0.025f;
-        float y0 = h * 0.64f + dp(56f);
-        float bw = dp(124f);
-        float bh = dp(30f);
+        float x0 = batX0;
+        float y0 = batTop + dp(50f) + dp(30f);
+        float bw = dp(134f);
+        float bh = dp(32f);
         dischargeHit.set(x0, y0, x0 + bw, y0 + bh);
         boolean live = dischargeLeft > 0f;
         boolean ready = !live && battery > 0.05f;
         if (ready) {
             // A pulse so it reads as a control, not a readout.
             float pulse = 0.5f + 0.5f * (float) Math.sin(sessionSeconds * 3.2);
-            glow(c, dischargeHit.centerX(), dischargeHit.centerY(), dp(52f),
-                    (((int) (40 + 60 * pulse)) << 24) | 0x6FD8FF);
+            soft(c, coolG, dischargeHit.centerX(), dischargeHit.centerY(), dp(80f), dp(36f), 0.2f + 0.3f * pulse);
         }
-        paint.setColor(live ? 0xDD1E3A4A : ready ? 0xDD16283C : 0x55202838);
+        paint.setColor(live ? 0xF21E3A4A : ready ? 0xF216283C : 0xE6202838);
         c.drawRoundRect(dischargeHit, dp(8f), dp(8f), paint);
         gloss(c, dischargeHit.left, dischargeHit.top, dischargeHit.right, dischargeHit.bottom, dp(7f));
         paint.setStyle(Paint.Style.STROKE);
@@ -959,10 +1381,10 @@ final class NightGridGame extends GameView {
             paint.setColor(0x55F0B132);
             c.drawRect(x0 + dp(2f), y0 + bh - dp(5f), x0 + dp(2f) + (bw - dp(4f)) * f, y0 + bh - dp(2f), paint);
             label(c, "DISCHARGING " + (int) Math.ceil(dischargeLeft) + "s", dischargeHit.centerX(),
-                    y0 + dp(19f), 10f, 0xFFF0B132, Paint.Align.CENTER);
+                    y0 + dp(21f), 10f, 0xFFF0B132, Paint.Align.CENTER);
         } else {
             label(c, ready ? "DISCHARGE  +" + Math.round(profile.typicalWatts() * DISCHARGE_GAIN) + " W" : "BANK EMPTY",
-                    dischargeHit.centerX(), y0 + dp(19f), 10f, ready ? 0xFF9FD8FF : FAINT, Paint.Align.CENTER);
+                    dischargeHit.centerX(), y0 + dp(21f), 10f, ready ? 0xFF9FD8FF : FAINT, Paint.Align.CENTER);
         }
     }
 
@@ -1395,7 +1817,20 @@ final class NightGridGame extends GameView {
             c.drawRect(x0, y0, x0 + ww, y0 + wh, paint);
             return;
         }
-        paint.setColor(WINDOW_LIT[houseVar[i] & 3]);
+        // 3.27.0: rooms come on one at a time when a house lights, and in a brownout a window can
+        // drop out for a moment. The colour (voltage, surge flare) was worked out for the house.
+        float since = houseOnAt[i] >= 0f ? (float) (sessionSeconds - houseOnAt[i]) : 99f;
+        if (since < 0.08f + ((mix(i * 7 + win) >>> 3) & 7) * 0.085f) {
+            paint.setColor(0xFF141A26);
+            c.drawRect(x0, y0, x0 + ww, y0 + wh, paint);
+            return;
+        }
+        if (brownP > 0f && (mix(i * 8 + win * 131 + (int) (sessionSeconds * 12) * 7919) & 255) < brownP * 256) {
+            paint.setColor(0xFF3A2E1E);
+            c.drawRect(x0, y0, x0 + ww, y0 + wh, paint);
+            return;
+        }
+        paint.setColor(curWin);
         c.drawRect(x0, y0, x0 + ww, y0 + wh, paint);
         boolean arms = cheer > 0f;
         if (arms || occupied(i, win)) {
@@ -1518,16 +1953,20 @@ final class NightGridGame extends GameView {
     }
 
     private void drawRain(Canvas c, float w, float h) {
-        if (stormAmt < 0.03f) {
+        // Rain starts as the storm front arrives, before the storm itself, and drives harder in it.
+        float rain = Math.max(stormAmt, Math.min(1f, (stormVis - 0.4f) / 0.6f));
+        if (rain < 0.03f) {
             return;
         }
         double t = sessionSeconds;
-        paint.setStrokeWidth(dp(1.3f));
-        paint.setColor(((int) (110 * stormAmt) << 24) | 0xA8C4E8);
-        for (int i = 0; i < 120; i++) {
-            float x = (float) (((i * 0.0831 * w * 7) + t * dp(120f)) % (w + dp(80f))) - dp(40f);
+        paint.setStrokeWidth(dp(1.5f));
+        paint.setColor(((int) (120 * rain) << 24) | 0xA8C4E8);
+        int drops = (int) (40 + 110 * rain);
+        float slant = dp(6f + 8f * stormVis);
+        for (int i = 0; i < drops; i++) {
+            float x = (float) (((i * 0.0831 * w * 7) + t * dp(120f + 120f * stormVis)) % (w + dp(80f))) - dp(40f);
             float y = (float) ((i * 91.3 + t * dp(900f + (i % 5) * 60f)) % (h + dp(40f))) - dp(20f);
-            c.drawLine(x, y, x - dp(6f), y + dp(20f), paint);
+            c.drawLine(x, y, x - slant, y + dp(24f), paint);
         }
     }
 
@@ -1612,7 +2051,7 @@ final class NightGridGame extends GameView {
             hotG = radial(0xFFFFF0C0);
             coolG = radial(0xFF8FD8FF);
             redG = radial(0xFFFF6A5A);
-            panelG = new LinearGradient(0, dp(66f), 0, dp(124f), 0xE41A273C, 0xD00C1320, Shader.TileMode.CLAMP);
+            panelG = new LinearGradient(0, dp(66f), 0, dp(124f), 0xF51A273C, 0xF00C1320, Shader.TileMode.CLAMP);
         }
         if (w == sceneW && h == sceneH) {
             return;
@@ -1626,18 +2065,51 @@ final class NightGridGame extends GameView {
         waterG = new LinearGradient(0, h * 0.90f, 0, h, new int[] {0xFF1E4466, 0xFF102B45, 0xFF061424},
                 new float[] {0f, 0.35f, 1f}, Shader.TileMode.CLAMP);
 
-        // The generator house, right of the wheel, and the insulator the line leaves from.
-        float wx = w * 0.12f;
-        float wy = h * 0.84f;
-        float wr = dp(40f);
-        genX0 = wx + wr * 0.6f;
-        genX1 = wx + wr * 2.3f;
-        genGround = wy + dp(12f);
-        genWallTop = wy - dp(34f);
-        genPeakY = wy - dp(60f);
+        // 3.27.0: the mill is the hero. The wheel is ~225 dp across (it was 80) and the generator
+        // house behind it has a dynamo hall you can see into; the line leaves from a pole on its roof.
+        // Round 2: measured 188 px across on screen in round 1 and still read small; now ~225 px.
+        wheelR = dp(106f);
+        wheelX = w * 0.092f;
+        wheelY = h * 0.90f - wheelR - dp(2f);
+        genX0 = wheelX + wheelR * 0.3f;
+        genX1 = w * 0.222f;
+        genGround = h * 0.885f;
+        genWallTop = h * 0.70f;
+        genPeakY = h * 0.70f - dp(56f);
         float gcx = (genX0 + genX1) / 2f;
-        insX = genX1 - dp(10f);
-        insY = genPeakY + (insX - gcx) / (genX1 + dp(5f) - gcx) * (genWallTop - genPeakY) - dp(9f);
+        dynX = (wheelX + wheelR + genX1) / 2f - dp(4f);
+        dynY = genWallTop + (genGround - genWallTop) * 0.46f;
+        insX = genX1 - dp(30f);
+        float roofAtIns = genPeakY + (insX - gcx) / (genX1 + dp(8f) - gcx) * (genWallTop - genPeakY);
+        insY = roofAtIns - dp(46f);
+        // The battery bank on the hill above the mill, its mast beside it.
+        batX0 = w * 0.018f;
+        batTop = h * 0.512f - dp(50f);
+        mastX = batX0 + 4 * dp(35f) + dp(14f);
+        mastTop = h * 0.25f;
+        lineY0 = h * 0.48f;
+        pkSpeed = dp(1350f);
+        pkDecay = dp(560f);
+        // The railway behind the town: out of a tunnel by the mill, catenary overhead.
+        portalX = w * 0.235f;
+        trackPath.rewind();
+        trackPath.moveTo(portalX, trackY(portalX, w, h));
+        trackPath.lineTo(w + dp(4f), trackY(w + dp(4f), w, h));
+        for (float x = portalX + dp(8f); x < w; x += dp(15f)) {
+            float y = trackY(x, w, h);
+            trackPath.moveTo(x, y - dp(1f));
+            trackPath.lineTo(x - dp(2f), y + dp(4f));
+        }
+        catPath.rewind();
+        catPath.moveTo(portalX, trackY(portalX, w, h) - dp(52f));
+        catPath.lineTo(w + dp(4f), trackY(w + dp(4f), w, h) - dp(52f));
+        for (float x = portalX + dp(120f); x < w; x += dp(190f)) {
+            float y = trackY(x, w, h);
+            catPath.moveTo(x, y + dp(2f));
+            catPath.lineTo(x, y - dp(60f));
+            catPath.moveTo(x - dp(12f), y - dp(52f));
+            catPath.lineTo(x + dp(2f), y - dp(58f));
+        }
 
         // The route: insulator, the pylons, then on past the right edge to the next valley.
         rN = 0;
@@ -1747,163 +2219,263 @@ final class NightGridGame extends GameView {
     }
 
     /**
-     * The mill: a flume on a trestle pouring the race onto an overshot wheel, the wheel itself with
-     * buckets and rims, water spilling off it into the river, and the generator house whose window
-     * and hum follow the power going out on the line.
+     * 3.27.0: the mill is the hero of the screen, because the rower is the power station. A big
+     * overshot wheel turning at the paddle's real rate (geared down so it can be read), the race
+     * pouring onto it and churning out below, and the generator house behind it with a dynamo hall
+     * you can see into. At every catch the dynamo flares, arcs crackle round its rotor, the
+     * insulator sparks and a surge leaves on the line ({@link #launchPacket}). Its glow follows
+     * supply against demand, so meeting demand looks warm and steady and a shortfall looks starved.
      */
     private void drawMill(Canvas c, float w, float h, float level, boolean discharging, float juice) {
         double t = sessionSeconds;
-        float wx = w * 0.12f;
-        float wy = h * 0.84f;
-        float wr = dp(40f);
+        float wx = wheelX;
+        float wy = wheelY;
+        float wr = wheelR;
         float waterTop = h * 0.90f;
-        float spd = Math.max(0f, Math.min(1f, boat.value() / 4f));
-        float wet = 0.25f + 0.75f * spd;
+        float spd = Math.max(0f, Math.min(1.3f, wheelRate / WHEEL_REV));
+        float wet = Math.min(1f, 0.15f + 0.85f * spd);
         float gx0 = genX0;
         float gx1 = genX1;
         float gcx = (gx0 + gx1) / 2f;
+        float power = Math.max(0f, Math.min(1.15f, level * volt));
+        float sp = strokePhase();
+        boolean short_ = juice < 1f;
 
-        // The generator house, behind the wheel. Its hum first: a glow that follows the line.
-        soft(c, discharging ? coolG : hotG, gcx, wy - dp(14f), dp(130f), dp(96f), 0.06f + 0.42f * level);
+        // The hum: a glow round the house that follows the power going out, flaring at the catch.
+        soft(c, discharging ? coolG : hotG, dynX, dynY, dp(270f), dp(200f),
+                0.05f + 0.26f * power + 0.5f * genKick);
+
+        // The generator house: stone walls, courses, a slate roof.
         paint.setColor(0xFF353C4A);
         c.drawRect(gx0, genWallTop, gx1, genGround, paint);
         paint.setColor(0x26A8C4E8); // moonlit corner
-        c.drawRect(gx1 - dp(5f), genWallTop, gx1, genGround, paint);
-        paint.setColor(0x30000000); // stone courses
-        for (float y = genWallTop + dp(9f); y < genGround - dp(2f); y += dp(9f)) {
-            c.drawRect(gx0, y, gx1, y + dp(1f), paint);
+        c.drawRect(gx1 - dp(6f), genWallTop, gx1, genGround, paint);
+        paint.setColor(0x30000000);
+        for (float y = genWallTop + dp(12f); y < genGround - dp(2f); y += dp(12f)) {
+            c.drawRect(gx0, y, gx1, y + dp(1.2f), paint);
         }
         path.rewind();
-        path.moveTo(gx0 - dp(5f), genWallTop);
+        path.moveTo(gx0 - dp(8f), genWallTop);
         path.lineTo(gcx, genPeakY);
-        path.lineTo(gx1 + dp(5f), genWallTop);
+        path.lineTo(gx1 + dp(8f), genWallTop);
         path.close();
         paint.setColor(0xFF232A38);
         c.drawPath(path, paint);
-        paint.setStrokeWidth(dp(1.4f));
-        paint.setColor(0x55A8C4E8);
-        c.drawLine(gcx, genPeakY, gx1 + dp(5f), genWallTop, paint);
-        // The arched window, lit by what you are making.
-        float wl = gcx - dp(10f);
-        float wrt = gcx + dp(10f);
-        float wtop = wy - dp(20f);
-        float wbot = wy + dp(3f);
-        paint.setColor(mixColor(0xFF161C28, discharging ? 0xFFBFEFFF : 0xFFFFE3A0, 0.1f + 0.9f * level));
-        c.drawRect(wl, wtop, wrt, wbot, paint);
-        c.drawCircle(gcx, wtop, dp(10f), paint);
-        paint.setColor(0xFF1A1E28);
-        paint.setStrokeWidth(dp(1.4f));
-        c.drawLine(gcx, wtop - dp(10f), gcx, wbot, paint);
-        c.drawLine(wl, wtop + dp(4f), wrt, wtop + dp(4f), paint);
-        soft(c, discharging ? coolG : warmG, gcx, wtop + dp(4f), dp(42f), dp(42f), level * 0.75f);
-        paint.setColor(0xFF1E222C);
-        c.drawRect(gx1 - dp(14f), genGround - dp(18f), gx1 - dp(5f), genGround, paint);
-        // The insulator on the roof that the line leaves from, arcing when you run a surplus.
-        paint.setColor(0xFF8A93A6);
-        c.drawRect(insX - dp(1.2f), insY, insX + dp(1.2f), insY + dp(9f), paint);
-        paint.setColor(0xFFB8C0CC);
-        c.drawCircle(insX, insY + dp(2f), dp(2.6f), paint);
-        if (juice > 1.15f && ((int) (t * 14)) % 3 == 0) {
-            int v = mix((int) (t * 14));
-            paint.setStrokeWidth(dp(1.4f));
-            paint.setColor(discharging ? 0xFFBFEFFF : 0xFFFFF4C8);
-            float ax = insX + (((v >>> 3) & 7) - 3.5f) * dp(2f);
-            float ay = insY - dp(8f);
-            c.drawLine(insX, insY, ax, ay, paint);
-            c.drawLine(ax, ay, ax + (((v >>> 7) & 7) - 3.5f) * dp(2f), ay - dp(7f), paint);
-        }
+        paint.setStrokeWidth(dp(2f));
+        paint.setColor(0x60A8C4E8);
+        c.drawLine(gcx, genPeakY, gx1 + dp(8f), genWallTop, paint);
 
-        // Stone pier under the axle, standing in the river.
+        // The dynamo hall: a tall arched window full of light, the dynamo turning inside it.
+        float hw = dp(46f);
+        float wtop = dynY - dp(54f);
+        float wbot = dynY + dp(50f);
+        int glass = mixColor(0xFF121822, discharging ? 0xFFBFEFFF : short_ ? 0xFFE0A060 : 0xFFFFDA8A,
+                0.12f + 0.8f * Math.min(1f, power));
+        glass = mixColor(glass, 0xFFFFFCF0, genKick * 0.7f);
+        paint.setColor(0xFF1A1E28);
+        c.drawCircle(dynX, wtop + hw, hw + dp(5f), paint);
+        c.drawRect(dynX - hw - dp(5f), wtop + hw, dynX + hw + dp(5f), wbot + dp(5f), paint);
+        paint.setColor(glass);
+        c.drawCircle(dynX, wtop + hw, hw, paint);
+        c.drawRect(dynX - hw, wtop + hw, dynX + hw, wbot, paint);
+        // The dynamo: stator ring, then a six-pole rotor geared up 3:1 from the wheel.
+        float dcy = dynY + dp(8f);
+        float dr = dp(32f);
+        paint.setColor(0xFF2A2F3A);
+        c.drawCircle(dynX, dcy, dr, paint);
+        paint.setColor(0xFF10141C);
+        c.drawCircle(dynX, dcy, dr * 0.8f, paint);
+        int coil = mixColor(0xFF5A3A20, 0xFFFFB866, Math.min(1f, power + genKick * 0.6f));
+        paint.setStrokeWidth(dp(7f));
+        paint.setColor(coil);
+        float da = wheel * 3f;
+        for (int p = 0; p < 6; p++) {
+            double a = da + p * Math.PI / 3;
+            float ca = (float) Math.cos(a);
+            float sa = (float) Math.sin(a);
+            c.drawLine(dynX + ca * dr * 0.2f, dcy + sa * dr * 0.2f, dynX + ca * dr * 0.66f, dcy + sa * dr * 0.66f, paint);
+        }
+        paint.setColor(0xFF8A93A6);
+        c.drawCircle(dynX, dcy, dp(6f), paint);
+        // Arcs round the rotor through the drive, more and brighter the harder the stroke lands.
+        float arcs = Math.max(sp, genKick) * Math.min(1f, 0.3f + power);
+        if (arcs > 0.12f) {
+            paint.setStrokeWidth(dp(2f));
+            paint.setColor(alpha(Math.min(1f, arcs * 1.3f), discharging ? 0xBFEFFF : 0xF4F8FF));
+            int seed = (int) (t * 24);
+            int nArc = 1 + (int) (arcs * 3);
+            for (int k = 0; k < nArc; k++) {
+                int v = mix(seed * 7 + k);
+                double a = (v & 1023) / 1023.0 * Math.PI * 2;
+                float ca = (float) Math.cos(a);
+                float sa = (float) Math.sin(a);
+                float jx = (((v >>> 10) & 15) - 7.5f) * dp(0.8f);
+                float jy = (((v >>> 14) & 15) - 7.5f) * dp(0.8f);
+                float ax = dynX + ca * dr * 0.66f;
+                float ay = dcy + sa * dr * 0.66f;
+                float mxp = dynX + ca * dr * 0.85f + jx;
+                float myp = dcy + sa * dr * 0.85f + jy;
+                c.drawLine(ax, ay, mxp, myp, paint);
+                c.drawLine(mxp, myp, dynX + ca * dr * 1.08f - jy, dcy + sa * dr * 1.08f + jx, paint);
+            }
+        }
+        // Glazing bars over it all, and the light spilling out of the hall.
+        paint.setColor(0xFF1A1E28);
+        paint.setStrokeWidth(dp(2.4f));
+        c.drawLine(dynX, wtop, dynX, wbot, paint);
+        c.drawLine(dynX - hw, dynY - dp(20f), dynX + hw, dynY - dp(20f), paint);
+        soft(c, discharging ? coolG : warmG, dynX, dynY, dp(96f), dp(96f), 0.15f + 0.45f * power + 0.55f * genKick);
+        // The door.
+        paint.setColor(0xFF1E222C);
+        c.drawRect(gx1 - dp(4f) - dp(12f), genGround - dp(36f), gx1 - dp(4f), genGround, paint);
+
+        // The pole on the roof the line leaves from, its insulators arcing at the catch and in surplus.
+        float roofAtIns = insY + dp(46f);
+        paint.setColor(0xFF4A5468);
+        c.drawRect(insX - dp(2f), insY, insX + dp(2f), roofAtIns, paint);
+        c.drawRect(insX - dp(14f), insY + dp(6f), insX + dp(14f), insY + dp(9f), paint);
+        paint.setColor(0xFFB8C0CC);
+        c.drawCircle(insX - dp(11f), insY + dp(4f), dp(3f), paint);
+        c.drawCircle(insX + dp(11f), insY + dp(4f), dp(3f), paint);
+        c.drawCircle(insX, insY, dp(3f), paint);
+        if (genKick > 0.3f || (juice > 1.15f && ((int) (t * 14)) % 3 == 0)) {
+            int v = mix((int) (t * 30));
+            paint.setStrokeWidth(dp(2f));
+            paint.setColor(discharging ? 0xFFBFEFFF : 0xFFFFF4C8);
+            float ax = insX + (((v >>> 3) & 7) - 3.5f) * dp(3f);
+            float ay = insY - dp(12f);
+            c.drawLine(insX, insY, ax, ay, paint);
+            c.drawLine(ax, ay, ax + (((v >>> 7) & 7) - 3.5f) * dp(3f), ay - dp(10f), paint);
+            soft(c, hotG, insX, insY, dp(26f), dp(26f), 0.5f + 0.5f * genKick);
+        }
+        // A status lamp on the gable: steady green when you meet demand, flashing red when short.
+        boolean blink = short_ && ((int) (t * 3)) % 2 == 0;
+        int lamp = level < 0.02f ? 0xFF3A4254 : short_ ? (blink ? 0xFFFF5A4A : 0xFF5A2A28) : 0xFF6AF0A0;
+        if (level >= 0.02f && (!short_ || blink)) {
+            soft(c, short_ ? redG : coolG, gcx, genPeakY + dp(14f), dp(20f), dp(20f), 0.8f);
+        }
+        paint.setColor(lamp);
+        c.drawCircle(gcx, genPeakY + dp(14f), dp(4.5f), paint);
+
+        // Stone pier under the axle, standing in the river, and the shaft into the house.
         paint.setColor(0xFF1A202C);
         path.rewind();
-        path.moveTo(wx - dp(9f), wy);
-        path.lineTo(wx + dp(9f), wy);
-        path.lineTo(wx + dp(16f), waterTop + dp(6f));
-        path.lineTo(wx - dp(16f), waterTop + dp(6f));
+        path.moveTo(wx - dp(14f), wy);
+        path.lineTo(wx + dp(14f), wy);
+        path.lineTo(wx + dp(24f), waterTop + dp(8f));
+        path.lineTo(wx - dp(24f), waterTop + dp(8f));
         path.close();
         c.drawPath(path, paint);
+        paint.setColor(0xFF4A5468);
+        c.drawRect(wx, wy - dp(4f), gx0 + dp(20f), wy + dp(4f), paint);
 
         // The flume on its trestle, carrying the race in from upstream, glinting as it runs.
-        float fy = wy - wr - dp(12f);
-        float fEnd = wx + dp(4f);
+        float fy = wy - wr - dp(20f);
+        float fEnd = wx + dp(8f);
         paint.setColor(0xFF2A2219);
-        paint.setStrokeWidth(dp(3f));
-        c.drawLine(wx - wr - dp(14f), fy + dp(8f), wx - wr - dp(22f), wy + dp(14f), paint);
-        c.drawLine(dp(36f), fy + dp(8f), dp(28f), wy + dp(14f), paint);
-        float brace = (fy + wy) / 2f + dp(10f);
-        c.drawLine(dp(32f), brace, wx - wr - dp(18f), brace, paint);
+        paint.setStrokeWidth(dp(4f));
+        c.drawLine(wx - wr * 0.7f, fy + dp(10f), wx - wr * 0.85f, waterTop, paint);
+        c.drawLine(dp(20f), fy + dp(10f), dp(12f), waterTop, paint);
+        float brace = (fy + waterTop) / 2f;
+        c.drawLine(dp(16f), brace, wx - wr * 0.78f, brace, paint);
         paint.setColor(0xFF4A3A28);
-        c.drawRect(-dp(2f), fy, fEnd, fy + dp(9f), paint);
-        paint.setColor(alpha(0.75f * wet, 0x3C7FB0));
-        c.drawRect(-dp(2f), fy - dp(2.5f), fEnd, fy + dp(1f), paint);
+        c.drawRect(-dp(2f), fy, fEnd, fy + dp(12f), paint);
+        paint.setColor(alpha(0.8f * wet, 0x3C7FB0));
+        c.drawRect(-dp(2f), fy - dp(4f), fEnd, fy + dp(1f), paint);
         paint.setColor(0x40FFE6B0);
-        c.drawRect(-dp(2f), fy + dp(1f), fEnd, fy + dp(2.2f), paint);
-        paint.setColor(alpha(0.65f * wet, 0xCFE8FF));
+        c.drawRect(-dp(2f), fy + dp(1f), fEnd, fy + dp(2.6f), paint);
+        paint.setColor(alpha(0.75f * wet, 0xCFE8FF));
         float run = fEnd + dp(2f);
         for (int g = 0; g < 7; g++) {
-            float gx = (g * dp(37f) + wheel * dp(22f)) % run;
-            c.drawRect(gx, fy - dp(2f), gx + dp(9f), fy - dp(0.8f), paint);
+            float gx = ((g * dp(37f) + wheel * dp(44f)) % run + run) % run;
+            c.drawRect(gx, fy - dp(3.5f), gx + dp(12f), fy - dp(1.5f), paint);
         }
-        paint.setColor(alpha(0.6f * wet, 0x6FB8E8));
-        paint.setStrokeWidth(dp(4f));
-        c.drawLine(fEnd, fy, fEnd + dp(5f), wy - wr * 0.86f, paint);
+        // The race pouring onto the wheel, thicker the faster it runs.
+        float lx = wx + wr * 0.38f;
+        float ly = wy - wr * 0.93f;
+        paint.setStrokeWidth(dp(5f) + dp(7f) * wet);
+        paint.setColor(alpha(0.7f * wet, 0x6FB8E8));
+        c.drawLine(fEnd, fy - dp(1f), lx, ly, paint);
+        paint.setStrokeWidth(dp(2f));
+        paint.setColor(alpha(0.6f * wet, 0xE8F6FF));
+        c.drawLine(fEnd, fy - dp(3f), lx + dp(2f), ly - dp(2f), paint);
 
-        // The wheel: buckets, two rims, spokes. Clockwise, so the right side falls full of water.
+        // The wheel: sixteen buckets, two rims, eight spokes, turning clockwise so the right side
+        // falls full of water.
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(4.5f));
+        paint.setStrokeWidth(dp(9f));
         paint.setColor(0xFF4A3826);
         for (int b = 0; b < 16; b++) {
             double a = wheel + b * Math.PI / 8;
             float ca = (float) Math.cos(a);
             float sa = (float) Math.sin(a);
-            c.drawLine(wx + ca * wr * 0.70f, wy + sa * wr * 0.70f, wx + ca * wr * 1.08f, wy + sa * wr * 1.08f, paint);
+            c.drawLine(wx + ca * wr * 0.70f, wy + sa * wr * 0.70f, wx + ca * wr * 1.06f, wy + sa * wr * 1.06f, paint);
         }
         paint.setColor(0xFF6E5638);
-        paint.setStrokeWidth(dp(4f));
+        paint.setStrokeWidth(dp(7f));
         c.drawCircle(wx, wy, wr, paint);
         paint.setColor(0xFF5A4630);
-        paint.setStrokeWidth(dp(3f));
+        paint.setStrokeWidth(dp(5f));
         c.drawCircle(wx, wy, wr * 0.70f, paint);
         paint.setColor(0xFF6E5638);
+        paint.setStrokeWidth(dp(6f));
         for (int s = 0; s < 8; s++) {
             double a = wheel + s * Math.PI / 4 + Math.PI / 16;
             c.drawLine(wx, wy, wx + (float) Math.cos(a) * wr * 0.70f, wy + (float) Math.sin(a) * wr * 0.70f, paint);
         }
         arcR.set(wx - wr, wy - wr, wx + wr, wy + wr);
         paint.setColor(0x66FFE6B0);
-        paint.setStrokeWidth(dp(1.6f));
+        paint.setStrokeWidth(dp(2.4f));
         c.drawArc(arcR, -80f, 70f, false, paint);
+        // Warm light from the dynamo hall on the wheel's right-hand rim.
+        if (power > 0.05f) {
+            paint.setColor(alpha(0.25f * power + 0.4f * genKick, 0xFFC870));
+            paint.setStrokeWidth(dp(4f));
+            c.drawArc(arcR, -20f, 60f, false, paint);
+        }
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(alpha(0.8f * wet, 0x5FA8DA));
+        paint.setColor(alpha(0.85f * wet, 0x5FA8DA));
         for (int b = 0; b < 16; b++) {
             double a = wheel + b * Math.PI / 8 + Math.PI / 16;
             float ca = (float) Math.cos(a);
-            if (ca > 0.15f) {
-                c.drawCircle(wx + ca * wr * 0.9f, wy + (float) Math.sin(a) * wr * 0.9f, dp(2.6f), paint);
+            float sa = (float) Math.sin(a);
+            if (ca > 0.1f) {
+                c.drawCircle(wx + ca * wr * 0.88f, wy + sa * wr * 0.88f, dp(5.5f), paint);
             }
         }
         paint.setColor(0xFF22262F);
-        c.drawCircle(wx, wy, dp(8f), paint);
+        c.drawCircle(wx, wy, dp(16f), paint);
         paint.setColor(0xFF8A93A6);
-        c.drawCircle(wx - dp(2f), wy - dp(2f), dp(2.4f), paint);
+        c.drawCircle(wx - dp(4f), wy - dp(4f), dp(4.5f), paint);
 
-        // Water spilling off the bottom of the wheel, and the foam where it lands.
-        float sx = wx + wr * 0.5f;
-        float sy = wy + wr * 0.75f;
+        // Water spilling off the right-hand buckets, the churn where it lands, and the tailrace.
+        float sx = wx + wr * 0.55f;
+        float sy = wy + wr * 0.6f;
+        paint.setStrokeWidth(dp(3f));
+        for (int k = 0; k < 6; k++) {
+            float p = (float) ((t * (1.4 + 2.0 * spd) + k / 6.0) % 1.0);
+            float y0 = sy + p * (waterTop - sy);
+            paint.setColor(alpha(0.75f * wet * (1f - p * 0.5f), 0x9FD0F0));
+            c.drawLine(sx + k * dp(5f), y0, sx + k * dp(5f) + dp(2f), Math.min(waterTop, y0 + dp(16f)), paint);
+        }
+        soft(c, coolG, wx + wr * 0.35f, waterTop + dp(4f), dp(120f), dp(20f), 0.3f * wet + 0.4f * genKick);
+        paint.setColor(alpha(0.65f * wet, 0xE8F4FF));
+        for (int k = 0; k < 6; k++) {
+            float fw = dp(10f) + (float) Math.abs(Math.sin(t * (4 + 4 * spd) + k * 2)) * dp(16f) * wet;
+            float fx0 = wx - wr * 0.2f + k * dp(22f);
+            c.drawOval(fx0 - fw, waterTop - dp(2f), fx0 + fw, waterTop + dp(5f), paint);
+        }
+        paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(dp(2f));
         for (int k = 0; k < 4; k++) {
-            float p = (float) ((t * 2.2 + k * 0.25) % 1.0);
-            float y0 = sy + p * (waterTop - sy);
-            paint.setColor(alpha(0.7f * wet * (1f - p * 0.5f), 0x9FD0F0));
-            c.drawLine(sx + k * dp(3f), y0, sx + k * dp(3f) + dp(1f), Math.min(waterTop, y0 + dp(10f)), paint);
+            float f = (float) ((t * (0.25 + 0.6 * spd) + k / 4.0) % 1.0);
+            float rx = wx + wr * 0.6f + f * dp(300f);
+            float rw = dp(20f) + f * dp(50f);
+            paint.setColor(alpha(0.5f * wet * (1f - f), 0xBFE0FF));
+            arcR.set(rx - rw, waterTop + dp(6f) + f * dp(10f), rx + rw, waterTop + dp(14f) + f * dp(14f));
+            c.drawOval(arcR, paint);
         }
-        soft(c, coolG, sx + dp(6f), waterTop + dp(3f), dp(36f), dp(9f), 0.35f * wet);
-        paint.setColor(alpha(0.55f * wet, 0xE8F4FF));
-        for (int k = 0; k < 3; k++) {
-            float fw = dp(7f) + (float) Math.abs(Math.sin(t * 5 + k * 2)) * dp(9f);
-            float fx0 = sx + k * dp(8f) - dp(4f);
-            c.drawOval(fx0 - fw, waterTop, fx0 + fw, waterTop + dp(3.5f), paint);
-        }
+        paint.setStyle(Paint.Style.FILL);
     }
 
     /**
@@ -1924,12 +2496,14 @@ final class NightGridGame extends GameView {
         c.drawPath(wirePath, paint);
         int rgb = shortfall ? 0xF0655D : 0xF5C518;
         if (level > 0.03f) {
-            // The line itself hums: a faint wide glow and a brighter core, both with your watts.
-            paint.setStrokeWidth(dp(7f));
-            paint.setColor(alpha(0.14f * level, rgb));
+            // The line itself hums: a faint wide glow and a brighter core, both with your watts,
+            // and both swelling through the drive (3.27.0) so the whole line breathes with you.
+            float drive = Math.max(strokePhase(), genKick);
+            paint.setStrokeWidth(dp(7f) + dp(5f) * drive);
+            paint.setColor(alpha((0.12f + 0.12f * drive) * level, rgb));
             c.drawPath(wirePath, paint);
-            paint.setStrokeWidth(dp(1.4f));
-            paint.setColor(alpha(0.6f * level, rgb));
+            paint.setStrokeWidth(dp(1.4f) + dp(1.2f) * drive);
+            paint.setColor(alpha((0.5f + 0.4f * drive) * level, rgb));
             c.drawPath(wirePath, paint);
         }
         paint.setStyle(Paint.Style.FILL);
@@ -1943,7 +2517,7 @@ final class NightGridGame extends GameView {
         float bankShare = gridSupply > 1f ? Math.min(1f, boostW / gridSupply) : 0f;
         float a = 0.18f + 0.82f * level;
         float surplus = Math.max(0f, Math.min(1f, juice - 1f));
-        float r = dp(14f) * (1f + 0.6f * surplus);
+        float r = dp(11f) * (1f + 0.6f * surplus);
         double base = flow * 0.07;
         paint.setStrokeWidth(dp(3f));
         for (int d = 0; d < PULSES; d++) {
@@ -1957,10 +2531,113 @@ final class NightGridGame extends GameView {
             routePoint(u);
             paint.setColor(alpha(0.55f * a, core));
             c.drawLine(tx, ty, ptX, ptY, paint);
-            soft(c, g, ptX, ptY, r, r, a);
+            soft(c, g, ptX, ptY, r, r, a * 0.8f);
             paint.setColor(alpha(a, core));
-            c.drawCircle(ptX, ptY, dp(2.6f), paint);
+            c.drawCircle(ptX, ptY, dp(2.4f), paint);
         }
+
+        // The surges: one leaves the mill at every catch and races the length of the line, a
+        // bright head with a tail behind it, sized by supply against demand.
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        for (int p = 0; p < MAX_PACKETS; p++) {
+            float str = pkStr[p];
+            float u = pkU[p];
+            if (str <= 0f || u > total) {
+                continue;
+            }
+            RadialGradient g = pkShort[p] ? redG : pkBank[p] ? coolG : hotG;
+            int core = pkShort[p] ? 0xFFC8C0 : pkBank[p] ? 0xE0F8FF : 0xFFFAE6;
+            routePoint(u);
+            float hx = ptX;
+            float hy = ptY;
+            float px = hx;
+            float py = hy;
+            for (int k = 1; k <= 8; k++) {
+                float uu = u - k * dp(20f);
+                if (uu <= 0f) {
+                    break;
+                }
+                routePoint(uu);
+                float f = 1f - k / 9f;
+                paint.setStrokeWidth((dp(3f) + dp(5f) * str) * f);
+                paint.setColor(alpha(Math.min(1f, 0.85f * str) * f, core));
+                c.drawLine(px, py, ptX, ptY, paint);
+                px = ptX;
+                py = ptY;
+            }
+            float rr = dp(18f) + dp(30f) * str;
+            soft(c, g, hx, hy, rr, rr, Math.min(1f, 0.6f + 0.4f * str));
+            soft(c, hotG, hx, hy, rr * 0.45f, rr * 0.45f, Math.min(1f, str));
+            paint.setColor(0xFFFFFFFF);
+            c.drawCircle(hx, hy, dp(3f) + dp(2.5f) * str, paint);
+        }
+        paint.setStrokeCap(Paint.Cap.BUTT);
+    }
+
+    /** A surge leaves the generator: at every catch, sized by what you are supplying against demand. */
+    private void launchPacket(float str, boolean isShort, boolean isBank) {
+        int slot = 0;
+        float far = -1f;
+        for (int p = 0; p < MAX_PACKETS; p++) {
+            if (pkStr[p] <= 0f) {
+                slot = p;
+                far = Float.MAX_VALUE;
+                break;
+            }
+            if (pkU[p] > far) {
+                far = pkU[p];
+                slot = p;
+            }
+        }
+        pkStr[slot] = str;
+        pkU[slot] = 0f;
+        pkX[slot] = insX;
+        pkShort[slot] = isShort;
+        pkBank[slot] = isBank;
+    }
+
+    /** Advances the surges and records where each head is, for the town to light up behind it. */
+    private void stepPackets(float dt, float w) {
+        float total = rCum[rN - 1];
+        for (int p = 0; p < MAX_PACKETS; p++) {
+            if (pkStr[p] <= 0f) {
+                continue;
+            }
+            pkU[p] += pkSpeed * dt;
+            if (pkShort[p]) {
+                pkStr[p] *= (float) Math.exp(-dt * 0.9); // a weak surge runs out along the line
+            }
+            if (pkU[p] <= total) {
+                routePoint(pkU[p]);
+                pkX[p] = ptX;
+            } else {
+                pkX[p] = rX[rN - 1] + (pkU[p] - total);
+            }
+            if (pkX[p] > w + pkDecay * 3f || pkStr[p] < 0.03f) {
+                pkStr[p] = 0f;
+            }
+        }
+    }
+
+    /**
+     * How hard the surges are lighting the point (x, y) right now: each one flares a point once its
+     * head has passed it (lower in the valley a little later, so the light cascades down the
+     * streets), fading over ~0.4 s.
+     */
+    private float kickAt(float x, float y) {
+        float trig = x + Math.max(0f, y - lineY0) * 0.45f;
+        float k = 0f;
+        for (int p = 0; p < MAX_PACKETS; p++) {
+            float str = pkStr[p];
+            if (str <= 0f) {
+                continue;
+            }
+            float d = pkX[p] - trig;
+            if (d > 0f && d < pkDecay * 3f) {
+                k = Math.max(k, str * (float) Math.exp(-d / pkDecay));
+            }
+        }
+        return Math.min(1.2f, k);
     }
 
     /** Spur lines from the valley line up to every connected town, current climbing them. */
@@ -1981,7 +2658,7 @@ final class NightGridGame extends GameView {
             c.drawLine(cx - dp(5f), baseY + dp(10f), cx, baseY - dp(2f), paint);
             c.drawLine(cx + dp(5f), baseY + dp(10f), cx, baseY - dp(2f), paint);
             paint.setStyle(Paint.Style.FILL);
-            float a = litHere > 0 ? 0.3f + 0.6f * level : 0.2f;
+            float a = litHere > 0 ? Math.min(1f, 0.3f + 0.6f * level + 0.5f * kickAt(cx, lineY)) : 0.2f;
             for (int d = 0; d < 4; d++) {
                 float f = (float) (((townFlow + d / 4f) % 1.0 + 1.0) % 1.0);
                 float py = lineY - f * (lineY - baseY);
@@ -1998,7 +2675,7 @@ final class NightGridGame extends GameView {
     private void drawReflections(Canvas c, float w, float h, float share, float level) {
         double t = sessionSeconds;
         float top = h * 0.90f;
-        soft(c, coolG, w * 0.82f, top + dp(16f), dp(96f), dp(14f), 0.22f * (1f - stormAmt * 0.7f));
+        soft(c, coolG, w * 0.82f, top + dp(16f), dp(96f), dp(14f), 0.22f * (1f - stormVis * 0.7f));
         if (share > 0.01f) {
             soft(c, warmG, w * 0.6f, top + dp(8f), w * 0.36f, dp(26f), 0.28f * share);
         }
@@ -2019,12 +2696,13 @@ final class NightGridGame extends GameView {
             }
             float a = Math.min(1f, v / 2.5f);
             float x = (b + 0.5f) * bw;
+            float lift = Math.min(1f, 0.3f + 0.7f * volt + 0.6f * kickAt(x, top));
             for (int k = 0; k < 4; k++) {
                 float y = top + dp(7f) + k * dp(9f);
                 float wob = (float) Math.sin(t * 1.7 + b * 1.3 + k * 2.1) * dp(4f);
                 float len = (dp(10f) + dp(12f) * a) * (1f - k * 0.16f);
                 float shimmer = 0.7f + 0.3f * (float) Math.sin(t * 3.1 + b * 0.7 + k);
-                paint.setColor(alpha(0.8f * a * (1f - k * 0.2f) * shimmer, 0xFFD27A));
+                paint.setColor(alpha(0.8f * a * (1f - k * 0.2f) * shimmer * lift, 0xFFD27A));
                 c.drawRect(x + wob - len / 2f, y, x + wob + len / 2f, y + dp(2.2f), paint);
             }
         }
@@ -2134,10 +2812,18 @@ final class NightGridGame extends GameView {
             runSeconds += dt;
             litSeconds += dt * (litCount / (float) Math.max(1, homes));
         }
-        wheel += boat.value() * dt * 1.4f;
+        // What the line is carrying: supply against the line it must hold right now.
+        float need = phase == BLACKOUT || phase == WARNING ? blackoutNeed() : demand;
+        float juice = gridSupply / Math.max(1f, need);
+        float level = Math.max(0f, Math.min(1f, juice));
+        boolean shortfall = gridSupply < need;
+        boolean discharging = boostW > 1f;
+        // 3.27.0: the wheel, the surges, the voltage, the weather and the traffic. Visual only.
+        stepMotion(dt, w, h, rowing, juice, shortfall, discharging);
         flow += (gridSupply / 40f) * dt;
-        turbine += dt * (status == null ? 6 : 6 + status.strokeRate * 1.2f) * (1 + stormAmt * 1.5f);
+        turbine += dt * (status == null ? 6 : 6 + status.strokeRate * 1.2f) * (1 + stormVis * 1.5f);
         fx.step(dt, dp(60f));
+        shake.step(dt);
         bannerTime = Math.max(0f, bannerTime - dt);
         float share = homes > 0 ? litCount / (float) homes : 0f;
 
@@ -2150,19 +2836,22 @@ final class NightGridGame extends GameView {
         paint.setShader(sky);
         c.drawRect(0, 0, w, h, paint);
         paint.setShader(null);
+        // The world shakes when lightning hits the mast; the HUD never does.
+        c.save();
+        c.translate(shake.dx, shake.dy);
         paint.setColor(0xCCFFFFFF);
         int starW = Math.max(1, (int) w);
         int starH = Math.max(1, (int) (h * 0.45f));
         for (int i = 0; i < 70; i++) {
             float twinkle = 0.5f + 0.5f * (float) Math.sin(sessionSeconds * 2 + i);
-            paint.setAlpha((int) ((80 + 120 * twinkle) * (1 - stormAmt)));
+            paint.setAlpha((int) ((80 + 120 * twinkle) * (1 - stormVis)));
             c.drawCircle((i * 197) % starW, (i * 89) % starH, dp(1.1f), paint);
         }
         paint.setAlpha(255);
         // The moon: a wide cool halo, the old glow, and a few maria so it is not a flat disc.
         float mx = w * 0.82f;
         float my = h * 0.14f;
-        soft(c, coolG, mx, my, dp(200f), dp(200f), 0.10f * (1f - stormAmt));
+        soft(c, coolG, mx, my, dp(200f), dp(200f), 0.10f * (1f - stormVis));
         Fx.glow(c, mx, my, dp(80f), 0x44E9EEF5);
         paint.setColor(0xFFE9EEF5);
         c.drawCircle(mx, my, dp(26f), paint);
@@ -2172,6 +2861,7 @@ final class NightGridGame extends GameView {
         c.drawCircle(mx + dp(9f), my - dp(10f), dp(3.5f), paint);
         c.drawCircle(mx - dp(3f), my + dp(13f), dp(3f), paint);
         drawNightSky(c, w, h);
+        drawStormSky(c, w, h);
 
         // The far ridge and the neighbouring towns on it, behind everything in the valley.
         drawFarRidge(c, w, h);
@@ -2217,21 +2907,27 @@ final class NightGridGame extends GameView {
         c.drawPath(path, paint);
         paint.setStyle(Paint.Style.FILL);
         drawLandmarks(c, w, h, homeLit);
-        drawTrain(c, w, h);
-        // 3.19.6: the right half of the tablet screen was bare. A wind farm turning with your rate,
-        // a road with headlights, and an aurora when the town is fully lit.
+        // 3.19.6: the right half of the tablet screen was bare. A wind farm turning with your rate
+        // and an aurora when the town is fully lit; 3.27.0 added a train, a lit sign and traffic
+        // that all run on the power you make.
         drawValleyLife(c, w, h, share);
+        drawTrain(c, w, h, level);
+        drawSign(c, w, h, level, share);
+        drawRoad(c, w, h, level, share);
 
-        // What the line is carrying: supply against the line it must hold right now.
-        float need = phase == BLACKOUT || phase == WARNING ? blackoutNeed() : demand;
-        float juice = gridSupply / Math.max(1f, need);
-        float level = Math.max(0f, Math.min(1f, juice));
-        boolean shortfall = gridSupply < need;
-        boolean discharging = boostW > 1f;
         // Which houses are lit, needed by the river's reflections before the houses are drawn.
-        // A house exists once the town has grown to its place in the lighting order.
+        // A house exists once the town has grown to its place in the lighting order. When one comes
+        // on (and was not just flickering) its rooms light one at a time.
         for (int i = 0; i < MAX_HOUSES; i++) {
-            on[i] = rank[i] < homeLit;
+            boolean nowOn = rank[i] < homeLit;
+            if (nowOn && !on[i]) {
+                if (houseOffAt[i] < 0f || sessionSeconds - houseOffAt[i] > 0.6) {
+                    houseOnAt[i] = (float) sessionSeconds;
+                }
+            } else if (!nowOn && on[i]) {
+                houseOffAt[i] = (float) sessionSeconds;
+            }
+            on[i] = nowOn;
         }
 
         // River: deep at the bottom, holding the sky's light at the bank, the town shining in it.
@@ -2277,11 +2973,22 @@ final class NightGridGame extends GameView {
             float dx = -s * 0.34f;          // the side wall recedes up and to the left
             float dy = -s * 0.15f;
             float grow = bornAt[i] >= 0 ? Math.min(1f, (float) (sessionSeconds - bornAt[i]) / 1.2f) : 1f;
+            // 3.27.0: a lit house sits on the grid's voltage and flares as each surge reaches it.
+            float kick = 0f;
+            float bright = 0f;
+            if (on[i]) {
+                // Capped at 1: round 1's 1.2-1.4 surges bloomed the whole town into one haze.
+                kick = Math.min(1f, kickAt(hx, hy));
+                float ramp = houseOnAt[i] >= 0f ? Math.min(1f, (float) (sessionSeconds - houseOnAt[i]) / 0.7f) : 1f;
+                bright = Math.max(0.25f, Math.min(1.12f, volt)) * ramp;
+                int wc = mixColor(0xFF8A6A30, WINDOW_LIT[v & 3], Math.min(1f, (bright - 0.25f) / 0.7f));
+                curWin = mixColor(wc, 0xFFFFFFF4, kick);
+            }
             // On the ground: a soft contact shadow and, when lit, a pool of window light.
             paint.setColor(0x50020610);
             c.drawOval(hx - half + dx - s * 0.1f, hy - s * 0.07f, hx + half + s * 0.18f, hy + s * 0.11f, paint);
             if (on[i]) {
-                soft(c, warmG, hx, hy + s * 0.04f, s * 1.5f, s * 0.32f, 0.5f);
+                soft(c, warmG, hx, hy + s * 0.04f, s * 1.5f, s * 0.32f, 0.45f * bright + 0.15f * kick);
             }
             if (grow < 1f) {
                 c.save();
@@ -2292,6 +2999,12 @@ final class NightGridGame extends GameView {
             int wallC = (on[i] ? WALL_LIT : WALL_DARK)[v % 3];
             int sideC = (on[i] ? SIDE_LIT : SIDE_DARK)[v % 3];
             int roofC = (on[i] ? ROOF_LIT : ROOF_DARK)[(v >>> 2) % 3];
+            if (kick > 0.02f) {
+                // The surge lights the house itself, not a haze round it, so each house stays legible.
+                wallC = mixColor(wallC, 0xFF8C7458, 0.55f * kick);
+                sideC = mixColor(sideC, 0xFF5A4A3A, 0.4f * kick);
+                roofC = mixColor(roofC, 0xFF8A5A44, 0.35f * kick);
+            }
             int roofSideC = winter ? (on[i] ? 0xFF98A3B8 : 0xFF7C879C)
                     : (on[i] ? ROOFSIDE_LIT : ROOFSIDE_DARK)[(v >>> 2) % 3];
             // The side wall, in shadow, then the long roof over it.
@@ -2344,8 +3057,8 @@ final class NightGridGame extends GameView {
             paint.setColor(on[i] ? 0xFF6A4A30 : 0xFF1A2030);
             c.drawRect(hx - s * 0.08f, hy - s * 0.28f, hx + s * 0.08f, hy, paint);   // door
             if (on[i]) {
-                float flicker = 0.85f + 0.15f * (float) Math.sin(sessionSeconds * 3 + i);
-                glow(c, hx, hy - s * 0.3f, s * 1.6f, ((int) (0x66 * flicker) << 24) | 0xFFD37A);
+                float flicker = 0.88f + 0.12f * (float) Math.sin(sessionSeconds * 3 + i);
+                soft(c, warmG, hx, hy - s * 0.3f, s * 1.7f, s * 1.7f, (0.62f * bright + 0.12f * kick) * flicker);
             }
             float ww = s * 0.28f;
             float wh = s * 0.26f;
@@ -2358,12 +3071,12 @@ final class NightGridGame extends GameView {
                 drawWindow(c, i, 3, rx, hy - s * 0.92f, ww, wh, on[i]);
             }
             if (on[i]) {
-                // A street lamp beside every lit house.
+                // A street lamp beside every lit house, on the same supply as the house.
                 float lampX = hx + eave + s * 0.12f;
                 paint.setColor(0xFF8A93A6);
                 c.drawRect(lampX - s * 0.02f, hy - s * 0.9f, lampX + s * 0.02f, hy, paint);
-                glow(c, lampX, hy - s * 0.92f, s * 0.6f, 0x88FFE8A0);
-                paint.setColor(0xFFFFF2C0);
+                soft(c, warmG, lampX, hy - s * 0.92f, s * 0.6f, s * 0.6f, 0.55f * bright + 0.2f * kick);
+                paint.setColor(mixColor(0xFFB09060, 0xFFFFF2C0, Math.min(1f, bright + kick)));
                 c.drawCircle(lampX, hy - s * 0.92f, s * 0.07f, paint);
             }
             decorateHouse(c, i, hx, hy, s, wallTop, eave, pitch, on[i]);
@@ -2377,6 +3090,7 @@ final class NightGridGame extends GameView {
         drawRain(c, w, h);
         drawBolt(c);
         fx.draw(c);
+        c.restore();
         if (flash > 0f) {
             paint.setColor(((int) (120 * flash) << 24) | 0xDDE8FF);
             c.drawRect(0, 0, w, h, paint);
@@ -2448,6 +3162,110 @@ final class NightGridGame extends GameView {
         if (!rowing) {
             bold(c, "THE TOWN IS DARK - ROW TO LIGHT IT", w / 2f, h * 0.36f, 20f, WARN, Paint.Align.CENTER);
         }
+    }
+
+    /**
+     * 3.27.0: everything that moves with the rower, stepped once a frame. None of it is read by the
+     * game rules - lit share, demand, events, contracts and records are all computed before this.
+     */
+    private void stepMotion(float dt, float w, float h, boolean rowing, float juice, boolean shortfall,
+            boolean discharging) {
+        // The wheel turns at the paddle's real rate against this rower's own typical rate, geared
+        // down to WHEEL_REV at typical so it can be read, and the drive-recovery swing exaggerated
+        // (rate^1.8) so each stroke visibly drives it. It coasts down exactly as the paddle does.
+        double pr = status == null ? 0 : status.meter.paddleRate;
+        if (Double.isNaN(pr) || pr < 0) {
+            pr = 0;
+        }
+        if (rowing && pr > 40) {
+            paddleTypical = paddleTypical <= 0f ? (float) pr
+                    : paddleTypical + ((float) pr - paddleTypical) * Math.min(1f, dt / 20f);
+        }
+        float ratio = paddleTypical > 0f ? (float) (pr / paddleTypical)
+                : boat.value() / (float) Math.max(2.5, profile.typicalSpeed());
+        ratio = Math.max(0f, Math.min(1.6f, ratio));
+        float target = WHEEL_REV * (float) Math.pow(ratio, 1.8);
+        wheelRate += (target - wheelRate) * Math.min(1f, dt / 0.15f);
+        wheel += wheelRate * dt * (float) (Math.PI * 2);
+
+        // The catch: a surge leaves the generator within a frame of the paddle starting to drive.
+        // The phase turning upward is the catch, wherever the last recovery left it: at a high
+        // rate the recovery never gets back to 0 before the next drive starts.
+        float sp = strokePhase();
+        boolean rising = sp > lastStrokePhase + 1e-4f;
+        float waterTop = h * 0.90f;
+        if (rising && !phaseRising && sessionSeconds - lastCatchAt > 0.9) {
+            lastCatchAt = sessionSeconds;
+            if (rowing || gridSupply > 2f) {
+                float str = Math.max(0.3f, Math.min(1.4f, 0.25f + 0.85f * juice));
+                launchPacket(str, shortfall, discharging && !shortfall);
+                genKick = 1f;
+                int n = 8 + (int) (10 * str);
+                for (int k = 0; k < n; k++) {
+                    fx.spawn(wheelX + wheelR * (0.1f + 0.7f * rnd.nextFloat()), waterTop - dp(3f),
+                            dp(-30f + 160f * rnd.nextFloat()), -dp(120f + 200f * rnd.nextFloat()) * str,
+                            0.6f + 0.3f * rnd.nextFloat(), dp(2f + 2f * rnd.nextFloat()), 0xDDDDF0FF, true);
+                }
+                fx.burst(insX, insY, 6 + (int) (8 * str), dp(130f), 0.45f, dp(2.2f),
+                        shortfall ? 0xFFFFB0A0 : discharging ? 0xFFBFEFFF : 0xFFFFF4C8, true);
+            }
+        }
+        lastStrokePhase = sp;
+        phaseRising = rising;
+        genKick = Math.max(0f, genKick - dt / 0.45f);
+        stepPackets(dt, w);
+
+        // Spray thrown up continuously where the wheel meets the river, with its speed.
+        float spd = Math.min(1.3f, wheelRate / WHEEL_REV);
+        churnAcc += dt * 16f * spd;
+        while (churnAcc >= 1f) {
+            churnAcc -= 1f;
+            fx.spawn(wheelX + wheelR * (0.05f + 0.7f * rnd.nextFloat()), waterTop - dp(2f),
+                    dp(10f + 90f * rnd.nextFloat()), -dp(40f + 120f * rnd.nextFloat()) * spd,
+                    0.45f + 0.3f * rnd.nextFloat(), dp(1.6f + 1.4f * rnd.nextFloat()), 0xBBDDF0FF, true);
+        }
+
+        // The grid's voltage: steady and warm when you meet demand; when you are short it holds up
+        // through the drive and sags through the recovery, and the sag is what flickers the town.
+        float base = 0.55f + 0.45f * Math.min(1f, juice);
+        float swing = juice >= 1f ? 0.07f : 0.07f + 0.45f * Math.min(1f, 1f - juice);
+        float vT = base + swing * (sp - 0.4f) + 0.08f * genKick;
+        if (!rowing && gridSupply < 5f) {
+            vT = 0.35f;
+        }
+        volt += (vT - volt) * Math.min(1f, dt / 0.1f);
+        brownP = Math.max(0f, Math.min(0.55f, (0.93f - volt) * 2.2f));
+        if (phase == WARNING) {
+            brownP = Math.max(brownP, 0.15f);
+        }
+
+        // The storm as weather: half a minute out the front starts rolling in.
+        double pcl = eventClock % CYCLE;
+        float approach = 0f;
+        if (phase == STORM) {
+            approach = 1f;
+        } else {
+            double toStorm = pcl < STORM_START ? STORM_START - pcl : CYCLE - pcl + STORM_START;
+            if (toStorm < 30) {
+                approach = 0.8f * (float) Math.pow(1 - toStorm / 30.0, 1.4);
+            }
+        }
+        float sv = Math.max(stormAmt, approach);
+        stormVis += (sv - stormVis) * Math.min(1f, dt / 1.2f);
+        if (stormVis > 0.25f && sessionSeconds > cloudFlashNext) {
+            cloudFlash = 1f;
+            cloudFlashIdx = rnd.nextInt(STORM_PUFFS);
+            cloudFlashNext = sessionSeconds + 0.8 + rnd.nextFloat() * (5.0 - 3.5 * stormVis);
+        }
+        cloudFlash = Math.max(0f, cloudFlash - dt * 3f);
+
+        // Traffic on your power: the train crawls when short and stands when the grid is dead.
+        float level = Math.max(0f, Math.min(1f, juice));
+        trainSpeed += ((level > 0.04f ? dp(25f + 240f * level) : 0f) - trainSpeed) * Math.min(1f, dt / 1.5f);
+        trainPos += trainSpeed * dt;
+        carSpeed += (dp(55f + 110f * level) - carSpeed) * Math.min(1f, dt);
+        carPos += carSpeed * dt;
+        signChase += dt * (1.5f + 9f * level);
     }
 
     private String growthLine() {

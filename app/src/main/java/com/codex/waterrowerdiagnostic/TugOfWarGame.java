@@ -315,6 +315,86 @@ final class TugOfWarGame extends GameView {
     private final float[] splatLife = new float[28];
     private int splatNext;
 
+    /* ---------- the 3.27.0 motion pass: everything below is visual, none of it is read by play ---------- */
+
+    /** World margin either side of the screen, so the camera can pan without showing an edge. */
+    private float margin;
+    /** Puller scale about the feet: 2.6 makes a puller ~145-225 px tall, readable from the seat. */
+    private float scale = 2.6f;
+    /** Visual dt: zero during a hit-stop, so the animation freezes while the game keeps running. */
+    private float vdt;
+    private float hitStop;
+    /** strokePhase() last frame, and whether it is climbing (a drive is under way). */
+    private float lastPh;
+    private boolean driveRising;
+    private double lastDriveAt = -99;
+    /** The last drive seen in strokePhase() itself; five seconds without one falls back to the counter. */
+    private double lastPhaseDrive = -99;
+    /** The opponent's watts this frame, for how far back they lean. */
+    private float lastThem;
+    /** 0..1, eased: is the rower rowing, so an idle rower's team stands rather than heaves. */
+    private float rowing;
+    private float wattsEase;
+    /** Effort of the last drive against this rower's typical watts, for how hard the team throws. */
+    private float driveEffort = 1f;
+    /** Per puller springs, front first: your drive, their stumble, their heave. Lagged for a ripple. */
+    private final float[] youP = new float[3];
+    private final float[] youV = new float[3];
+    private final float[] stumP = new float[3];
+    private final float[] stumV = new float[3];
+    private final float[] themP = new float[3];
+    private final float[] themV = new float[3];
+    private static final float[] YOU_K = {170f, 125f, 95f};
+    private static final float[] STUM_K = {150f, 115f, 90f};
+    private static final float[] THEM_K = {95f, 80f, 68f};
+    private float windup;
+    private float slump;
+    private float theirSnapPrev;
+    /** The knot on screen: logical marker plus the visible jerk of each stroke. */
+    private float knotX = Float.NaN;
+    private float knotVel;
+    private float flagAng;
+    private float flagAngV;
+    private float pennantDir = 1f;
+    private float ropeWave;
+    private float ropeWaveV;
+    private float tension;
+    /** Camera: zoom about the rope row, the world x at the screen centre, and a punch per drive. */
+    private float camZoom = 1f;
+    private float camX = Float.NaN;
+    private float camPunch;
+    private final Fx.Shake shake = new Fx.Shake();
+    /** A cheer wave running out along each half of the near crowd. */
+    private float yourWaveAge = 99f;
+    private float theirWaveAge = 99f;
+    private float yourWaveAmp;
+    private float theirWaveAmp;
+    /** Ripples on the mud pit. */
+    private final float[] rippleX = new float[6];
+    private final float[] rippleAge = new float[6];
+    private int rippleNext;
+    /** Solved poses for the six pullers, 0-2 yours (front first), 3-5 theirs. Unscaled about px. */
+    private final float[] pPx = new float[6];
+    private final float[] pF = new float[6];
+    private final float[] pLean = new float[6];
+    private final float[] pFall = new float[6];
+    private final float[] pBrace = new float[6];
+    private final float[] pDig = new float[6];
+    private final float[] pEffort = new float[6];
+    private final float[] pHipX = new float[6];
+    private final float[] pHipY = new float[6];
+    private final float[] pSx = new float[6];
+    private final float[] pSy = new float[6];
+    private final float[] pHx = new float[6];
+    private final float[] pHy = new float[6];
+    private final float[] pFront = new float[6];
+    private final float[] pRear = new float[6];
+    private final float[] pFootY = new float[6];
+    /** Screen x of each puller's near fist, and the rope's y at each team. */
+    private final float[] pFist = new float[6];
+    private float ropeYL;
+    private float ropeYR;
+
     TugOfWarGame(Context context, PersonalBests bests) {
         super(context);
         this.bests = bests;
@@ -910,68 +990,79 @@ final class TugOfWarGame extends GameView {
             team = team();
         }
 
-        // Rope across the middle, marker on it.
-        float ropeY = h * 0.52f;
+        // ---------- layout ----------
+        // The sky, hills and far bank keep their 3.25.0 rows; the pullers stand further down the
+        // pitch, in the empty near grass, so they can be drawn big enough to read from the seat.
+        float ropeY0 = h * 0.52f;
+        float horizon = ropeY0 - dp(112f);
+        float ground = Math.max(ropeY0 + dp(60f), h - dp(205f));
         float left = dp(40f);
         float right = w - dp(40f);
         float mid = (left + right) / 2f;
         // The rope only travels a fifth of the width each way, so both teams stay on screen.
         float travel = w * 0.2f;
-        float mx = mid + travel * (float) position;
-        drawField(c, w, h, ropeY, mid, mx, watts, them, team, dt);
-        paint.setStyle(Paint.Style.FILL);
-        // Win lines: stakes driven in where the painted lines cross the pullers' row.
-        paint.setStrokeCap(Paint.Cap.ROUND);
-        paint.setStrokeWidth(dp(4f));
-        paint.setColor(0x55000000);
-        c.drawLine(mid + travel + dp(2f), ropeY + dp(61f), mid + travel + dp(12f), ropeY + dp(70f), paint);
-        c.drawLine(mid - travel - dp(2f), ropeY + dp(61f), mid - travel - dp(12f), ropeY + dp(70f), paint);
-        paint.setStrokeWidth(dp(3.5f));
-        paint.setColor(ACCENT);
-        c.drawLine(mid + travel, ropeY - dp(30f), mid + travel, ropeY + dp(60f), paint);
-        paint.setColor(BAD);
-        c.drawLine(mid - travel, ropeY - dp(30f), mid - travel, ropeY + dp(60f), paint);
-        paint.setColor(0xFF2A3648);
-        c.drawLine(mid, ropeY - dp(16f), mid, ropeY + dp(16f), paint);
-        paint.setStrokeCap(Paint.Cap.BUTT);
-        // Marker: a flag tied to the middle of the rope.
-        paint.setColor(0xFFE0E0E0);
-        c.drawRect(mx - dp(1.5f), ropeY - dp(40f), mx + dp(1.5f), ropeY + dp(4f), paint);
-        rope.rewind();
-        float flap = (float) Math.sin(sessionSeconds * 7) * dp(4f);
-        rope.moveTo(mx + dp(1.5f), ropeY - dp(40f));
-        rope.lineTo(mx + dp(32f), ropeY - dp(32f) + flap);
-        rope.lineTo(mx + dp(1.5f), ropeY - dp(22f));
-        rope.close();
-        paint.setColor(position >= 0 ? ACCENT : team.shirt);
-        c.drawPath(rope, paint);
-        fx.draw(c);
+        float titleRow = h * 0.22f;
+        // Heads stay clear of the title, score, anchor-round and comeback stack above the field.
+        scale = Math.max(1.5f, Math.min(2.6f, (ground - (titleRow + dp(200f))) / dp(86f)));
+        float ropeY = ground - dp(40f) * scale;
+        margin = dp(190f);
 
-        // Backing panels for both readouts, sized from the widths measured last frame, so the
-        // captions read against the pitch instead of vanishing into the grass.
-        tmp.set(right - dp(10f) - rightBlockW - dp(14f), ropeY - dp(86f), right + dp(4f), ropeY - dp(22f));
-        panel(c, tmp, dp(10f), 0xA8);
+        stepMotion(dt, w, h, mid, travel, ground, ropeY, yours, them, watts);
+
+        // ---------- the world, through the camera ----------
+        // Purely visual: the game above runs in `position`, never in pixels. The camera zooms about
+        // the rope row, so the action grows evenly up and down and never under the top HUD.
+        float zoom = camZoom * (1f + 0.022f * camPunch);
+        c.save();
+        c.translate(w * 0.5f + shake.dx, ropeY + shake.dy);
+        c.scale(zoom, zoom);
+        c.translate(-camX, -ropeY);
+        drawField(c, w, h, horizon, ground, ropeY, mid, travel, team);
+        c.restore();
+
+        // Pitch-side board along the bottom (the stats and the strength bar sit on it), then the
+        // vignette - both fixed to the screen, not the camera.
+        tmp.set(-dp(12f), h - dp(88f), w + dp(12f), h + dp(12f));
+        panel(c, tmp, 0f, 0xF0);
+        paint.setColor(0x40000000);
+        paint.setStrokeWidth(dp(1f));
+        c.drawLine(w * 0.25f, h - dp(84f), w * 0.25f, h, paint);
+        c.drawLine(w * 0.75f, h - dp(84f), w * 0.75f, h, paint);
+        paint.setColor(0xFFFFFFFF);
+        paint.setShader(vignetteShader);
+        c.drawRect(0, 0, w, h, paint);
+        paint.setShader(null);
+
+        // ---------- HUD ----------
+        // Both readouts moved to the top corners in 3.27.0: the pullers now fill the row they sat
+        // on. Opaque panels, sized from the widths measured last frame.
+        float hudTop = dp(14f);
+        float theirBase = hudTop + dp(38f);
+        // Right column sits under the mode button, which is up whenever a pull is not.
+        float yourBase = dp(12f) + dp(46f) + dp(12f) + dp(38f);
+        tmp.set(right - dp(10f) - rightBlockW - dp(14f), yourBase - dp(36f), right + dp(4f), yourBase + dp(28f));
+        panel(c, tmp, dp(10f), 0xF0);
         boolean eventLine = themEventMul < 0.97f || themEventMul > 1.03f;
-        tmp.set(left - dp(4f), ropeY - dp(86f), left + dp(10f) + leftBlockW + dp(14f),
-                ropeY - dp(50f) + (eventLine ? dp(50f) : dp(37f)));
-        panel(c, tmp, dp(10f), 0xA8);
+        float leftPanelBottom = theirBase + (eventLine ? dp(50f) : dp(37f));
+        tmp.set(left - dp(16f), hudTop, left + dp(10f) + leftBlockW + dp(14f), leftPanelBottom);
+        panel(c, tmp, dp(10f), 0xF0);
         // Your side: what is actually on the rope, and the anchor gauge under it.
         String yw = Math.round(yours) + " W";
-        bold(c, yw, right - dp(10f), ropeY - dp(50f), 30f, comebackBoost > 0 ? WARN : ACCENT, Paint.Align.RIGHT);
+        bold(c, yw, right - dp(10f), yourBase, 30f, comebackBoost > 0 ? WARN : ACCENT, Paint.Align.RIGHT);
         float rw = textPaint.measureText(yw);
         String mine = "YOU";
         if (comebackBoost > 0) {
-            mine = "COMEBACK +35%  ·  " + String.format(java.util.Locale.US, "%.1f s", comebackBoost);
+            mine = "COMEBACK +35%  ·  " + oneDecimal(comebackBoost) + " s";
         } else if (league.rankBonus() > 0) {
             mine = league.rank() + "  +" + Math.round(league.rankBonus() * 100) + "%  ·  " + watts + " W RAW";
         }
-        label(c, mine, right - dp(10f), ropeY - dp(50f) + dp(16f), 9f,
+        label(c, mine, right - dp(10f), yourBase + dp(16f), 9f,
                 comebackBoost > 0 ? WARN : DIM, Paint.Align.RIGHT);
         rightBlockW = Math.max(rw, dimPaint.measureText(mine));
-        drawAnchorGauge(c, right - dp(10f), ropeY - dp(170f));
+        drawAnchorGauge(c, right - dp(10f), yourBase + dp(28f) + dp(14f) + dp(26f));
         // Their side: name, how they pull, and what they are doing right now.
         String tw = Math.round(them) + " W";
-        bold(c, tw, left + dp(10f), ropeY - dp(50f), 30f, team.shirt, Paint.Align.LEFT);
+        bold(c, tw, left + dp(10f), theirBase, 30f, team.shirt, Paint.Align.LEFT);
         float lw = textPaint.measureText(tw);
         String who = leagueMode() ? league.divisionName() + "  ·  MATCHDAY " + (league.matchday() + 1)
                 + " / " + TugOfWarLeague.FIXTURES
@@ -980,7 +1071,7 @@ final class TugOfWarGame extends GameView {
         float shown = team.share * (leagueMode() ? league.divisionStrength() : 1f);
         String whoLine = team.name + "  ·  " + who + "  ·  " + Math.round(shown * 100) + "% OF YOUR "
                 + Math.round(profile.typicalWatts()) + " W";
-        label(c, whoLine, left + dp(10f), ropeY - dp(50f) + dp(16f), 9f, DIM, Paint.Align.LEFT);
+        label(c, whoLine, left + dp(10f), theirBase + dp(16f), 9f, DIM, Paint.Align.LEFT);
         lw = Math.max(lw, dimPaint.measureText(whoLine));
         String motto = team.motto;
         int h2hW = league.rivalWins(matchTeam);
@@ -988,26 +1079,29 @@ final class TugOfWarGame extends GameView {
         if (h2hW + h2hL > 0) {
             motto = motto + "  ·  YOU " + h2hW + " - " + h2hL + (league.nemesis(matchTeam) ? "  ·  NEMESIS" : "");
         }
-        label(c, motto, left + dp(10f), ropeY - dp(50f) + dp(29f), 9f,
+        label(c, motto, left + dp(10f), theirBase + dp(29f), 9f,
                 league.nemesis(matchTeam) ? BAD : DIM, Paint.Align.LEFT);
         leftBlockW = Math.max(lw, dimPaint.measureText(motto));
         if (themEventMul < 0.97f) {
-            label(c, "THEY'RE BLOWING AFTER THAT HOLD", left + dp(10f), ropeY - dp(50f) + dp(42f), 9f,
+            label(c, "THEY'RE BLOWING AFTER THAT HOLD", left + dp(10f), theirBase + dp(42f), 9f,
                     ACCENT, Paint.Align.LEFT);
         } else if (themEventMul > 1.03f) {
-            label(c, "THEY SMELL BLOOD", left + dp(10f), ropeY - dp(50f) + dp(42f), 9f, BAD, Paint.Align.LEFT);
+            label(c, "THEY SMELL BLOOD", left + dp(10f), theirBase + dp(42f), 9f, BAD, Paint.Align.LEFT);
         }
         if (teamCall != null) {
-            float pulse = teamCallUrgent ? 0.6f + 0.4f * (float) Math.abs(Math.sin(sessionSeconds * 6)) : 1f;
-            int a = (int) (255 * pulse);
-            // A soft dark pool behind it: the call sits right on the sunlit far grass.
+            // Under their panel. Urgent calls throb in size, never through alpha, so the words
+            // never thin into the sky behind them.
+            float throb = teamCallUrgent ? (float) Math.abs(Math.sin(sessionSeconds * 6)) : 0f;
+            float cy = leftPanelBottom + dp(30f);
             float px0 = left + dp(10f) + callW * 0.5f;
             c.save();
-            c.scale(Math.max(1f, callW / dp(90f)), 1f, px0, ropeY - dp(102f));
-            Fx.glow(c, px0, ropeY - dp(102f), dp(56f), 0x90060B12);
+            c.scale(Math.max(1f, callW / dp(90f)), 1f, px0, cy - dp(6f));
+            Fx.glow(c, px0, cy - dp(6f), dp(56f), 0xB0060B12);
             c.restore();
-            bold(c, teamCall, left + dp(10f), ropeY - dp(96f), 17f,
-                    (a << 24) | ((teamCallUrgent ? WARN : TEXT) & 0x00FFFFFF), Paint.Align.LEFT);
+            c.save();
+            c.scale(1f + 0.06f * throb, 1f + 0.06f * throb, left + dp(10f), cy);
+            bold(c, teamCall, left + dp(10f), cy, 17f, teamCallUrgent ? WARN : TEXT, Paint.Align.LEFT);
+            c.restore();
             callW = textPaint.measureText(teamCall);
         }
 
@@ -1137,7 +1231,7 @@ final class TugOfWarGame extends GameView {
         float fy = h - dp(14f);
         float col4 = w / 4f;
         stat(c, col4 * 0.5f, fy, status == null ? "0" : String.valueOf(status.strokeRate), "SPM");
-        stat(c, col4 * 1.5f, fy, String.format(java.util.Locale.US, "%+d", Math.round(yours - them)),
+        stat(c, col4 * 1.5f, fy, signed(Math.round(yours - them)),
                 "MARGIN W");
         stat(c, col4 * 2.5f, fy, String.valueOf(Math.round(league.rating())),
                 "STRENGTH  ·  " + league.rank());
@@ -1178,32 +1272,433 @@ final class TugOfWarGame extends GameView {
                 + TEAMS[opponentIndex()].name + " in " + Math.max(0, leftS) + "  ·  or tap";
     }
 
+    /** "%.1f" without String.format, which is too heavy to run every frame. */
+    private static String oneDecimal(float v) {
+        int t = Math.round(Math.abs(v) * 10f);
+        return (v < 0 && t > 0 ? "-" : "") + (t / 10) + "." + (t % 10);
+    }
+
+    /** "%+d" without String.format. */
+    private static String signed(int v) {
+        return v >= 0 ? "+" + v : String.valueOf(v);
+    }
+
     private static final int[] CONFETTI = {0xFF35D0BA, 0xFFF0B132, 0xFF6F8CFF, 0xFFF0655D, 0xFFFFFFFF};
+
+    /* ---------- the 3.27.0 motion pass ---------- */
+
+    private static float clamp01(float v) {
+        return v < 0f ? 0f : v > 1f ? 1f : v;
+    }
+
+    /** A spring toward {@code target}, semi-implicit, damping ratio {@code zeta}. */
+    private static void spring(float[] x, float[] v, int k, float target, float stiff, float zeta, float dt) {
+        float damp = 2f * zeta * (float) Math.sqrt(stiff);
+        v[k] += (stiff * (target - x[k]) - damp * v[k]) * dt;
+        x[k] += v[k] * dt;
+    }
+
+    /** Screen x of a point solved in a puller's unscaled frame. */
+    private float sx(int i, float ux) {
+        return pPx[i] + (ux - pPx[i]) * scale;
+    }
+
+    /**
+     * Steps everything the animation needs, once a frame, from the rower's own stroke:
+     * {@link #strokePhase()} for the body (it rises with the paddle's real acceleration, so the team
+     * moves within a frame or two of the handle), watts for how hard, and the game's state for who is
+     * winning. Nothing here is read by play - the game above runs on {@code position}.
+     */
+    private void stepMotion(float dt, float w, float h, float mid, float travel, float ground, float ropeY,
+                            float yours, float them, int watts) {
+        vdt = dt;
+        if (hitStop > 0f) {
+            hitStop -= dt;
+            vdt = 0f;
+        }
+        float vd = Math.min(vdt, 0.05f);
+        double typical = Math.max(1.0, profile.typicalWatts());
+        wattsEase += (watts - wattsEase) * Math.min(1f, dt * 1.5f);
+        lastThem = them;
+        boolean pulling = phase == Phase.PULLING;
+
+        // A pull or a match has just been decided: a freeze, a thump, and mud where the losers fell.
+        if (phase != lastPhase) {
+            if (phase == Phase.WON || phase == Phase.LOST) {
+                endedAt = sessionSeconds;
+                int loser = phase == Phase.WON ? 3 : 0;
+                fx.burst(sx(loser, pFront[loser]), ground, 50, dp(300f), 1.2f, dp(5f), 0xFF6E4A2B, true);
+                hitStop = 0.09f;
+                shake.kick(dp(14f));
+            } else if (phase == Phase.REST) {
+                // Whoever lost that pull goes down in the mud.
+                int loser = pullResult > 0 ? 3 : 0;
+                fx.burst(sx(loser, pFront[loser]), ground, 36, dp(260f), 1.1f, dp(5f), 0xFF6E4A2B, true);
+                hitStop = 0.07f;
+                shake.kick(dp(10f));
+            } else if (phase == Phase.PULLING) {
+                shake.kick(dp(4f));
+            }
+            lastPhase = phase;
+        }
+
+        // The stroke. A drive starts the frame strokePhase() begins to climb.
+        float ph = strokePhase();
+        boolean up = ph > lastPh + 0.0005f;
+        boolean down = ph < lastPh - 0.0005f;
+        boolean driveStart = up && !driveRising && ph < 0.5f;
+        boolean recoveryStart = down && driveRising;
+        if (up) {
+            driveRising = true;
+        } else if (down) {
+            driveRising = false;
+        }
+        lastPh = ph;
+        if (driveStart) {
+            lastPhaseDrive = sessionSeconds;
+        }
+        // Fallback for a link without pulse counts: the stroke counter, about a second late.
+        boolean fallback = sessionSeconds - lastPhaseDrive > 5.0;
+        if (status != null && status.strokes != lastStrokes) {
+            if (lastStrokes >= 0) {
+                heave = 1f;
+                if (fallback) {
+                    driveStart = true;
+                }
+            }
+            lastStrokes = status.strokes;
+        }
+        heave = Math.max(0f, heave - vd * 1.1f);
+        float input = ph;
+        if (fallback) {
+            input = Math.max(ph, heave * heave * (3f - 2f * heave));
+        }
+        // On the drive an ease-out, so the body answers in the first frames (the catch is the
+        // frame that matters); on the recovery a straight line, so the reset starts at once
+        // instead of holding the finish pose for a second. The springs smooth the hand-over.
+        float q = 1f - input;
+        float p = driveRising ? 1f - q * q * q : input;
+
+        if (driveStart) {
+            lastDriveAt = sessionSeconds;
+            driveEffort = (float) Math.max(0.5, Math.min(1.4, wattsEase / typical));
+        }
+        rowing += ((sessionSeconds - lastDriveAt < 4.0 ? 1f : 0f) - rowing) * Math.min(1f, vd * 2f);
+
+        // Your three: the front one moves first, the anchor last, so a stroke ripples down the line.
+        for (int k = 0; k < 3; k++) {
+            spring(youP, youV, k, p, YOU_K[k], 0.42f, vd);
+        }
+        // They stumble on your drive - harder the more you are out-pulling them - and heave back on
+        // your recovery, or whenever their own personality calls a yank or a heave.
+        float live = pulling ? 1f : (phase == Phase.REST || phase == Phase.READY) ? 0.6f : 0f;
+        // Every drive rocks them; out-pulling them rocks them off their feet.
+        float stumbleAmt = Math.max(0.55f, Math.min(1f, 0.75f + 0.8f * (float) ((yours - them) / typical)));
+        float theirSnap = pulling ? clamp01((themMul - 1.04f) / 0.3f) : 0f;
+        float counter = pulling ? (1f - p) * rowing * 0.5f : 0f;
+        float steady = pulling ? 0.45f * (1f - rowing) : 0f;
+        float themTarget = Math.max(theirSnap, Math.max(counter, steady));
+        for (int k = 0; k < 3; k++) {
+            spring(stumP, stumV, k, p * stumbleAmt * live * rowing, STUM_K[k], 0.5f, vd);
+            spring(themP, themV, k, themTarget, THEM_K[k], 0.5f, vd);
+        }
+        windup += ((pulling && teamCallUrgent && themMul < 0.97f ? 1f : 0f) - windup) * Math.min(1f, vd * 4f);
+        slump += ((pulling && themMul < 0.8f ? 1f : 0f) - slump) * Math.min(1f, vd * 3f);
+
+        // The rope: taut on a heave from either end, a wave running along it when it snaps.
+        float youAmp = rowing * (pulling ? 1f : 0.72f);
+        float pullHard = Math.max(youP[0] * youAmp, Math.max(themP[0], theirSnap));
+        float tensionT = pulling ? 0.3f + 0.7f * clamp01(pullHard) : 0.1f + 0.5f * clamp01(youP[0] * youAmp);
+        tension += (tensionT - tension) * Math.min(1f, vd * 10f);
+        ropeWaveV += (-420f * ropeWave - 7f * ropeWaveV) * vd;
+        ropeWave += ropeWaveV * vd;
+
+        // The knot on screen: the marker where the game has it, plus the jerk of this stroke toward
+        // whoever is heaving - about 26 px, well inside an anchor round's 114 px of slack.
+        float jerk = dp(11f) * scale * (youP[0] * youAmp * (pulling ? 1f : 0.5f) - 0.55f * themP[0]);
+        float knotT = mid + travel * (float) position + jerk;
+        if (Float.isNaN(knotX)) {
+            knotX = knotT;
+            camX = mid + (knotT - mid) * 0.25f;
+        }
+        float prevKnot = knotX;
+        knotX = knotT;
+        if (vd > 0f) {
+            float vel = (knotX - prevKnot) / vd;
+            float acc = Math.max(-dp(6000f), Math.min(dp(6000f), (vel - knotVel) / vd));
+            knotVel = vel;
+            // The ribbon under the knot is a pendulum: the knot jerks, the ribbon swings the other way.
+            flagAngV += (-14f * flagAng - 2.4f * flagAngV - acc / dp(70f)) * vd;
+            flagAng = Math.max(-1.1f, Math.min(1.1f, flagAng + flagAngV * vd));
+        }
+
+        // Camera: in close while the pull is in the balance, back out once it is decided.
+        float close = 1f - Math.min(1f, (float) Math.abs(position) / 0.75f);
+        float zoomT = pulling ? 1f + 0.075f * close : (phase == Phase.REST || phase == Phase.READY) ? 1.03f : 1f;
+        camZoom += (zoomT - camZoom) * Math.min(1f, vd * 1.2f);
+        float camT = mid + (knotX - mid) * 0.25f;
+        camX += (camT - camX) * Math.min(1f, vd * 2.2f);
+        camPunch = Math.max(0f, camPunch - vd * 2.5f);
+        shake.step(vd);
+        yourWaveAge += vd;
+        theirWaveAge += vd;
+        for (int i = 0; i < rippleAge.length; i++) {
+            rippleAge[i] += vd;
+        }
+
+        if (driveStart) {
+            onDrive(ground, ropeY, mid, yours, them);
+        }
+        if (recoveryStart && pulling && slide < -0.002f) {
+            theirWaveAge = 0f;
+            theirWaveAmp = 0.45f + 0.55f * Math.min(1f, Math.abs(slide) * 10f);
+        }
+        // Their own big moments: a yank or a heave lands with a thump and a cheer from their end.
+        if (theirSnap > 0.5f && theirSnapPrev <= 0.5f) {
+            shake.kick(dp(5f));
+            ropeWaveV -= dp(220f);
+            theirWaveAge = 0f;
+            theirWaveAmp = 1f;
+            for (int k = 0; k < 3; k++) {
+                int i = 3 + k;
+                dust(sx(i, pFront[i]), ground, 4, 1f);
+            }
+        }
+        theirSnapPrev = theirSnap;
+    }
+
+    /** One drive from the rower: everything that should happen in the frame the handle moves. */
+    private void onDrive(float ground, float ropeY, float mid, float yours, float them) {
+        boolean pulling = phase == Phase.PULLING;
+        float effort = Math.min(1.3f, driveEffort);
+        camPunch = pulling ? 0.5f + 0.5f * Math.min(1f, effort) : 0.3f;
+        ropeWaveV += dp(240f) * effort * (pulling ? 1f : 0.6f);
+        if (pulling) {
+            shake.kick(dp(0.8f + 1.4f * Math.min(1f, effort)));   // a thud, not a judder, for a 30 minute piece
+        }
+        float pitHalf = pitHalf();
+        // Heels plant: a puff at every one of your front feet - mud if it is in the pit.
+        for (int k = 0; k < 3; k++) {
+            float fxs = sx(k, pFront[k]);
+            if (Math.abs(fxs - mid) < pitHalf) {
+                mudKick(fxs, ground, 1f, 3);
+            } else {
+                dust(fxs, ground, 3, 0.8f + 0.4f * effort);
+                // Heels dig: a clod of turf kicked back off each boot.
+                for (int j = 0; j < 2; j++) {
+                    fx.spawn(fxs + (float) (Math.random() - 0.5) * dp(12f), ground - dp(3f),
+                            dp(40f + (float) Math.random() * 90f), -dp(90f) - (float) Math.random() * dp(110f),
+                            0.7f, dp(3f + (float) Math.random() * 2f), j == 0 ? 0xFF3E6B35 : 0xFF5E4026, true);
+                }
+            }
+        }
+        // Their front feet skid toward the centre and plough up turf.
+        if (phase == Phase.PULLING || phase == Phase.REST || phase == Phase.READY) {
+            for (int k = 0; k < 2; k++) {
+                int i = 3 + k;
+                float fxs = sx(i, pFront[i]);
+                if (Math.abs(fxs - mid) < pitHalf) {
+                    mudKick(fxs, ground, 1f, 5);
+                    continue;
+                }
+                int n = pulling ? 6 - 2 * k : 2;
+                for (int j = 0; j < n; j++) {
+                    fx.spawn(fxs + (float) (Math.random() - 0.5) * dp(16f), ground - dp(3f),
+                            dp(60f + (float) Math.random() * 160f), -dp(110f) - (float) Math.random() * dp(170f),
+                            0.9f, dp(3f + (float) Math.random() * 2.5f), j % 2 == 0 ? 0xFF3E6B35 : 0xFF5E4026, true);
+                }
+            }
+        }
+        // The rope shudders over the pit: drips fall and the mud ripples.
+        if (Math.abs(knotX - mid) < pitHalf) {
+            for (int j = 0; j < 4; j++) {
+                fx.spawn(knotX + (float) (Math.random() - 0.5) * dp(120f), ropeY + dp(4f),
+                        (float) (Math.random() - 0.5) * dp(30f), dp(30f), 1.0f, dp(2.6f), 0xFF4A2F18, true);
+            }
+            addRipple(knotX);
+        }
+        // Sweat off the front puller on a hard one.
+        if (pulling && effort > 0.95f) {
+            float hx = sx(0, pSx[0]);
+            float hy = ground + (pSy[0] - ground) * scale;
+            for (int j = 0; j < 2; j++) {
+                fx.spawn(hx, hy, dp(60f + (float) Math.random() * 80f), -dp(90f) - (float) Math.random() * dp(80f),
+                        0.7f, dp(2.6f), 0xDDBFE6FF, true);
+            }
+        }
+        // Your end of the crowd: a wave runs out from the centre whenever you are gaining.
+        if (phase == Phase.WON || (pulling && (slide > 0.002f || yours > them))) {
+            yourWaveAge = 0f;
+            yourWaveAmp = phase == Phase.WON ? 1f : 0.45f + 0.55f * Math.min(1f, Math.abs(slide) * 10f);
+        }
+    }
+
+    private float pitHalf() {
+        return dp(73f) * scale;
+    }
+
+    private void dust(float x, float ground, int n, float strength) {
+        for (int j = 0; j < n; j++) {
+            fx.spawn(x + (float) (Math.random() - 0.5) * dp(30f), ground - dp(2f),
+                    (float) (Math.random() - 0.5) * dp(140f) * strength, -dp(30f) - (float) Math.random() * dp(60f) * strength,
+                    0.7f, dp(5f + (float) Math.random() * 3f), 0x99C8A878, false);
+        }
+    }
+
+    private void mudKick(float x, float ground, float amount, int n) {
+        for (int j = 0; j < n; j++) {
+            fx.spawn(x + (float) (Math.random() - 0.5) * dp(20f), ground - dp(2f),
+                    (float) (Math.random() - 0.5) * dp(220f) * (0.4f + amount),
+                    -dp(110f) - (float) Math.random() * dp(170f) * amount,
+                    0.9f, dp(3.5f + (float) Math.random() * 3f), 0xFF4A2F18, true);
+        }
+    }
+
+    private void addRipple(float x) {
+        rippleX[rippleNext] = x;
+        rippleAge[rippleNext] = 0f;
+        rippleNext = (rippleNext + 1) % rippleX.length;
+    }
+
+    /**
+     * Solves all six pullers for this frame into the {@code p*} arrays, so the rope can be threaded
+     * through their fists before any of them is drawn. Your team's body IS the stroke: coiled
+     * forward with arms long at the catch, thrown back with the hands drawn in at the finish, with
+     * a little overshoot from the spring. Theirs is the mirror: lurching and skidding forward on
+     * your drive, heaving back on your recovery.
+     */
+    private void solvePoses(float ground, float ropeY, float them, float yourFall, float theirFall) {
+        boolean pulling = phase == Phase.PULLING;
+        double typical = Math.max(1.0, profile.typicalWatts());
+        float wN = (float) Math.min(1.2, wattsEase / typical);
+        float themN = (float) Math.min(1.2, them / typical);
+        float youAmp = rowing * (pulling ? 1f : 0.72f);
+        float effortN = Math.max(0.5f, Math.min(1.3f, driveEffort));
+        float leanAmp = 0.72f + 0.25f * (effortN - 0.5f) / 0.8f;
+        ropeYR = ropeY + yourFall * dp(20f) * scale;
+        ropeYL = ropeY + theirFall * dp(20f) * scale;
+        float front = dp(78f) * scale;
+        float gap = dp(52f) * scale;
+        float t = (float) sessionSeconds;
+        for (int k = 0; k < 3; k++) {
+            // Yours, facing +1 (pulling right).
+            int i = k;
+            float pose = youP[k];
+            float pc = clamp01(pose);
+            float brace = k == 2 ? anchor : anchor * 0.4f;
+            float lean;
+            float crouch;
+            float reach;
+            float jump = 0f;
+            if (phase == Phase.WON) {
+                // Champions: a jump on every stroke, rope still in hand.
+                lean = 0.2f + 0.25f * pc;
+                crouch = 0.6f * (1f - pc);
+                reach = 0.6f;
+                jump = pc;
+            } else {
+                lean = 0.32f + 0.10f * wN + youAmp * (leanAmp * pose - 0.16f) + (k == 2 ? anchor * 0.08f : 0f);
+                crouch = youAmp * (1f - pc) + (1f - youAmp) * 0.35f;
+                reach = youAmp * (1f - pc) + (1f - youAmp) * 0.55f;
+            }
+            float x = knotX + front + k * gap;
+            solve(i, x, ground, 1f, lean, crouch, reach, 0f, yourFall, brace, jump, ropeYR);
+            pEffort[i] = youAmp * pc;
+        }
+        for (int k = 0; k < 3; k++) {
+            // Theirs, facing -1.
+            int i = 3 + k;
+            float st = stumP[k];
+            float hv = themP[k];
+            float lean;
+            float crouch;
+            float reach;
+            float jump = 0f;
+            if (phase == Phase.LOST) {
+                lean = 0.2f;
+                crouch = 0.3f;
+                reach = 0.6f;
+                jump = (float) Math.abs(Math.sin(t * 5.0 + k * 0.9)) * 0.85f;
+            } else {
+                lean = 0.30f + 0.12f * themN + 0.62f * hv - 0.62f * st - 0.3f * slump - 0.18f * windup;
+                if (!pulling) {
+                    lean += 0.05f * (float) Math.sin(t * 1.7 + k * 1.3);   // getting their breath
+                }
+                crouch = clamp01(0.25f + 0.75f * windup + 0.4f * st - 0.2f * slump - 0.2f * hv);
+                reach = clamp01(0.35f + 0.65f * st + 0.3f * slump - 0.3f * hv);
+            }
+            // Dragged: the whole body lurches toward the centre and the front boot skids.
+            float x = knotX - front - k * gap + st * dp(7f) * scale;
+            solve(i, x, ground, -1f, lean, crouch, reach, st * dp(14f), theirFall, 0f, jump, ropeYL);
+            pEffort[i] = Math.max(hv, windup);
+        }
+    }
+
+    /** One puller's skeleton, in its unscaled frame about (x, ground). */
+    private void solve(int i, float x, float ground, float f, float lean, float crouch, float reach, float skid,
+                       float fall, float brace, float jump, float ropeYs) {
+        float up = 1f - fall;
+        lean = lean * up - fall * 0.9f;
+        float dig = clamp01((lean - 0.3f) / 0.8f) * up;
+        float len = dp(36f);
+        float hipX = x + f * dig * dp(3f) + f * crouch * dp(2f) * up;
+        float hipY = ground - dp(30f) + crouch * dp(10f) * up + fall * dp(22f) + brace * dp(4f) + dig * dp(4f)
+                - jump * dp(16f);
+        float sinL = (float) Math.sin(lean);
+        float cosL = (float) Math.cos(lean);
+        float shX = hipX + f * sinL * len;
+        float shY = hipY - cosL * len;
+        // The hand is on the rope: as far forward as the arm reaches, never further.
+        float hy = ground + (ropeYs - ground) / scale;
+        float armL = dp(42f);
+        float want = armL * (0.5f + 0.45f * reach);
+        float dy = hy - shY;
+        float lim = 0.97f * armL;
+        float maxDx = lim * lim > dy * dy ? (float) Math.sqrt(lim * lim - dy * dy) : 0f;
+        float hx = shX - f * Math.min(want, maxDx);
+        pPx[i] = x;
+        pF[i] = f;
+        pLean[i] = lean;
+        pFall[i] = fall;
+        pBrace[i] = brace;
+        pDig[i] = dig;
+        pHipX[i] = hipX;
+        pHipY[i] = hipY;
+        pSx[i] = shX;
+        pSy[i] = shY;
+        pHx[i] = hx;
+        pHy[i] = hy;
+        pFront[i] = x - f * (dp(18f) + brace * dp(8f) + crouch * dp(5f) * up) - f * skid;
+        pRear[i] = x - f * dp(4f) + f * brace * dp(6f) + f * crouch * dp(4f) * up;
+        pFootY[i] = ground - dp(2.5f) - jump * dp(16f);
+        pFist[i] = x + (hx - x) * scale;
+    }
 
     /**
      * Sky, hills, crowd, a mown pitch in perspective with its markings, the mud pit, the rope with
-     * its sag, both teams heaving, and the near-side crowd behind a pitch-side board.
+     * its sag, both teams heaving, and the near-side crowd. Drawn in world space, through the
+     * camera; the board and the vignette are drawn over it in screen space.
      *
-     * <p>3.25.0 graphics pass: the lower half of this screen was the largest flat area in the app -
-     * one green with nothing in it. It is now a pitch that recedes: mown stripes converging on a
-     * vanishing point above the horizon, painted touch lines, centre line and win lines, the
-     * anchor round's HOLD and BREAK pegged on the grass, grass tufts, and a crowd in the foreground.
-     * Every gradient and path that depends only on the view size is built once in
-     * {@link #buildScene}.
+     * <p>3.27.0 motion pass: the baseline film was the stillest screen in the app (0.43). Two teams
+     * of 70 px figures stood in the same pose in every frame, because the heave keyed off the
+     * stroke counter a second late and was switched off outside a live pull. Now the pullers are
+     * ~200 px tall and stand in the near grass, and every part of the scene answers the stroke: your
+     * team throws back on the drive, theirs lurches and skids, the rope snaps and the knot jerks,
+     * the ribbon swings, the mud ripples and your end of the crowd waves when you are gaining.
      */
-    private void drawField(Canvas c, float w, float h, float ropeY, float mid, float mx, int watts, float them,
-                           Team team, float dt) {
-        float ground = ropeY + dp(60f);
-        float horizon = ropeY - dp(112f);
+    private void drawField(Canvas c, float w, float h, float horizon, float ground, float ropeY, float mid,
+                           float travel, Team team) {
         float bankTop = horizon - dp(46f);
-        float travel = w * 0.2f;
-        if (w != builtW || h != builtH) {
+        float dt = vdt;
+        float r = scale / 1.5f;   // world detail that sits beside the pullers grows with them
+        if (w != builtW || h != builtH || ground != groundRow) {
             buildScene(w, h, horizon, ground, mid);
         }
+        float m = margin;
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
         paint.setShader(skyShader);
-        c.drawRect(0, 0, w, horizon, paint);
+        c.drawRect(-m, -dp(40f), w + m, horizon, paint);
         paint.setShader(null);
         drawSkyLife(c, w, horizon, bankTop);
         // The low sun, half behind the hills, and the hills themselves in two hazy layers.
@@ -1221,21 +1716,24 @@ final class TugOfWarGame extends GameView {
         float theirTarget = phase == Phase.LOST ? 1f : phase == Phase.PULLING ? (float) Math.max(0, Math.min(1, -position * 1.6)) : 0f;
         yourLoud += (yourTarget - yourLoud) * Math.min(1f, dt * 2f);
         theirLoud += (theirTarget - theirLoud) * Math.min(1f, dt * 2f);
-        float cheer = Math.max(0.2f, Math.max(yourLoud, theirLoud));
-        scenery.drawBank(c, w, bankTop, horizon, sessionSeconds * 0.3, dp(20f), sessionSeconds, cheer);
+        float waveCheer = Math.max(yourWaveAmp * Math.max(0f, 1f - yourWaveAge),
+                theirWaveAmp * Math.max(0f, 1f - theirWaveAge));
+        float cheer = Math.max(0.2f, Math.max(waveCheer, Math.max(yourLoud, theirLoud)));
+        c.save();
+        c.translate(-m, 0f);
+        scenery.drawBank(c, w + 2f * m, bankTop, horizon, sessionSeconds * 0.3, dp(20f), sessionSeconds, cheer);
+        c.restore();
         drawCrowdNoise(c, w, bankTop, horizon, team, dt);
 
-        // The pitch: lit and hazy at the far end, dark and saturated near the viewer, mown in a
-        // checker of stripes running away and bands across.
+        // The pitch: lit and hazy at the far end, dark and saturated near the viewer.
         paint.setColor(0xFFFFFFFF);
         paint.setShader(groundShader);
-        c.drawRect(0, horizon, w, h, paint);
+        c.drawRect(-m, horizon, w + m, h + dp(40f), paint);
         paint.setShader(null);
         paint.setColor(0x1CF6FFD8);
         c.drawPath(stripePath, paint);
         paint.setColor(0x16000000);
         c.drawPath(bandPath, paint);
-        // Low sunlight spilling across the far grass.
         c.save();
         c.scale(4.5f, 1f, w * 0.5f, horizon + dp(8f));
         Fx.glow(c, w * 0.5f, horizon + dp(8f), dp(110f), 0x44FFC080);
@@ -1244,14 +1742,13 @@ final class TugOfWarGame extends GameView {
         // Painted markings, under the mud.
         float yFar = horizon + dp(16f);
         float yNear = Math.min(ground + dp(118f), h - dp(160f));
-        float side = travel + dp(300f);
+        float side = travel + dp(520f);
         paint.setColor(0xB0F2EFE2);
         groundLine(c, mid - side, yFar, yNear, dp(2.4f));
         groundLine(c, mid + side, yFar, yNear, dp(2.4f));
         crossLine(c, mid - side, mid + side, yFar, dp(1.4f));
         crossLine(c, mid - side, mid + side, yNear, dp(2.2f));
         groundLine(c, mid, yFar, yNear, dp(3f));
-        // The win lines, painted in the same colours as their stakes on the rope.
         paint.setColor((0xC8 << 24) | (ACCENT & 0x00FFFFFF));
         groundLine(c, mid + travel, yFar, yNear, dp(3.2f));
         paint.setColor((0xC8 << 24) | (BAD & 0x00FFFFFF));
@@ -1273,10 +1770,11 @@ final class TugOfWarGame extends GameView {
         drawGrass(c, w, h, mid, ground);
 
         // Mud pit under the centre line: churned rim, wet dark middle, the sky caught in it.
-        float pitHalf = dp(110f);
+        float pitHalf = pitHalf();
+        float pk = pitHalf / dp(118f);
         c.save();
         c.translate(mid, ground + dp(6f));
-        c.scale(1f, 21f / 118f);
+        c.scale(pk, pk * 21f / 118f);
         paint.setColor(0xFFFFFFFF);
         paint.setShader(pitShader);
         c.drawCircle(0, 0, dp(118f), paint);
@@ -1284,49 +1782,30 @@ final class TugOfWarGame extends GameView {
         c.restore();
         float sheen = 0.5f + 0.5f * (float) Math.sin(sessionSeconds * 1.3);
         paint.setColor(((int) (40 + 40 * sheen) << 24) | 0xF0A060);
-        c.drawOval(mid - dp(52f), ground + dp(1f), mid + dp(40f), ground + dp(10f), paint);
+        c.drawOval(mid - dp(52f) * pk, ground + dp(1f), mid + dp(40f) * pk, ground + dp(12f), paint);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(dp(1.5f));
         paint.setColor(((int) (50 + 60 * sheen) << 24) | 0xFFE6C8);
-        tmp.set(mid - dp(40f), ground + dp(2f), mid + dp(24f), ground + dp(9f));
+        tmp.set(mid - dp(40f) * pk, ground + dp(2f), mid + dp(24f) * pk, ground + dp(10f));
         c.drawArc(tmp, 200f, 120f, false, paint);
+        // Ripples where the rope shook mud off over the pit.
+        for (int i = 0; i < rippleX.length; i++) {
+            float a = rippleAge[i];
+            if (a > 1.3f) {
+                continue;
+            }
+            float rr = dp(10f) + a * dp(70f) * r;
+            paint.setStrokeWidth(dp(2.2f));
+            paint.setColor(((int) (150 * (1f - a / 1.3f)) << 24) | 0xE8C9A0);
+            tmp.set(rippleX[i] - rr, ground + dp(7f) - rr * 0.16f, rippleX[i] + rr, ground + dp(7f) + rr * 0.16f);
+            c.drawOval(tmp, paint);
+        }
         paint.setStyle(Paint.Style.FILL);
         drawSplats(c, dt);
 
-        // A heave on every stroke, easing off between.
-        if (status != null && status.strokes != lastStrokes) {
-            if (lastStrokes >= 0 && phase == Phase.PULLING) {
-                heave = 1f;
-            }
-            lastStrokes = status.strokes;
-        }
-        heave = Math.max(0f, heave - dt * 1.1f);
-        // Snap profile: the pull lands hard and lets go slowly, so a stroke reads as a heave
-        // rather than a nudge. A flat decay spent three quarters of every stroke at zero.
-        float snap = heave * heave * (3f - 2f * heave);
-        // Their heave follows their personality: a yank or a heave bends them back just as hard.
-        float theirSnap = Math.max(0f, Math.min(1f, (themMul - 1.04f) / 0.3f));
-        double typical = Math.max(1.0, profile.typicalWatts());
-        float yourLean = 0.35f + 0.35f * (float) Math.min(1.2, watts / typical) + snap * 0.55f
-                + 0.10f * (float) Math.abs(Math.sin(sessionSeconds * 2.2)) + anchor * 0.08f;
-        float theirLean = 0.35f + 0.35f * (float) Math.min(1.2, them / typical) + theirSnap * 0.45f
-                + 0.12f * (float) Math.abs(Math.sin(sessionSeconds * 2.6));
-
-        if (phase != lastPhase) {
-            if (phase == Phase.WON || phase == Phase.LOST) {
-                endedAt = sessionSeconds;
-                fx.burst(phase == Phase.WON ? mid - dp(60f) : mid + dp(60f), ground, 50, dp(220f), 1.2f, dp(4f), 0xFF6E4A2B, true);
-            } else if (phase == Phase.REST) {
-                // Whoever lost that pull goes down in the mud.
-                fx.burst(pullResult > 0 ? mid - dp(60f) : mid + dp(60f), ground, 36, dp(190f), 1.1f,
-                        dp(4f), 0xFF6E4A2B, true);
-            }
-            lastPhase = phase;
-        }
-        double sinceEnd = sessionSeconds - endedAt;
-
         // Who is on the floor: the match loser stays down, but between pulls the side that lost that
         // one picks itself up again before the next.
+        double sinceEnd = sessionSeconds - endedAt;
         float yourFall = phase == Phase.LOST ? (float) Math.min(1, sinceEnd * 2) : 0f;
         float theirFall = phase == Phase.WON ? (float) Math.min(1, sinceEnd * 2) : 0f;
         if (phase == Phase.REST) {
@@ -1338,164 +1817,251 @@ final class TugOfWarGame extends GameView {
                 yourFall = f;
             }
         }
+        solvePoses(ground, ropeY, lastThem, yourFall, theirFall);
 
-        // Rope: through every fist on each side, sagging between the teams, the free ends lying on
-        // the grass behind each anchor. It answers the pull: slack between strokes, snapping taut on
-        // the heave, with a shudder running along it. A rope that never moves is what made this the
-        // stillest screen measured - 0.92 motion against 4.13 for Collector.
-        float yourHands = mx + dp(90f);
-        float theirHands = mx - dp(90f);
-        float taut = Math.max(snap, theirSnap);
-        float slack = 1f - taut;
-        float sag = dp(3f) + slack * dp(24f);
-        float sagIn = dp(1f) + slack * dp(4.5f);
-        float shudder = taut * dp(3.5f) * (float) Math.sin(sessionSeconds * 34);
-        float markY = ropeY - taut * dp(2f);
-        float yL = ropeY + theirFall * dp(30f);
-        float yR = ropeY + yourFall * dp(30f);
-        float l0 = theirHands + dp(3f);           // their front fist
-        float r0 = yourHands - dp(3f);            // your front fist
-        float grip = dp(78f);
-        ropeSpan.rewind();
-        ropeSpan.moveTo(l0 - 2 * grip, yL);
-        ropeSpan.quadTo(l0 - 1.5f * grip, yL + sagIn, l0 - grip, yL);
-        ropeSpan.quadTo(l0 - 0.5f * grip, yL + sagIn, l0, yL);
-        ropeSpan.quadTo((l0 + mx) / 2f, (yL + markY) / 2f + sag + shudder, mx, markY);
-        ropeSpan.quadTo((r0 + mx) / 2f, (yR + markY) / 2f + sag - shudder, r0, yR);
-        ropeSpan.quadTo(r0 + 0.5f * grip, yR + sagIn, r0 + grip, yR);
-        ropeSpan.quadTo(r0 + 1.5f * grip, yR + sagIn, r0 + 2 * grip, yR);
-        // The tails drop from the last fist and lie on the grass.
-        float lt = l0 - 2 * grip;
-        float rt = r0 + 2 * grip;
-        float swing = shudder * 0.6f;
-        rope.rewind();
-        rope.moveTo(lt, yL);
-        rope.quadTo(lt - dp(46f) + swing, yL + dp(6f), lt - dp(70f), ground + dp(2f));
-        rope.quadTo(lt - dp(95f), ground + dp(9f), lt - dp(140f), ground + dp(6f));
-        rope.moveTo(rt, yR);
-        rope.quadTo(rt + dp(46f) + swing, yR + dp(6f), rt + dp(70f), ground + dp(2f));
-        rope.quadTo(rt + dp(95f), ground + dp(9f), rt + dp(140f), ground + dp(6f));
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeCap(Paint.Cap.ROUND);
-        // The span's shadow, thrown toward the viewer on the grass.
-        c.save();
-        c.translate(dp(6f), ground - ropeY + dp(10f));
-        paint.setStrokeWidth(dp(6f));
-        paint.setColor(0x33000000);
-        c.drawPath(ropeSpan, paint);
-        c.restore();
-        // Under, body, twist, then a highlight along the top.
-        for (int pass = 0; pass < 2; pass++) {
-            android.graphics.Path p = pass == 0 ? rope : ropeSpan;
-            paint.setStrokeWidth(dp(7.5f));
-            paint.setColor(0xFF5E4728);
-            c.drawPath(p, paint);
-            paint.setStrokeWidth(dp(5.4f));
-            paint.setColor(mix(0xFFC2A066, 0xFFDCC28A, taut));
-            c.drawPath(p, paint);
-            paint.setPathEffect(twist);
-            paint.setStrokeCap(Paint.Cap.BUTT);
-            paint.setStrokeWidth(dp(5.4f));
-            paint.setColor(0x70745A32);
-            c.drawPath(p, paint);
-            paint.setPathEffect(null);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            c.save();
-            c.translate(0, -dp(1.4f));
-            paint.setStrokeWidth(dp(1.6f));
-            paint.setColor(((int) (110 + 90 * taut) << 24) | 0xFFF4D6);
-            c.drawPath(p, paint);
-            c.restore();
+        // Stakes where the win lines cross the pullers' row, each with a pennant.
+        drawStake(c, mid + travel, ropeY, ground, r, ACCENT);
+        drawStake(c, mid - travel, ropeY, ground, r, BAD);
+        if (roundActive) {
+            drawRoundPosts(c, mid, travel, ropeY, ground, r);
         }
-        // Whipped ends: a knot on each tail.
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0xFF8E7244);
-        c.drawCircle(lt - dp(140f), ground + dp(6f), dp(4.5f), paint);
-        c.drawCircle(rt + dp(140f), ground + dp(6f), dp(4.5f), paint);
-        paint.setStrokeCap(Paint.Cap.BUTT);
+
+        drawRope(c, ground, ropeY, r);
 
         // Back pullers first, so each one in front overlaps the one behind it.
         for (int k = 2; k >= 0; k--) {
-            float yx = yourHands + dp(27f) + k * dp(78f);
-            float tx = theirHands - dp(27f) - k * dp(78f);
-            // The last of your three is the anchor: it braces when the rate is steady.
-            float brace = k == 2 ? anchor : anchor * 0.4f;
-            drawPuller(c, yx, ground, 1, yourLean * (1 - yourFall) - yourFall * 0.9f, ACCENT, k, yourFall,
-                    HAT_HAIR, brace, k == 2);
-            drawPuller(c, tx, ground, -1, theirLean * (1 - theirFall) - theirFall * 0.9f, team.shirt, k + 3,
-                    theirFall, team.hat, 0f, false);
+            drawPuller(c, k, ground, ACCENT, k, HAT_HAIR, k == 2);
+            drawPuller(c, 3 + k, ground, team.shirt, k + 3, team.hat, false);
         }
-        if (taunt != null && tauntLife > 0f) {
-            drawTaunt(c, theirHands - dp(120f), ground - dp(150f), team);
-        }
+        drawMarker(c, ropeY, r, team);
+
         if (roundBurstPending) {
             roundBurstPending = false;
-            fx.burst(mx, ground - dp(12f), roundFlashGood ? 40 : 26, dp(200f), 1.0f, dp(4f),
+            fx.burst(knotX, ground - dp(12f), roundFlashGood ? 40 : 26, dp(260f), 1.0f, dp(4.5f),
                     roundFlashGood ? 0xFF6F8CFF : 0xFF4A2F18, true);
         }
         if (comebackBurstPending) {
             comebackBurstPending = false;
-            fx.burst(yourHands + dp(80f), ground - dp(40f), 44, dp(240f), 1.4f, dp(3.5f), 0xFFF0B132, true);
+            fx.burst(pFist[0], ropeYR, 44, dp(300f), 1.4f, dp(4f), 0xFFF0B132, true);
+            shake.kick(dp(8f));
         }
         // The anchor digging in: one puff of dirt when it first locks.
         if (anchor >= 1f && !anchorBurstDone) {
             anchorBurstDone = true;
-            fx.burst(yourHands + dp(27f) + 2 * dp(78f) + dp(20f), ground, 18, dp(90f), 0.7f, dp(3.5f), 0xCC8A6A48, true);
+            fx.burst(sx(2, pFront[2]), ground, 18, dp(120f), 0.7f, dp(4.5f), 0xCC8A6A48, true);
         } else if (anchor < 0.5f) {
             anchorBurstDone = false;
-        }
-        // Dust kicked up by the heave itself, under your own team's feet.
-        if (phase == Phase.PULLING && snap > 0.45f) {
-            for (int k = 0; k < 3; k++) {
-                float fx0 = yourHands + dp(27f) + k * dp(78f);
-                fx.spawn(fx0 + (float) (Math.random() - 0.5) * dp(26f), ground,
-                        (float) (Math.random() - 0.2) * dp(70f), -dp(20f) - (float) Math.random() * dp(40f),
-                        0.5f, dp(4f), 0x99C8A878, false);
-            }
         }
         // Whoever is being dragged: dust off the grass, and mud once their front feet reach the pit.
         if (phase == Phase.PULLING) {
             boolean youSlip = slide < 0;
             float amount = Math.min(1f, Math.abs(slide) * 10f);
-            // Front foot of the sliding team (drawn at 1.5x: the braced foot sits ~24 dp toward the rope).
-            float foot = youSlip ? yourHands + dp(27f) - dp(24f) : theirHands - dp(27f) + dp(24f);
+            int i = youSlip ? 0 : 3;
+            float foot = sx(i, pFront[i]);
             float dir = youSlip ? 1f : -1f;   // away from the pit, the way the mud flies back
-            if (Math.random() < 0.3 + amount * 0.4) {
-                float fxX = youSlip ? yourHands + dp(10f) : theirHands - dp(10f);
-                fx.spawn(fxX + (float) (Math.random() * dp(120f)) * dir, ground,
-                        (float) (Math.random() - 0.5) * dp(40f), -dp(30f) - (float) Math.random() * dp(30f),
-                        0.8f, dp(5f), 0x88C8A878, false);
+            if (Math.random() < (0.3 + amount * 0.4) * dt * 30) {
+                fx.spawn(foot + (float) (Math.random() * dp(140f)) * dir, ground,
+                        (float) (Math.random() - 0.5) * dp(50f), -dp(30f) - (float) Math.random() * dp(40f),
+                        0.8f, dp(6f), 0x88C8A878, false);
             }
             boolean inMud = Math.abs(foot - mid) < pitHalf;
             if (inMud && amount > 0.08f) {
                 int n = Math.random() < amount * dt * 40 ? 1 + (int) (amount * 3) : 0;
-                for (int i = 0; i < n; i++) {
+                for (int j = 0; j < n; j++) {
                     fx.spawn(foot + (float) (Math.random() - 0.5) * dp(14f), ground - dp(2f),
                             dir * dp(40f + (float) Math.random() * 120f) * (0.4f + amount),
                             -dp(90f) - (float) Math.random() * dp(140f) * amount,
-                            0.9f, dp(3f + (float) Math.random() * 3f), 0xFF4A2F18, true);
+                            0.9f, dp(3.5f + (float) Math.random() * 3f), 0xFF4A2F18, true);
                 }
                 if (Math.random() < amount * dt * 5) {
-                    addSplat(foot + dir * dp(10f + (float) Math.random() * 40f), ground + (float) (Math.random() - 0.3) * dp(12f),
-                            dp(4f + (float) Math.random() * 6f));
+                    addSplat(foot + dir * dp(10f + (float) Math.random() * 40f),
+                            ground + (float) (Math.random() - 0.3) * dp(12f), dp(5f + (float) Math.random() * 7f));
                 }
             }
         }
-        fx.step(dt, dp(260f));
+        fx.step(dt, dp(300f));
+        fx.draw(c);
+        // The rival's bubble, over every character, above their middle puller's head.
+        if (taunt != null && tauntLife > 0f) {
+            drawTaunt(c, sx(4, pSx[4]), ground - dp(86f) * scale - dp(52f), team);
+        }
 
         drawMotes(c, w, horizon, ground);
         drawNearCrowd(c, w, h, team);
-        // Pitch-side board along the bottom: the stats and the strength bar sit on it.
-        tmp.set(-dp(12f), h - dp(88f), w + dp(12f), h + dp(12f));
-        panel(c, tmp, 0f, 0xF0);
-        paint.setColor(0x40000000);
-        paint.setStrokeWidth(dp(1f));
-        c.drawLine(w * 0.25f, h - dp(84f), w * 0.25f, h, paint);
-        c.drawLine(w * 0.75f, h - dp(84f), w * 0.75f, h, paint);
-        paint.setColor(0xFFFFFFFF);
-        paint.setShader(vignetteShader);
-        c.drawRect(0, 0, w, h, paint);
-        paint.setShader(null);
+    }
+
+    /** A stake driven in where a win line crosses the pullers' row, with a pennant on top. */
+    private void drawStake(Canvas c, float x, float ropeY, float ground, float r, int colour) {
+        float top = ropeY - dp(34f) * r;
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(dp(3f) * r);
+        paint.setColor(0x55000000);
+        c.drawLine(x + dp(2f), ground + dp(1f), x + dp(12f) * r, ground + dp(9f), paint);
+        paint.setColor(colour);
+        c.drawLine(x, top, x, ground, paint);
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setStyle(Paint.Style.FILL);
+        float flap = (float) Math.sin(sessionSeconds * 6 + x * 0.01) * dp(3f) * r;
+        shape.rewind();
+        shape.moveTo(x, top);
+        shape.quadTo(x + dp(12f) * r, top + dp(2f) * r + flap, x + dp(22f) * r, top + dp(6f) * r + flap);
+        shape.quadTo(x + dp(12f) * r, top + dp(10f) * r + flap * 0.5f, x, top + dp(13f) * r);
+        shape.close();
+        c.drawPath(shape, paint);
+    }
+
+    /** The anchor round's HOLD and BREAK posts on the rope, in world space so they track the marker. */
+    private void drawRoundPosts(Canvas c, float mid, float travel, float ropeY, float ground, float r) {
+        float hx = mid + travel * (float) roundLine;
+        float kx = mid + travel * (float) (roundLine - ROUND_SLACK);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(dp(3f) * r);
+        paint.setColor(BLUE);
+        c.drawLine(hx, ropeY - dp(46f) * r, hx, ground, paint);
+        paint.setColor(BAD);
+        c.drawLine(kx, ropeY - dp(38f) * r, kx, ground, paint);
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setStyle(Paint.Style.FILL);
+        bold(c, "HOLD", hx, ropeY - dp(46f) * r - dp(8f), 11f, BLUE, Paint.Align.CENTER);
+        bold(c, "BREAK", kx, ropeY - dp(38f) * r - dp(8f), 11f, BAD, Paint.Align.CENTER);
+    }
+
+    /**
+     * The rope, threaded through every fist: sagging between the teams when slack, snapping straight
+     * when either end heaves, with a wave running along it after each snap, and the free ends lying
+     * on the grass behind each anchor.
+     */
+    private void drawRope(Canvas c, float ground, float ropeY, float r) {
+        float slack = 1f - tension;
+        float sag = dp(3f) + slack * dp(26f) * r;
+        float sagIn = dp(1f) + slack * dp(4f) * r;
+        float shudder = Math.max(-dp(16f), Math.min(dp(16f), ropeWave));
+        float markY = ropeY - tension * dp(2f);
+        float yL = ropeYL;
+        float yR = ropeYR;
+        float farOff = dp(6f) * scale;
+        float lt = pFist[5] - farOff;       // their last fist
+        float rt = pFist[2] + farOff;       // yours
+        ropeSpan.rewind();
+        ropeSpan.moveTo(lt, yL);
+        ropeSpan.quadTo((lt + pFist[4]) / 2f, yL + sagIn, pFist[4], yL);
+        ropeSpan.quadTo((pFist[4] + pFist[3]) / 2f, yL + sagIn, pFist[3], yL);
+        ropeSpan.quadTo((pFist[3] + knotX) / 2f, (yL + markY) / 2f + sag + shudder, knotX, markY);
+        ropeSpan.quadTo((pFist[0] + knotX) / 2f, (yR + markY) / 2f + sag - shudder, pFist[0], yR);
+        ropeSpan.quadTo((pFist[0] + pFist[1]) / 2f, yR + sagIn, pFist[1], yR);
+        ropeSpan.quadTo((pFist[1] + rt) / 2f, yR + sagIn, rt, yR);
+        // The tails drop from the last fist and lie on the grass, swinging with the wave.
+        float swing = shudder * 0.8f;
+        rope.rewind();
+        rope.moveTo(lt, yL);
+        rope.quadTo(lt - dp(46f) * r + swing, yL + dp(6f), lt - dp(70f) * r, ground + dp(2f));
+        rope.quadTo(lt - dp(95f) * r, ground + dp(9f), lt - dp(140f) * r, ground + dp(6f));
+        rope.moveTo(rt, yR);
+        rope.quadTo(rt + dp(46f) * r - swing, yR + dp(6f), rt + dp(70f) * r, ground + dp(2f));
+        rope.quadTo(rt + dp(95f) * r, ground + dp(9f), rt + dp(140f) * r, ground + dp(6f));
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        // The span's shadow, thrown toward the viewer on the grass.
+        c.save();
+        c.translate(dp(8f), ground - ropeY + dp(12f));
+        paint.setStrokeWidth(dp(7f) * r);
+        paint.setColor(0x33000000);
+        c.drawPath(ropeSpan, paint);
+        c.restore();
+        for (int pass = 0; pass < 2; pass++) {
+            android.graphics.Path p = pass == 0 ? rope : ropeSpan;
+            paint.setStrokeWidth(dp(7.5f) * r);
+            paint.setColor(0xFF5E4728);
+            c.drawPath(p, paint);
+            paint.setStrokeWidth(dp(5.4f) * r);
+            paint.setColor(mix(0xFFC2A066, 0xFFDCC28A, tension));
+            c.drawPath(p, paint);
+            paint.setPathEffect(twist);
+            paint.setStrokeCap(Paint.Cap.BUTT);
+            paint.setColor(0x70745A32);
+            c.drawPath(p, paint);
+            paint.setPathEffect(null);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            c.save();
+            c.translate(0, -dp(1.6f) * r);
+            paint.setStrokeWidth(dp(1.6f) * r);
+            paint.setColor(((int) (110 + 90 * tension) << 24) | 0xFFF4D6);
+            c.drawPath(p, paint);
+            c.restore();
+        }
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xFF8E7244);
+        c.drawCircle(lt - dp(140f) * r, ground + dp(6f), dp(4.5f) * r, paint);
+        c.drawCircle(rt + dp(140f) * r, ground + dp(6f), dp(4.5f) * r, paint);
+        paint.setStrokeCap(Paint.Cap.BUTT);
+    }
+
+    /**
+     * The centre marker: a pennant on a short pole lashed to the knot, coloured for whoever leads,
+     * and the red-and-white ribbon hanging under it - a pendulum that swings the other way every
+     * time the knot is jerked.
+     */
+    private void drawMarker(Canvas c, float ropeY, float r, Team team) {
+        float markY = ropeY - tension * dp(2f);
+        float kx = knotX;
+        // Ribbon: a pendulum about the knot, the tail lagging the swing.
+        float len = dp(44f) * r;
+        float sa = (float) Math.sin(flagAng);
+        float ca = (float) Math.cos(flagAng);
+        float lag = (float) Math.sin(flagAng - flagAngV * 0.08f);
+        float lagC = (float) Math.cos(flagAng - flagAngV * 0.08f);
+        shape.rewind();
+        shape.moveTo(kx, markY);
+        shape.quadTo(kx + sa * len * 0.55f, markY + ca * len * 0.55f, kx + lag * len, markY + lagC * len);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(dp(9f) * r);
+        paint.setColor(0xFF8E1F1F);
+        c.drawPath(shape, paint);
+        paint.setStrokeWidth(dp(7f) * r);
+        paint.setColor(0xFFE04848);
+        c.drawPath(shape, paint);
+        paint.setStrokeWidth(dp(2f) * r);
+        paint.setColor(0xFFFFF4E8);
+        c.drawPath(shape, paint);
+        // The pole tips a little with the jerk, and the pennant streams off it.
+        float tip = -flagAng * 0.2f;
+        float pole = dp(44f) * r;
+        float topX = kx + (float) Math.sin(tip) * pole;
+        float topY = markY - (float) Math.cos(tip) * pole;
+        paint.setStrokeWidth(dp(3.6f) * r);
+        paint.setColor(OUTLINE);
+        c.drawLine(kx, markY + dp(4f), topX, topY, paint);
+        paint.setStrokeWidth(dp(2.4f) * r);
+        paint.setColor(0xFFE8E8E8);
+        c.drawLine(kx, markY + dp(4f), topX, topY, paint);
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setStyle(Paint.Style.FILL);
+        // Knot lashings.
+        paint.setColor(0xFF5E4728);
+        c.drawCircle(kx, markY, dp(6f) * r, paint);
+        paint.setColor(0xFFE04848);
+        c.drawCircle(kx, markY, dp(4.2f) * r, paint);
+        // Pennant: streams toward whoever leads and swings through when the lead changes hands,
+        // flapping with the wind and the jerk.
+        pennantDir += ((position >= 0 ? 1f : -1f) - pennantDir) * Math.min(1f, vdt * 3f);
+        float dir = pennantDir;
+        float flap = (float) Math.sin(sessionSeconds * 8) * dp(3f) * r + flagAng * dp(6f) * r;
+        float fl = dp(30f) * r;
+        shape.rewind();
+        shape.moveTo(topX, topY);
+        shape.quadTo(topX + dir * fl * 0.5f, topY + dp(2f) * r - flap * 0.5f, topX + dir * fl, topY + dp(7f) * r + flap);
+        shape.quadTo(topX + dir * fl * 0.5f, topY + dp(12f) * r - flap * 0.3f, topX, topY + dp(16f) * r);
+        shape.close();
+        paint.setColor(position >= 0 ? ACCENT : team.shirt);
+        c.drawPath(shape, paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(1.5f));
+        paint.setColor(0x66000000);
+        c.drawPath(shape, paint);
+        paint.setStyle(Paint.Style.FILL);
     }
 
     /**
@@ -1518,7 +2084,9 @@ final class TugOfWarGame extends GameView {
         vignetteShader = new android.graphics.RadialGradient(w * 0.5f, h * 0.45f, Math.max(w, h) * 0.72f,
                 new int[] {0x00000000, 0x00000000, 0x66000000}, new float[] {0f, 0.6f, 1f},
                 android.graphics.Shader.TileMode.CLAMP);
-        twist = new android.graphics.DashPathEffect(new float[] {dp(3f), dp(4.5f)}, 0f);
+        float r = scale / 1.5f;
+        twist = new android.graphics.DashPathEffect(new float[] {dp(3f) * r, dp(4.5f) * r}, 0f);
+        float m = margin;
 
         vpX = mid;
         vpY = horizon - dp(240f);
@@ -1527,7 +2095,7 @@ final class TugOfWarGame extends GameView {
         float stripe = dp(92f);
         float sTop = persp(horizon);
         float sBot = persp(h);
-        int n = (int) Math.ceil(w * 0.5f / (stripe * sTop)) + 1;
+        int n = (int) Math.ceil((w * 0.5f + m) / (stripe * sTop)) + 1;
         stripePath.rewind();
         for (int i = -n; i < n; i += 2) {
             float a = i * stripe;
@@ -1544,15 +2112,15 @@ final class TugOfWarGame extends GameView {
         for (int k = 0; k < bands; k += 2) {
             float y0 = horizon + (h - horizon) * (float) Math.pow(k / (double) bands, 1.6);
             float y1 = horizon + (h - horizon) * (float) Math.pow((k + 1) / (double) bands, 1.6);
-            bandPath.addRect(0, y0, w, y1, android.graphics.Path.Direction.CW);
+            bandPath.addRect(-m, y0, w + m, y1, android.graphics.Path.Direction.CW);
         }
         // Hills: the far range paler and pinker in the haze, the near one darker.
         hillFar.rewind();
-        hillFar.moveTo(0, horizon);
+        hillFar.moveTo(-m, horizon);
         hillNear.rewind();
-        hillNear.moveTo(0, horizon);
+        hillNear.moveTo(-m, horizon);
         float step = dp(24f);
-        for (float x = 0; x <= w + step; x += step) {
+        for (float x = -m; x <= w + m + step; x += step) {
             double u = x / dp(1f);
             float far = bankTop - dp(6f) - dp(26f) * (float) (0.5 + 0.5 * Math.sin(u * 0.0042 + 0.6))
                     - dp(9f) * (float) Math.sin(u * 0.013 + 1.7);
@@ -1564,9 +2132,9 @@ final class TugOfWarGame extends GameView {
             hillFar.lineTo(x, far + dp(16f) * valley);
             hillNear.lineTo(x, near + dp(13f) * valley);
         }
-        hillFar.lineTo(w + step, horizon);
+        hillFar.lineTo(w + m + step, horizon);
         hillFar.close();
-        hillNear.lineTo(w + step, horizon);
+        hillNear.lineTo(w + m + step, horizon);
         hillNear.close();
     }
 
@@ -1688,8 +2256,13 @@ final class TugOfWarGame extends GameView {
     private void drawNearCrowd(Canvas c, float w, float h, Team team) {
         float boardTop = h - dp(88f);
         float gap = dp(46f);
-        int n = (int) (w / gap) + 2;
-        for (int i = 0; i < n; i++) {
+        int i0 = -(int) (margin / gap) - 1;
+        int n = (int) ((w + margin) / gap) + 2;
+        // The cheer wave: a crest running out from the centre along one half, one per drive while
+        // you are gaining (theirs on your recovery while they are), so the stands answer the stroke.
+        float yourFront = yourWaveAge * dp(1100f);
+        float theirFront = theirWaveAge * dp(1100f);
+        for (int i = i0; i < n; i++) {
             int hs = hash(i * 31 + 7);
             if (hs % 11 == 3) {
                 continue;   // a gap in the row
@@ -1697,12 +2270,20 @@ final class TugOfWarGame extends GameView {
             float x = i * gap + ((hs >>> 3) % 9 - 4) * dp(1.6f);
             boolean yours = x > w * 0.5f;
             float loud = yours ? yourLoud : theirLoud;
+            float lift = 0f;
+            float age = yours ? yourWaveAge : theirWaveAge;
+            if (age < 1.6f) {
+                float g = (Math.abs(x - w * 0.5f) - (yours ? yourFront : theirFront)) / dp(120f);
+                if (g > -3f && g < 3f) {
+                    lift = (yours ? yourWaveAmp : theirWaveAmp) * (float) Math.exp(-g * g);
+                }
+            }
             int teamColour = yours ? ACCENT : team.shirt;
             int base = (hs >>> 9) % 3 == 0 ? mix(teamColour, 0xFF0A0E14, 0.5f)
                     : SPECTATORS[(hs >>> 5) % SPECTATORS.length];
-            float bob = loud * (float) Math.abs(Math.sin(sessionSeconds * 6.5 + i * 1.7)) * dp(7f);
+            float bob = loud * (float) Math.abs(Math.sin(sessionSeconds * 6.5 + i * 1.7)) * dp(7f) + lift * dp(24f);
             float top = boardTop - dp(26f) - ((hs >>> 12) % 4) * dp(3f) - bob;
-            if (loud > 0.4f && ((hs >>> 14) & 1) == 0) {
+            if (lift > 0.35f || (loud > 0.4f && ((hs >>> 14) & 1) == 0)) {
                 float wave = (float) Math.sin(sessionSeconds * 8 + i) * dp(4f);
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeCap(Paint.Cap.ROUND);
@@ -1748,40 +2329,50 @@ final class TugOfWarGame extends GameView {
     }
 
     /**
-     * The rival's speech bubble. It pops in, sits over their crew and fades, and it is the one
-     * thing on screen that is aimed at the rower rather than at the rope.
+     * The rival's speech bubble. It pops in with an overshoot, sits over their crew and pops out -
+     * always opaque, never faded, because a bubble half-way through an alpha fade is a grey slab
+     * with no words in it. Measured at the size it is drawn ({@link #textDp}).
      */
     private void drawTaunt(Canvas c, float xIn, float y, Team team) {
         float x = xIn + (tauntSeed % 3 - 1) * dp(20f);
-        float f = Math.min(1f, tauntLife / 0.35f);
-        float pop = Math.min(1f, (3.8f - tauntLife) / 0.18f);
-        dimPaint.setTextSize(dp(15f));
+        float age = 3.8f - tauntLife;
+        float pop;
+        if (age < 0.24f) {
+            float t = age / 0.24f - 1f;
+            pop = 1f + 2.7f * t * t * t + 1.7f * t * t;      // ease out with a little overshoot
+        } else {
+            pop = 1f;
+        }
+        if (tauntLife < 0.18f) {
+            pop *= tauntLife / 0.18f;
+        }
+        if (pop <= 0.02f) {
+            return;
+        }
+        dimPaint.setTextSize(dp(textDp(15f)));
         dimPaint.setFakeBoldText(true);
         float tw = dimPaint.measureText(taunt);
         dimPaint.setFakeBoldText(false);
-        float bw = tw + dp(28f);
-        float bh = dp(34f);
-        float scale = 0.7f + 0.3f * pop;
-        int a = (int) (235 * f);
+        float bw = tw + dp(32f);
+        float bh = dp(40f);
         c.save();
-        c.scale(scale, scale, x, y + bh);
+        c.scale(pop, pop, x, y + bh + dp(13f));
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor((a << 24) | 0x101826);
+        paint.setColor(0xFF101826);
         tmp.set(x - bw / 2f, y, x + bw / 2f, y + bh);
-        c.drawRoundRect(tmp, dp(10f), dp(10f), paint);
+        c.drawRoundRect(tmp, dp(12f), dp(12f), paint);
         rope.rewind();
-        rope.moveTo(x - dp(9f), y + bh - dp(2f));
-        rope.lineTo(x + dp(9f), y + bh - dp(2f));
-        rope.lineTo(x - dp(3f), y + bh + dp(13f));
+        rope.moveTo(x - dp(10f), y + bh - dp(2f));
+        rope.lineTo(x + dp(10f), y + bh - dp(2f));
+        rope.lineTo(x - dp(3f), y + bh + dp(15f));
         rope.close();
         c.drawPath(rope, paint);
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(1.5f));
-        paint.setColor((a << 24) | (team.shirt & 0x00FFFFFF));
-        c.drawRoundRect(tmp, dp(10f), dp(10f), paint);
+        paint.setStrokeWidth(dp(2f));
+        paint.setColor(team.shirt);
+        c.drawRoundRect(tmp, dp(12f), dp(12f), paint);
         paint.setStyle(Paint.Style.FILL);
-        bold(c, taunt, x, y + dp(23f), 15f, ((int) (255 * f) << 24) | (TEXT & 0x00FFFFFF),
-                Paint.Align.CENTER);
+        bold(c, taunt, x, y + dp(27f), 15f, TEXT, Paint.Align.CENTER);
         c.restore();
     }
 
@@ -1891,9 +2482,10 @@ final class TugOfWarGame extends GameView {
             Fx.glow(c, cx, y, dp(44f), 0x886F8CFF);
         }
         int col = anchor > 0.99f ? BLUE : anchorSteady ? 0xFF9FB2FF : FAINT;
-        float bx = rightX - dp(160f);
-        tmp.set(bx - dp(12f), y - dp(26f), Math.max(rightX + dp(6f), bx + gaugeSubW + dp(12f)), y + dp(33f));
-        panel(c, tmp, dp(10f), 0xB0);
+        // The text column ends a clear gap left of the glyph, however wide the rate line measures.
+        float bx = rightX - dp(58f) - Math.max(dp(112f), gaugeSubW);
+        tmp.set(bx - dp(12f), y - dp(26f), rightX + dp(6f), y + dp(33f));
+        panel(c, tmp, dp(10f), 0xF0);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeWidth(dp(3f));
@@ -1907,8 +2499,8 @@ final class TugOfWarGame extends GameView {
         // Fill bar beside it.
         bar(c, bx, y + 2 * s, dp(110f), 8 * s, anchor, col);
         label(c, anchor > 0.99f ? "ANCHORED" : "ANCHOR", bx, y - 4 * s, 10f, col, Paint.Align.LEFT);
-        String sub = rateSpread > 20 ? "hold a steady rate" : String.format(java.util.Locale.US,
-                "rate ±%.1f spm  ·  steady ≤ 2.5", rateSpread / 2f);
+        String sub = rateSpread > 20 ? "hold a steady rate"
+                : "rate ±" + oneDecimal(rateSpread / 2f) + " spm  ·  steady ≤ 2.5";
         label(c, sub, bx, y + 24 * s, 8.5f, DIM, Paint.Align.LEFT);
         gaugeSubW = dimPaint.measureText(sub);
     }
@@ -1918,7 +2510,8 @@ final class TugOfWarGame extends GameView {
     /** The match score above the rope: their pulls to the left, yours to the right. */
     private void drawScore(Canvas c, float w, float y, Team team) {
         float cx = w / 2f;
-        label(c, "BEST OF THREE", cx, y - dp(16f), 8.5f, FAINT, Paint.Align.CENTER);
+        // Light and a size up: FAINT grey vanished into the sunset behind it.
+        label(c, "BEST OF THREE", cx, y - dp(16f), 9.5f, 0xFFF4E4D4, Paint.Align.CENTER);
         for (int i = 0; i < PULLS_TO_WIN; i++) {
             drawPip(c, cx + dp(42f) + i * dp(24f), y, yourPulls > i, ACCENT);
             drawPip(c, cx - dp(42f) - i * dp(24f), y, theirPulls > i, team.shirt);
@@ -1982,20 +2575,8 @@ final class TugOfWarGame extends GameView {
                             : anchor < 0.5f ? "GET ANCHORED - HOLD A STEADY RATE"
                             : "slack left before the line breaks",
                     bx, y + dp(30f), 8.5f, col, Paint.Align.LEFT);
-            // The two lines on the rope: where you were pegged, and where it breaks.
-            float hx = mid + travel * (float) roundLine;
-            float kx = mid + travel * (float) (roundLine - ROUND_SLACK);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeWidth(dp(3f));
-            paint.setColor(BLUE);
-            c.drawLine(hx, ropeY - dp(46f), hx, ropeY + dp(26f), paint);
-            paint.setColor(BAD);
-            c.drawLine(kx, ropeY - dp(38f), kx, ropeY + dp(22f), paint);
-            paint.setStrokeCap(Paint.Cap.BUTT);
-            paint.setStyle(Paint.Style.FILL);
-            label(c, "HOLD", hx, ropeY - dp(50f), 8f, BLUE, Paint.Align.CENTER);
-            label(c, "BREAK", kx, ropeY - dp(42f), 8f, BAD, Paint.Align.CENTER);
+            // The HOLD and BREAK posts on the rope are drawn with the world, through the camera
+            // ({@link #drawRoundPosts}), so they stay where the marker is.
         } else if (roundFlash > 0f) {
             int a = (int) (255 * Math.min(1f, roundFlash));
             bold(c, roundFlashGood ? "LINE HELD - THEY'RE BLOWING" : "THE LINE WENT", cx, y, 26f,
@@ -2098,7 +2679,7 @@ final class TugOfWarGame extends GameView {
                 label(c, name, x + pad + dp(44f), ry + dp(4f), 12f, colour, Paint.Align.LEFT);
             }
             label(c, String.valueOf(league.played(row)), colPl, ry + dp(4f), 11f, DIM, Paint.Align.CENTER);
-            label(c, String.format(java.util.Locale.US, "%+d", league.diff(row)), colD, ry + dp(4f), 11f,
+            label(c, signed(league.diff(row)), colD, ry + dp(4f), 11f,
                     DIM, Paint.Align.CENTER);
             bold(c, String.valueOf(league.points(row)), colP, ry + dp(4f), 13f, TEXT, Paint.Align.CENTER);
         }
@@ -2204,56 +2785,62 @@ final class TugOfWarGame extends GameView {
     }
 
     /**
-     * One puller with a body: legs that bend at the knee, boots with the front heel dug in, a torso
-     * with weight that leans back with the heave, arms that reach the rope and fists on it.
-     * {@code facing} +1 pulls right. The low sun sits behind the far crowd, so the chest side (toward
-     * the rope and the centre) catches a rim of light and the back falls into shade.
+     * One puller, drawn from the skeleton {@link #solve} left in the {@code p*} arrays: legs that
+     * bend at the knee, boots with the front heel dug in, a torso that leans back with the heave,
+     * arms that reach the rope and fists on it, and a face that grits on the effort. Drawn at
+     * {@link #scale} about the feet, ~200 px tall. The low sun sits behind the far crowd, so the
+     * chest side catches a rim of light and the back falls into shade.
      */
-    private void drawPuller(Canvas c, float x, float ground, int facing, float lean, int color, int seed, float fall,
-                            int hat, float brace, boolean anchorMan) {
-        // Drawn at 1.5x around the feet: hands land at ground - 60 dp, which is rope height.
+    private void drawPuller(Canvas c, int i, float ground, int color, int seed, int hat, boolean anchorMan) {
+        float x = pPx[i];
+        float f = pF[i];
+        int facing = f > 0 ? 1 : -1;
+        float fall = pFall[i];
+        float brace = pBrace[i];
+        float dig = pDig[i];
+        float lean = pLean[i];
+        float hipX = pHipX[i];
+        float hipY = pHipY[i];
+        float sx = pSx[i];
+        float sy = pSy[i];
+        float handX = pHx[i];
+        float handY = pHy[i];
+        float frontFoot = pFront[i];
+        float rearFoot = pRear[i];
+        float footY = pFootY[i];
+        float effort = clamp01(pEffort[i]);
         c.save();
-        c.scale(1.5f, 1.5f, x, ground);
-        float f = facing;
-        float up = 1f - fall;
-        // How hard the heels are in: grows with the lean, so a heave visibly digs the boots.
-        float dig = Math.max(0f, Math.min(1f, (lean - 0.3f) / 0.9f)) * up;
-        float len = dp(36f);
-        float hipX = x + f * dig * dp(2.5f);
-        float hipY = ground - dp(30f) + fall * dp(22f) + brace * dp(4f) + dig * dp(6f);
+        c.scale(scale, scale, x, ground);
         float sinL = (float) Math.sin(lean);
         float cosL = (float) Math.cos(lean);
         float dx = f * sinL;
         float dy = -cosL;
-        float sx = hipX + dx * len;
-        float sy = hipY + dy * len;
         float nx = -f * cosL;     // the chest side
         float ny = -sinL;
-        float frontFoot = x - f * (dp(18f) + brace * dp(8f));
-        float rearFoot = x - f * dp(4f) + f * brace * dp(6f);
-        float handX = x - f * dp(20f);
-        float handY = ground - dp(40f) + fall * dp(20f);
         int dark = mix(color, 0xFF000000, 0.4f);
         int light = mix(color, 0xFFFFFFFF, 0.45f);
+        float air = ground - dp(2.5f) - footY;   // off the ground in a jump
 
         // Shadows: a dark contact patch under the boots and a long soft one thrown toward the viewer.
         paint.setStyle(Paint.Style.FILL);
+        float shrink = 1f - Math.min(0.5f, air / dp(30f));
         paint.setColor(0x2A000000);
-        c.drawOval(x + f * dp(6f) - dp(22f), ground + dp(1f), x + f * dp(6f) + dp(22f), ground + dp(9f), paint);
+        c.drawOval(hipX + f * dp(6f) - dp(24f) * shrink, ground + dp(1f), hipX + f * dp(6f) + dp(24f) * shrink,
+                ground + dp(9f), paint);
         paint.setColor(0x55000000);
-        c.drawOval(x - f * dp(8f) - dp(17f), ground - dp(2.5f), x - f * dp(8f) + dp(17f), ground + dp(3.5f), paint);
+        float mx = (frontFoot + rearFoot) * 0.5f;
+        c.drawOval(mx - dp(17f) * shrink, ground - dp(2.5f), mx + dp(17f) * shrink, ground + dp(3.5f), paint);
 
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
         // Far leg, in shade.
-        float footY = ground - dp(2.5f);
         joint(hipX, hipY, rearFoot, footY, dp(17.5f), -f, -0.4f);
         paint.setStrokeWidth(dp(7.5f));
         paint.setColor(0xFF1B1F27);
         c.drawLine(hipX, hipY, jx, jy, paint);
         c.drawLine(jx, jy, rearFoot, footY, paint);
-        drawBoot(c, rearFoot, ground, f, 4f, 0xFF2A1D14);
-        // Far arm, behind the body, hand just behind the near one on the rope.
+        drawBoot(c, rearFoot, footY + dp(2.5f), f, 4f, 0xFF2A1D14);
+        // Far arm, behind the body, fist just behind the near one on the rope.
         float farHand = handX + f * dp(6f);
         joint(sx, sy, farHand, handY, dp(21f), 0f, 1f);
         paint.setStyle(Paint.Style.STROKE);
@@ -2263,7 +2850,11 @@ final class TugOfWarGame extends GameView {
         paint.setStrokeWidth(dp(4.6f));
         paint.setColor(SKIN_SHADE);
         c.drawLine(jx, jy, farHand, handY, paint);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(SKIN_SHADE);
+        c.drawCircle(farHand, handY, dp(3.4f), paint);
         // Torso: an outline, the shirt, the shaded back and the sunlit chest.
+        paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(dp(17.5f));
         paint.setColor(OUTLINE);
         c.drawLine(hipX, hipY, sx, sy, paint);
@@ -2277,6 +2868,14 @@ final class TugOfWarGame extends GameView {
         paint.setColor(light);
         c.drawLine(hipX + nx * dp(5f) + dx * dp(3f), hipY + ny * dp(5f) + dy * dp(3f),
                 sx + nx * dp(5f), sy + ny * dp(5f), paint);
+        // A shirt number on the back, so a body reads as a person, not a stroke.
+        if (fall < 0.5f) {
+            paint.setStrokeWidth(dp(1.8f));
+            paint.setColor(0xCCFFFFFF);
+            float bx = (hipX + sx) * 0.5f - nx * dp(1.5f);
+            float by = (hipY + sy) * 0.5f - ny * dp(1.5f);
+            c.drawLine(bx - dx * dp(3.5f), by - dy * dp(3.5f), bx + dx * dp(3.5f), by + dy * dp(3.5f), paint);
+        }
         // Shorts.
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(OUTLINE);
@@ -2294,14 +2893,14 @@ final class TugOfWarGame extends GameView {
         paint.setColor(0xFF4A5262);
         c.drawLine(hipX + nx * dp(2.5f), hipY + ny * dp(2.5f), jx, jy - dp(2.5f), paint);
         // The front boot, toe up and heel in, with a ridge of turf shoved up ahead of it.
-        drawBoot(c, frontFoot, ground, f, 18f + 14f * dig, 0xFF3B2A1E);
-        if (dig > 0.05f) {
+        drawBoot(c, frontFoot, footY + dp(2.5f), f, 18f + 16f * dig, 0xFF3B2A1E);
+        if (dig > 0.05f && air < dp(1f)) {
             float rx = frontFoot - f * dp(15f);
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(((int) (190 * dig) << 24) | 0x5E4026);
-            c.drawOval(rx - dp(6f), ground - dp(1.5f) - dp(4f) * dig, rx + dp(6f), ground + dp(1.5f), paint);
-            paint.setColor(((int) (150 * dig) << 24) | 0x3E6B35);
-            c.drawCircle(rx - f * dp(2f), ground - dp(2f) - dp(3.5f) * dig, dp(2f), paint);
+            paint.setColor(((int) (200 * dig) << 24) | 0x5E4026);
+            c.drawOval(rx - dp(7f), ground - dp(1.5f) - dp(5f) * dig, rx + dp(7f), ground + dp(1.5f), paint);
+            paint.setColor(((int) (170 * dig) << 24) | 0x3E6B35);
+            c.drawCircle(rx - f * dp(2f), ground - dp(2f) - dp(4.5f) * dig, dp(2.2f), paint);
         }
         if (anchorMan && brace > 0.3f) {
             // The rope wrapped round the anchor's waist, and the heel dug into a ridge of turf.
@@ -2330,8 +2929,32 @@ final class TugOfWarGame extends GameView {
         c.drawCircle(headX + f * dp(2.5f), headY + dp(1.5f), dp(6.5f), paint);
         paint.setColor(0xFFF1C27D);
         c.drawCircle(headX - f * dp(1f), headY - dp(0.5f), dp(6.8f), paint);
+        // Face toward the rope: eye squeezed to a line and teeth bared on the effort.
+        float ex = headX - f * dp(5f);
+        float ey = headY - dp(1f);
         paint.setColor(0xFF1B1F27);
-        c.drawCircle(headX - f * dp(5f), headY - dp(0.5f), dp(1.4f), paint);
+        if (effort > 0.55f) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(1.4f));
+            c.drawLine(ex - dp(1.8f), ey - dp(0.6f), ex + dp(1.8f), ey + dp(0.4f), paint);
+            // A frown: the brow drops toward the nose.
+            c.drawLine(ex + f * dp(2.4f), ey - dp(3.8f), ex - f * dp(2.2f), ey - dp(2.4f), paint);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xFF1B1F27);
+            tmp.set(headX - f * dp(8.2f) - dp(2.6f), headY + dp(2.6f), headX - f * dp(8.2f) + dp(2.6f),
+                    headY + dp(5.6f));
+            tmp.sort();
+            c.drawRoundRect(tmp, dp(1f), dp(1f), paint);
+            paint.setColor(0xFFF6F2E8);
+            tmp.inset(dp(0.6f), dp(0.8f));
+            c.drawRect(tmp, paint);
+        } else {
+            c.drawCircle(ex, ey, dp(1.4f), paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(1.1f));
+            c.drawLine(headX - f * dp(5.5f), headY + dp(4.2f), headX - f * dp(8.4f), headY + dp(3.6f), paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
         drawHat(c, hat, headX, headY, facing, color, seed);
         // Near arm over everything, fist closed on the rope.
         joint(sx, sy, handX, handY, dp(21f), 0f, 1f);

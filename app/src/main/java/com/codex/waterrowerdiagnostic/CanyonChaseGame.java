@@ -50,15 +50,20 @@ import android.view.MotionEvent;
  *
  * <p>The light moves from afternoon to dusk along the run ({@link CanyonFlightGame.Daylight}).
  *
- * <p>Perspective is a simple pinhole: a point {@code z} metres ahead projects to
- * {@code scale = FOCAL / z}, so near segments are wide and far ones converge on the horizon.
+ * <p>3.27.0 motion pass: a real chase camera. A pinhole {@link #CAM_H} above the sand and
+ * {@code camD} behind your craft, with a wide lens, so the floor, the gullies in the walls, the
+ * stones and the scrub stream past at the boat's true speed and sweep off the screen edges. The
+ * camera lags your craft sideways, yaws into the bend ahead and rolls with the bank. Your effort
+ * drives the craft through {@link #strokePhase()}: on every drive it digs its tail in, lifts its
+ * nose, flares its engines, throws dust and surges, and the view pushes in; on the recovery it
+ * glides and bobs. All of it is drawing - the race is still decided in world metres, and nothing
+ * that scores reads the camera.
  */
 final class CanyonChaseGame extends GameView {
 
     private static final int SEGMENTS = 44;
     private static final float SEG_LEN = 7f;          // metres per drawn segment
     private static final float CANYON_HALF = 16f;     // metres from centreline to wall
-    private static final float FOCAL = 26f;
     /** Metres from the wall at which the craft scrapes. */
     private static final float WALL_MARGIN = 3f;
     private static final float SPIRE = 3f;            // half-width of a single fork spire
@@ -83,8 +88,79 @@ final class CanyonChaseGame extends GameView {
     /** Metres the gap must actually swing before the lead is called changed. */
     private static final float LEAD_HYSTERESIS = 5f;
 
-    /** Your craft is drawn this much bigger than the 3.24 chevron: it is the hero of the frame. */
-    private static final float CRAFT_SCALE = 1.3f;
+    /* ---------- the chase camera and the 3.27.0 motion pass: drawing only, never logic ---------- */
+
+    /** Camera height above the sand, metres: low, so the ground rushes. */
+    private static final float CAM_H = 1.8f;
+    /** Horizon, and the sand under your craft, as fractions of the view's height. */
+    private static final float HORIZON = 0.30f;
+    private static final float GROUND_Y = 0.78f;
+    /** Canyon wall height, metres. */
+    private static final float WALL_H = 9f;
+    /** Nearest depth drawn, metres in front of the camera. */
+    private static final float NEAR_Z = 0.6f;
+    /** Your craft's drawCraft scale: about 270 px across, the hero of the frame. */
+    private static final float CRAFT_DRAW = 3.2f;
+    private static final int STREAKS = 22;
+    private static final String[] CP_LABELS = {"", "CP 1", "CP 2", "CP 3", "CP 4", "CP 5"};
+
+    private float focal = 1f;
+    private float horizonY;
+    /** Metres from the camera to your craft, solved so the craft sits at {@link #GROUND_Y}. */
+    private float camD = 4f;
+    private float camX;
+    private float camYaw;
+    /** Screen x of the vanishing point: the centre, panned by the camera's yaw into a bend. */
+    private float vpX;
+    private boolean camInit;
+    /** 0..1: how much the rower is driving right now, from {@link #strokePhase()}. */
+    private float drive;
+    private float effort = 1f;
+    private float lastStrokePhase;
+    private boolean phaseRising;
+    private boolean driveLatched;
+    private float pitch;
+    private float pitchVel;
+    private float lunge;
+    private float lungeVel;
+    private float zoom;
+    private float zoomVel;
+    private float flash;
+    private int flashColor;
+    private float gateRingAge = 9f;
+    private int gateRingColor;
+    private float dustRingAge = 9f;
+    /** Last frame's craft on screen: where event bursts are thrown from. */
+    private float shipSX;
+    private float shipSY;
+    private float shipGY;
+    private final float[] streakZ = new float[STREAKS];
+    private final float[] streakR = new float[STREAKS];
+    private final float[] streakCos = new float[STREAKS];
+    private final float[] streakSin = new float[STREAKS];
+    private boolean streaksInit;
+
+    /* HUD strings, rebuilt only when the figure they show changes. */
+    private int gapKey = Integer.MIN_VALUE;
+    private String gapText;
+    private int overCapKey = Integer.MIN_VALUE;
+    private String overCap;
+    private int forkCapKey = Integer.MIN_VALUE;
+    private String forkCap;
+    private int leadKeyA = Integer.MIN_VALUE;
+    private int leadKeyB;
+    private int leadKeyC;
+    private String leadText;
+    private int runKey = Integer.MIN_VALUE;
+    private String runText;
+    private int scoreKey = Integer.MIN_VALUE;
+    private String scoreText;
+    private int timeKey = Integer.MIN_VALUE;
+    private String timeText;
+    private int rivalTagKey = Integer.MIN_VALUE;
+    private String rivalTagText;
+    private int paceHintKey = Integer.MIN_VALUE;
+    private String paceHint;
 
     private static final int LEFT_ROAD = 0;
     private static final int RIGHT_ROAD = 1;
@@ -272,6 +348,18 @@ final class CanyonChaseGame extends GameView {
         popupUntil = 0;
         lastPhase = 0;
         map.collapse();
+        camInit = false;
+        drive = 0f;
+        pitch = 0f;
+        pitchVel = 0f;
+        lunge = 0f;
+        lungeVel = 0f;
+        zoom = 0f;
+        zoomVel = 0f;
+        flash = 0f;
+        gateRingAge = 9f;
+        dustRingAge = 9f;
+        driveLatched = false;
     }
 
     @Override
@@ -404,6 +492,7 @@ final class CanyonChaseGame extends GameView {
         boostFullSince = 0;
         shake.kick(dp(6f));
         popup("BOOST", 0xFFFF8A3D);
+        juice(0xFFFF8A3D, 1f, 0f);
     }
 
     private boolean boosting() {
@@ -440,8 +529,10 @@ final class CanyonChaseGame extends GameView {
             if (!ahead) {
                 score += 10 * pointMul;
                 popup("PAST THE RIVAL  +" + (10 * pointMul), ACCENT);
+                juice(ACCENT, 0.5f, dp(3f));
             } else {
                 popup("THE RIVAL IS PAST YOU", 0xFFE8557F);
+                juice(0xFFE8557F, 0.35f, 0f);
             }
         }
     }
@@ -503,8 +594,10 @@ final class CanyonChaseGame extends GameView {
         float prevLat = lateral;
         lateral += (targetLat - lateral) * Math.min(1f, (hasSteering() ? 6.0f : 2.0f) * dt);
         lateralVel = dt > 0 ? (lateral - prevLat) / dt : 0f;
-        // Bank into the turn: your own drift plus the canyon bending under you.
-        float targetBank = Math.max(-28f, Math.min(28f, lateralVel * 2.4f - canyonBend * 1.1f));
+        // Bank into the turn: your own drift plus the canyon bending under you. Positive is the
+        // right wing down (canvas rotation is clockwise). 3.27.0: the bend term had the wrong sign,
+        // so the craft leaned OUT of every bend; this is drawing only, nothing reads it.
+        float targetBank = Math.max(-28f, Math.min(28f, lateralVel * 2.4f + canyonBend * 1.1f));
         bank += (targetBank - bank) * Math.min(1f, 4f * dt);
 
         float centre = centreAt(x);
@@ -565,13 +658,15 @@ final class CanyonChaseGame extends GameView {
                     shortcuts++;
                     score += 12 * pointMul;
                     popup("THREADED THE SLOT  +" + Math.round(SLOT_GAIN) + " m", 0xFFFF8A3D);
-                    fx.burst(w / 2f, h * 0.7f, 30, dp(200f), 0.6f, dp(3f), 0xFFFF8A3D, false);
+                    fx.burst(shipSX, shipSY, 30, dp(320f), 0.6f, dp(5f), 0xFFFF8A3D, false);
+                    juice(0xFFFF8A3D, 0.8f, dp(7f));
                 } else if (forkRoad == LEFT_ROAD) {
                     hunterGap += SHORTCUT_GAIN;
                     shortcuts++;
                     score += 5 * pointMul;
                     popup("SHORTCUT  +" + Math.round(SHORTCUT_GAIN) + " m", 0xFFF5C518);
-                    fx.burst(w / 2f, h * 0.7f, 26, dp(180f), 0.6f, dp(3f), 0xFFF5C518, false);
+                    fx.burst(shipSX, shipSY, 26, dp(300f), 0.6f, dp(5f), 0xFFF5C518, false);
+                    juice(0xFFF5C518, 0.7f, dp(6f));
                 } else {
                     popup("THROUGH THE WIDE ROAD", ACCENT);
                 }
@@ -590,8 +685,13 @@ final class CanyonChaseGame extends GameView {
                 float away = spireHit ? (offLine > bandC[Math.max(0, hitBand)] ? 1f : -1f)
                         : (offLine > 0 ? -1f : 1f);
                 lateral += away * 2.5f;
-                fx.burst(w * 0.5f + away * w * (spireHit ? 0.08f : 0.34f), h * 0.62f, 22, dp(170f), 0.5f,
-                        dp(3.5f), 0xFFD89A3A, false);
+                // Sparks off the wingtip that touched: the obstacle is on the side away from "away".
+                fx.burst(shipSX - away * dp(spireHit ? 70f : 125f), shipSY + dp(8f), 26, dp(260f), 0.5f,
+                        dp(4f), 0xFFFFC04A, false);
+                fx.burst(shipSX - away * dp(spireHit ? 70f : 125f), shipSY + dp(8f), 14, dp(160f), 0.7f,
+                        dp(7f), 0xFFD89A3A, false);
+                flash = Math.max(flash, 0.55f);
+                flashColor = BAD;
             }
             // Timing gates: the split medalled against this rower's own speeds, and a clean one
             // (no rock since the last gate) charges the boost.
@@ -618,7 +718,8 @@ final class CanyonChaseGame extends GameView {
                 cleanSinceCheck = true;
                 popup("CP " + checkIndex + "  " + CanyonRouteMap.MEDAL_NAME[medal] + "  "
                         + CanyonRouteMap.time(split) + extra, CanyonRouteMap.MEDAL_COLOR[medal]);
-                fx.burst(w / 2f, h * 0.66f, 22, dp(170f), 0.6f, dp(3f), CanyonRouteMap.MEDAL_COLOR[medal], false);
+                fx.burst(shipSX, shipSY, 34, dp(340f), 0.7f, dp(5f), CanyonRouteMap.MEDAL_COLOR[medal], false);
+                juice(CanyonRouteMap.MEDAL_COLOR[medal], 1f, dp(8f));
                 nextCheckAt += CHECK_METRES;
             }
             // The hunter holds a little under the rower's own low pace and creeps faster.
@@ -628,15 +729,18 @@ final class CanyonChaseGame extends GameView {
             if (hunterGap <= 0) {
                 over = true;
                 saveRecords();
+                juice(BAD, 1f, dp(14f));
             } else if (x >= EXIT_METRES) {
                 finishRun();
+                juice(0xFFF2F2EE, 1f, 0f);
             }
         }
         shake.step(dt);
         fx.step(dt, 0f);
+        stepMotion(Math.min(dt, 0.05f), speed, w, h, live);
 
         float danger = (float) Math.max(0, 1 - hunterGap / 26.0);
-        float horizon = h * 0.30f;
+        float horizon = horizonY;
         float dayT = CanyonFlightGame.Daylight.progress(x + dayOffset);
         float dusk = CanyonFlightGame.Daylight.shade(dayT);
         int phase = CanyonFlightGame.Daylight.phaseIndex(dayT);
@@ -649,10 +753,15 @@ final class CanyonChaseGame extends GameView {
 
         c.save();
         c.translate(shake.dx, shake.dy);
-        // Roll the world against the bank so turns feel banked rather than slid.
-        c.rotate(-bank * 0.35f, w / 2f, h * 0.8f);
+        // The camera rolls with the craft's bank, part of the way, so turns feel banked.
+        c.rotate(-bank * 0.35f, w / 2f, h * GROUND_Y);
+        // Push in on the drive, pull wide on boost: a zoom anchored on the sand under the craft.
+        float ws = 1f + 0.06f * zoom - 0.08f * boostGlow;
+        c.scale(ws, ws, shipSX > 0f ? shipSX : w / 2f, h * GROUND_Y);
 
-        // Sky, sun and haze: cached per step of the light, never per frame.
+        // Sky, sun and skyline sit at infinity: they pan with the camera's yaw but never parallax.
+        c.save();
+        c.translate(vpX - w / 2f, 0f);
         if (skyShader == null || skyT != dayT || skyHorizon != horizon) {
             skyT = dayT;
             skyHorizon = horizon;
@@ -666,249 +775,20 @@ final class CanyonChaseGame extends GameView {
         paint.setShader(null);
         drawSun(c, w, horizon, dayT);
         drawHorizonLife(c, w, horizon, dusk, dayT);
-
-        // Canyon: walk segments from far to near so nearer geometry paints over farther.
-        // Camera kept inside the walls. Drawing only: scraping and the hunter use the real offLine.
-        float camLat = centre + Math.max(-(CANYON_HALF - 1.5f), Math.min(CANYON_HALF - 1.5f, offLine));
-        int nightFloor = 0xFF1C1220;
-        int hz = CanyonFlightGame.Daylight.horizon(dayT);
-        int sunC = CanyonFlightGame.Daylight.sun(dayT);
-        // One light for the canyon: the sun is ahead and to the right, so the left wall's face is
-        // sunlit and the right wall's is in violet shadow, and both recede into the horizon haze.
-        int litNear = blend(0xFFB65A30, sunC, 0.22f);
-        int shadeNear = 0xFF4A2438;
-        float sunLeft = 1f - dusk;
-        long segBase = (long) Math.floor(x / SEG_LEN);
-        float k = w * 0.05f;
-        for (int i = SEGMENTS - 1; i >= 1; i--) {
-            float zFar = i * SEG_LEN;
-            float zNear = (i - 1) * SEG_LEN;
-            // Sub-segment scroll so the world slides smoothly between whole segments.
-            float frac = (float) ((x % SEG_LEN) / SEG_LEN);
-            zFar -= frac * SEG_LEN;
-            zNear -= frac * SEG_LEN;
-            if (zNear < 1.2f) {
-                zNear = 1.2f;
-            }
-            float sFar = FOCAL / zFar;
-            float sNear = FOCAL / zNear;
-            float yFar = horizon + sFar * h * 0.34f;
-            float yNear = horizon + sNear * h * 0.34f;
-            float cFar = centreAt(x + zFar) - camLat;
-            float cNear = centreAt(x + zNear) - camLat;
-
-            float lFar = w / 2f + (cFar - leftWall(x + zFar)) * sFar * k;
-            float rFar = w / 2f + (cFar + CANYON_HALF) * sFar * k;
-            float lNear = w / 2f + (cNear - leftWall(x + zNear)) * sNear * k;
-            float rNear = w / 2f + (cNear + CANYON_HALF) * sNear * k;
-
-            float depth = i / (float) SEGMENTS;
-            // Atmospheric perspective: the farther the rock, the more of the horizon's colour it takes.
-            float haze = depth * (0.35f + depth * 0.5f);
-            int floor = CanyonFlightGame.Daylight.blend(
-                    blend(blend(0xFF7A5232, 0xFFC08A5A, depth), hz, depth * depth * 0.45f), nightFloor, dusk);
-            int litWall = CanyonFlightGame.Daylight.blend(blend(litNear, hz, haze), nightFloor, dusk);
-            int shadeWall = CanyonFlightGame.Daylight.blend(blend(shadeNear, hz, haze * 0.85f), nightFloor, dusk);
-
-            // Floor quad.
-            paint.setColor(i % 2 == 0 ? floor : blend(floor, 0xFF000000, 0.06f));
-            path.reset();
-            path.moveTo(lNear, yNear);
-            path.lineTo(rNear, yNear);
-            path.lineTo(rFar, yFar);
-            path.lineTo(lFar, yFar);
-            path.close();
-            c.drawPath(path, paint);
-            // The shadow the right wall throws across the sand.
-            if (i <= 34) {
-                float cast = 3.5f;
-                paint.setColor(0x30140818);
-                path.reset();
-                path.moveTo(rNear - cast * sNear * k, yNear);
-                path.lineTo(rNear, yNear);
-                path.lineTo(rFar, yFar);
-                path.lineTo(rFar - cast * sFar * k, yFar);
-                path.close();
-                c.drawPath(path, paint);
-            }
-
-            // Walls rising from the floor edges. Their tops vary by world segment, so the rim is a
-            // ragged skyline that stays on the rock as you pass it.
-            float wallHNear = sNear * h * 0.9f;
-            float wallHFar = sFar * h * 0.9f;
-            long idxN = segBase + i - 1;
-            long idxF = segBase + i;
-            float lhN = wallHNear * rimVar(idxN, 0);
-            float lhF = wallHFar * rimVar(idxF, 0);
-            float rhN = wallHNear * rimVar(idxN, 1);
-            float rhF = wallHFar * rimVar(idxF, 1);
-            paint.setColor(litWall);
-            path.reset();
-            path.moveTo(lNear, yNear);
-            path.lineTo(lFar, yFar);
-            path.lineTo(lFar, yFar - lhF);
-            path.lineTo(lNear, yNear - lhN);
-            path.close();
-            c.drawPath(path, paint);
-            paint.setColor(shadeWall);
-            path.reset();
-            path.moveTo(rNear, yNear);
-            path.lineTo(rFar, yFar);
-            path.lineTo(rFar, yFar - rhF);
-            path.lineTo(rNear, yNear - rhN);
-            path.close();
-            c.drawPath(path, paint);
-            if (i <= 30) {
-                // Sun on the rims: a bright lip on the lit wall, a warm one on the shadowed wall.
-                paint.setColor(blend(litWall, 0xFFFFD9A8, 0.4f * sunLeft));
-                path.reset();
-                path.moveTo(lNear, yNear - lhN);
-                path.lineTo(lFar, yFar - lhF);
-                path.lineTo(lFar, yFar - lhF * 0.92f);
-                path.lineTo(lNear, yNear - lhN * 0.92f);
-                path.close();
-                c.drawPath(path, paint);
-                paint.setColor(blend(shadeWall, sunC, 0.35f * sunLeft));
-                path.reset();
-                path.moveTo(rNear, yNear - rhN);
-                path.lineTo(rFar, yFar - rhF);
-                path.lineTo(rFar, yFar - rhF * 0.95f);
-                path.lineTo(rNear, yNear - rhN * 0.95f);
-                path.close();
-                c.drawPath(path, paint);
-            }
-
-            float rampN = forkRamp(x + zNear);
-            float rampF = forkRamp(x + zFar);
-            // Racing line down the middle: dashes you can aim at. Not through a spire.
-            if (i % 2 == 0 && rampN <= 0f && rampF <= 0f) {
-                paint.setColor(0x99FFE28A);
-                float mNear = w / 2f + cNear * sNear * k;
-                float mFar = w / 2f + cFar * sFar * k;
-                paint.setStrokeWidth(Math.max(1f, sNear * dp(7f)));
-                c.drawLine(mNear, yNear, mFar, yFar, paint);
-            }
-            // Strata: level bands on both walls, so they read as layered rock. Only where they are
-            // big enough to see - the far segments are a few pixels tall.
-            if (i <= 26) {
-                for (int b = 0; b < 2; b++) {
-                    float lo = b == 0 ? 0.30f : 0.56f;
-                    float hi = b == 0 ? 0.38f : 0.61f;
-                    paint.setColor(b == 0 ? 0x30000000 : (((int) (0x22 * sunLeft)) << 24) | 0xFFE0B0);
-                    path.reset();
-                    path.moveTo(lNear, yNear - wallHNear * lo);
-                    path.lineTo(lFar, yFar - wallHFar * lo);
-                    path.lineTo(lFar, yFar - wallHFar * hi);
-                    path.lineTo(lNear, yNear - wallHNear * hi);
-                    path.close();
-                    c.drawPath(path, paint);
-                    path.reset();
-                    path.moveTo(rNear, yNear - wallHNear * lo);
-                    path.lineTo(rFar, yFar - wallHFar * lo);
-                    path.lineTo(rFar, yFar - wallHFar * hi);
-                    path.lineTo(rNear, yNear - wallHNear * hi);
-                    path.close();
-                    c.drawPath(path, paint);
-                }
-            }
-            // Boulders near the walls, placed by segment so they stay put as you pass: a contact
-            // shadow, the rock, and its sunlit right side.
-            int seg = (int) Math.floor((x + zNear) / SEG_LEN);
-            if ((seg * 2654435761L & 7) < 3 && zNear > 2f) {
-                boolean leftSide = ((seg * 40503) & 1) == 0;
-                float along = leftSide ? -leftWall(x + zNear) + 3f : CANYON_HALF - 3f;
-                float bx = w / 2f + (cNear + along) * sNear * k;
-                float br = Math.max(dp(2f), sNear * dp(20f));
-                paint.setColor(0x38140818);
-                c.drawOval(bx - br * 1.2f, yNear - br * 0.25f, bx + br * 2.0f, yNear + br * 0.35f, paint);
-                paint.setColor(CanyonFlightGame.Daylight.blend(blend(0xFF4A3322, 0xFF9A7050, depth), nightFloor, dusk));
-                c.drawOval(bx - br * 1.4f, yNear - br * 1.3f, bx + br * 1.4f, yNear + br * 0.2f, paint);
-                paint.setColor((((int) (0x40 * sunLeft)) << 24) | 0xFFE0B8);
-                c.drawOval(bx + br * 0.1f, yNear - br * 1.15f, bx + br * 0.95f, yNear - br * 0.55f, paint);
-            }
-            // The fork's rock: one slab, or two with the slot between them. Its sun-facing side
-            // and top are lit like the left wall, its other side shaded like the right.
-            if (rampN > 0.02f || rampF > 0.02f) {
-                int slabs = forkSlot ? 2 : 1;
-                float halfN = (forkSlot ? SLOT_HALF : SPIRE) * rampN;
-                float halfF = (forkSlot ? SLOT_HALF : SPIRE) * rampF;
-                for (int sb = 0; sb < slabs; sb++) {
-                    float off = forkSlot ? (sb == 0 ? -SLOT_OFFSET : SLOT_OFFSET) : 0f;
-                    float aLN = w / 2f + (cNear + off - halfN) * sNear * k;
-                    float aRN = w / 2f + (cNear + off + halfN) * sNear * k;
-                    float aLF = w / 2f + (cFar + off - halfF) * sFar * k;
-                    float aRF = w / 2f + (cFar + off + halfF) * sFar * k;
-                    float hN = wallHNear * 0.8f;
-                    float hF = wallHFar * 0.8f;
-                    if (cNear + off - halfN > 0) {
-                        paint.setColor(blend(shadeWall, 0xFF000000, 0.1f));
-                        path.reset();
-                        path.moveTo(aLN, yNear);
-                        path.lineTo(aLF, yFar);
-                        path.lineTo(aLF, yFar - hF);
-                        path.lineTo(aLN, yNear - hN);
-                        path.close();
-                        c.drawPath(path, paint);
-                    }
-                    if (cNear + off + halfN < 0) {
-                        paint.setColor(litWall);
-                        path.reset();
-                        path.moveTo(aRN, yNear);
-                        path.lineTo(aRF, yFar);
-                        path.lineTo(aRF, yFar - hF);
-                        path.lineTo(aRN, yNear - hN);
-                        path.close();
-                        c.drawPath(path, paint);
-                    }
-                    paint.setColor(blend(litWall, 0xFFFFD9A8, 0.3f * sunLeft));
-                    path.reset();
-                    path.moveTo(aLN, yNear - hN);
-                    path.lineTo(aLF, yFar - hF);
-                    path.lineTo(aRF, yFar - hF);
-                    path.lineTo(aRN, yNear - hN);
-                    path.close();
-                    c.drawPath(path, paint);
-                }
-            }
-        }
-        drawCheckpoints(c, w, h, horizon, camLat);
-        drawForkSigns(c, w, h, horizon, camLat);
-        drawRival(c, w, h, horizon, camLat);
-
-        // Your craft near the bottom, banking.
-        // Clamped: pinned against a wall the craft used to be drawn far off-screen (seen on the
-        // emulator at surge speed), so you could not see what was scraping.
-        float shipX = Math.max(w * 0.12f, Math.min(w * 0.88f,
-                w / 2f + offLine * (FOCAL / 6f) * w * 0.05f * 0.35f));
-        float shipY = h * 0.80f;
-        // Contact shadow on the sand under the hover gap. It does not bank with the craft: the
-        // ground does not tilt.
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0x38100608);
-        c.drawOval(shipX - dp(64f), shipY + dp(26f), shipX + dp(64f), shipY + dp(46f), paint);
-        paint.setColor(0x48100608);
-        c.drawOval(shipX - dp(40f), shipY + dp(31f), shipX + dp(40f), shipY + dp(41f), paint);
-        c.save();
-        c.rotate(bank, shipX, shipY);
-        Fx.glow(c, shipX, shipY, dp(66f), boostGlow > 0.2f ? 0x66FF8A3D : 0x3535D0BA);
-        // Thrust, longer with speed and much longer on boost.
-        float thrust = dp(8f) + speed * dp(9f) + boostGlow * dp(60f);
-        float nozzleY = shipY + 12.5f * dp(1f) * CRAFT_SCALE;
-        Fx.glow(c, shipX - 14f * dp(1f) * CRAFT_SCALE, nozzleY, dp(28f), 0x77FFB04A);
-        Fx.glow(c, shipX + 14f * dp(1f) * CRAFT_SCALE, nozzleY, dp(28f), 0x77FFB04A);
-        drawCraft(c, shipX, shipY, CRAFT_SCALE, scraping ? BAD : boostGlow > 0.2f ? 0xFFFFD36A : ACCENT, thrust, true);
         c.restore();
-        // Dust thrown up behind the craft, more with speed.
-        dustClock += dt;
-        if (live && speed > 1.5f && dustClock > 0.05) {
-            dustClock = 0;
-            for (int j = 0; j < 2; j++) {
-                fx.spawn(shipX + (float) (Math.random() - 0.5) * dp(40f), shipY + dp(20f),
-                        (float) (Math.random() - 0.5) * dp(80f), dp(40f) + speed * dp(20f),
-                        0.7f, dp(4f) + (float) Math.random() * dp(4f), 0x88C89A6A, false);
-            }
+
+        // The canyon, far to near, with everything standing in it drawn at its own depth.
+        drawCanyon(c, w, h, dayT, dusk);
+        drawShimmer(c, w, dusk);
+        drawStreaks(c, speed);
+        drawHero(c, w, h, speed, scraping, live);
+        // A rival that has dropped in between the camera and your craft is nearer than you are.
+        float rz = (float) (rivalX - x) + camD;
+        if (rivalX < x && rz > NEAR_Z + 0.4f) {
+            drawRival(c, w, h, rz);
         }
         fx.draw(c);
+        drawGateRing(c);
         c.restore();
 
         // Close to a wall: its side of the screen warms, before the scrape.
@@ -916,7 +796,11 @@ final class CanyonChaseGame extends GameView {
             boolean rightSide = rightLimit - offLine < offLine - leftLimit;
             Fx.glow(c, rightSide ? w : 0f, h * 0.6f, w * 0.3f, ((int) (nearWall * 15) * 16 << 24) | 0xF0655D);
         }
-        Fx.speedLines(c, paint, w, h, speed + boostGlow * 3f, sessionSeconds, dp(1f));
+        if (flash > 0.02f) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(((int) (flash * flash * 120f) << 24) | (flashColor & 0x00FFFFFF));
+            c.drawRect(0, 0, w, h, paint);
+        }
         Fx.vignette(c, w, h, 0.3f + danger * 0.6f, danger > 0.15f ? 0x7A0A0A : 0x000000);
 
         // Rear-view mirror: the hunter, larger as it closes.
@@ -943,7 +827,7 @@ final class CanyonChaseGame extends GameView {
         paint.setShader(null);
         // A glass sheen across the top-left corner.
         paint.setColor(0x22FFFFFF);
-        path.reset();
+        path.rewind();
         path.moveTo(mx + dp(5f), gt);
         path.lineTo(mx + mw * 0.42f, gt);
         path.lineTo(mx + mw * 0.26f, gb);
@@ -959,7 +843,7 @@ final class CanyonChaseGame extends GameView {
         float hx = mx + mw / 2f - offLine * dp(1.6f);
         float hy = my + mh * 0.62f;
         paint.setColor(blend(0xFF6B3A8A, 0xFFFF3B5C, danger));
-        path.reset();
+        path.rewind();
         path.moveTo(hx, hy - hs);
         path.lineTo(hx - hs * 1.3f, hy + hs * 0.6f);
         path.lineTo(hx, hy + hs * 0.2f);
@@ -974,7 +858,7 @@ final class CanyonChaseGame extends GameView {
             float rs = dp(5f);
             float rx = mx + mw * 0.2f;
             paint.setColor(0xFFE8557F);
-            path.reset();
+            path.rewind();
             path.moveTo(rx, hy - rs);
             path.lineTo(rx - rs * 1.2f, hy + rs * 0.6f);
             path.lineTo(rx + rs * 1.2f, hy + rs * 0.6f);
@@ -983,7 +867,8 @@ final class CanyonChaseGame extends GameView {
         }
         label(c, "BEHIND YOU", mx + mw / 2f, my + dp(11f), 7.5f, FAINT, Paint.Align.CENTER);
 
-        // HUD.
+        // HUD. Every changing figure is cached against the value it shows, so the HUD builds a
+        // string only when a number actually changes rather than sixty times a second.
         String big;
         int col;
         if (!started) {
@@ -996,7 +881,12 @@ final class CanyonChaseGame extends GameView {
             big = "";
             col = TEXT;
         } else {
-            big = Math.round(hunterGap) + " m";
+            int g = (int) Math.round(hunterGap);
+            if (g != gapKey || gapText == null) {
+                gapKey = g;
+                gapText = g + " m";
+            }
+            big = gapText;
             col = hunterGap > 40 ? ACCENT : hunterGap > 18 ? WARN : BAD;
         }
         if (big.length() > 0) {
@@ -1010,7 +900,13 @@ final class CanyonChaseGame extends GameView {
             cap = sensor ? "take a stroke - tilt the handle to steer" : "take a stroke - your pace steers you across the canyon";
             capCol = FAINT;
         } else if (over) {
-            cap = "ran " + Math.round(x) + " m  ·  " + scrapes + " scrapes  ·  " + shortcuts + " shortcuts  ·  tap to run again";
+            int key = (int) Math.round(x) * 31 + scrapes * 7919 + shortcuts;
+            if (key != overCapKey || overCap == null) {
+                overCapKey = key;
+                overCap = "ran " + Math.round(x) + " m  ·  " + scrapes + " scrapes  ·  " + shortcuts
+                        + " shortcuts  ·  tap to run again";
+            }
+            cap = overCap;
             capCol = BAD;
         } else if (finished) {
             cap = "";
@@ -1022,11 +918,16 @@ final class CanyonChaseGame extends GameView {
             cap = spireHit ? "ON THE ROCK" : "SCRAPING THE WALL";
             capCol = BAD;
         } else if (forkRoad < 0 && toFork < 90) {
-            cap = "FORK IN " + Math.max(0, Math.round(toFork)) + " m  ·  "
-                    + (forkSlot
-                    ? (sensor ? "LEFT SHORTCUT, CENTRE SLOT, RIGHT WIDE" : "EASE OFF FOR THE SHORTCUT, HOLD YOUR PACE FOR THE SLOT")
-                    : (sensor ? "STEER LEFT FOR THE SHORTCUT, RIGHT FOR THE WIDE ROAD"
-                    : "EASE OFF FOR THE SHORTCUT, PULL FOR THE WIDE ROAD"));
+            int key = (int) Math.max(0, Math.round(toFork)) * 4 + (forkSlot ? 2 : 0) + (sensor ? 1 : 0);
+            if (key != forkCapKey || forkCap == null) {
+                forkCapKey = key;
+                forkCap = "FORK IN " + Math.max(0, Math.round(toFork)) + " m  ·  "
+                        + (forkSlot
+                        ? (sensor ? "LEFT SHORTCUT, CENTRE SLOT, RIGHT WIDE" : "EASE OFF FOR THE SHORTCUT, HOLD YOUR PACE FOR THE SLOT")
+                        : (sensor ? "STEER LEFT FOR THE SHORTCUT, RIGHT FOR THE WIDE ROAD"
+                        : "EASE OFF FOR THE SHORTCUT, PULL FOR THE WIDE ROAD"));
+            }
+            cap = forkCap;
             capCol = 0xFFF5C518;
         } else if (forkRoad == SLOT_ROAD) {
             cap = sensor ? "THE SLOT - DEAD STRAIGHT" : "THE SLOT - HOLD EXACTLY THIS PACE";
@@ -1050,17 +951,31 @@ final class CanyonChaseGame extends GameView {
         // The race against the rival, and how much canyon is left.
         if (started && !finished && !over) {
             float lead = (float) (x - rivalX);
-            label(c, (lead >= 0 ? "LEADING BY " + Math.round(lead) + " m" : "RIVAL AHEAD BY " + Math.round(-lead) + " m")
-                            + "   ·   " + Math.max(0, Math.round(EXIT_METRES - x)) + " m TO THE EXIT   ·   "
-                            + golds + "G " + silvers + "S " + bronzes + "B",
-                    w / 2f, my + mh + dp(58f), 9f, lead >= 0 ? ACCENT : 0xFFE8557F, Paint.Align.CENTER);
+            int la = Math.round(lead);
+            int lb = Math.max(0, (int) Math.round(EXIT_METRES - x));
+            int lc = golds * 10000 + silvers * 100 + bronzes;
+            if (la != leadKeyA || lb != leadKeyB || lc != leadKeyC || leadText == null) {
+                leadKeyA = la;
+                leadKeyB = lb;
+                leadKeyC = lc;
+                leadText = (lead >= 0 ? "LEADING BY " + Math.round(lead) + " m" : "RIVAL AHEAD BY " + Math.round(-lead) + " m")
+                        + "   ·   " + lb + " m TO THE EXIT   ·   "
+                        + golds + "G " + silvers + "S " + bronzes + "B";
+            }
+            label(c, leadText, w / 2f, my + mh + dp(58f), 9f, lead >= 0 ? ACCENT : 0xFFE8557F, Paint.Align.CENTER);
         }
         if (sessionSeconds < rivalTauntUntil) {
             bold(c, rivalTaunt, w / 2f, h * 0.34f, 16f, 0xFFFF9ABF, Paint.Align.CENTER);
         }
         if (sessionSeconds < popupUntil) {
-            float rise = (float) (1.6 - (popupUntil - sessionSeconds)) * dp(24f);
+            float age = (float) (1.6 - (popupUntil - sessionSeconds));
+            float rise = age * dp(24f);
+            // Pops in big and settles: the scale, never the alpha, so the text never greys out.
+            float pop = age < 0.18f ? 1.35f - 0.35f * (age / 0.18f) : 1f;
+            c.save();
+            c.scale(pop, pop, w / 2f, h * 0.5f - rise);
             bold(c, popupText, w / 2f, h * 0.5f - rise, 24f, popupColor, Paint.Align.CENTER);
+            c.restore();
         }
 
         drawPositionBar(c, w, h, offLine, leftLimit, rightLimit, sensor);
@@ -1072,11 +987,24 @@ final class CanyonChaseGame extends GameView {
 
         float fy = h - dp(12f);
         float col3 = w / 3f;
-        stat(c, col3 * 0.5f, fy, Math.round(x) + " m", "RUN");
-        stat(c, col3 * 1.5f, fy, String.valueOf(score), "SCORE");
+        int runM = (int) Math.round(x);
+        if (runM != runKey || runText == null) {
+            runKey = runM;
+            runText = runM + " m";
+        }
+        if (score != scoreKey || scoreText == null) {
+            scoreKey = score;
+            scoreText = String.valueOf(score);
+        }
+        stat(c, col3 * 0.5f, fy, runText, "RUN");
+        stat(c, col3 * 1.5f, fy, scoreText, "SCORE");
         stat(c, col3 * 2.5f, fy, bestExitText, "BEST EXIT");
-        label(c, CanyonFlightGame.Daylight.phaseName(phase) + "  ·  " + clock(activeSeconds),
-                w - dp(14f), dp(22f), 8.5f, 0xFFFFC27A, Paint.Align.RIGHT);
+        int tk = phase * 1000000 + (int) activeSeconds;
+        if (tk != timeKey || timeText == null) {
+            timeKey = tk;
+            timeText = CanyonFlightGame.Daylight.phaseName(phase) + "  ·  " + clock(activeSeconds);
+        }
+        label(c, timeText, w - dp(14f), dp(22f), 8.5f, 0xFFFFC27A, Paint.Align.RIGHT);
 
         if (finished) {
             float age = (float) (sessionSeconds - finishAt);
@@ -1084,6 +1012,971 @@ final class CanyonChaseGame extends GameView {
                     finishTimeText, finishLine1, finishLine2,
                     ACCENT, 0xFFE8557F, finishMargin, finishSeconds);
         }
+    }
+
+    /* ---------- motion: the camera, the stroke and the springs (drawing only) ---------- */
+
+    /** A flash, a shockwave ring round the craft, a camera punch and a shake: one event's juice. */
+    private void juice(int color, float strength, float shakePx) {
+        flash = Math.max(flash, strength);
+        flashColor = color;
+        gateRingAge = 0f;
+        gateRingColor = color;
+        zoomVel -= 7f * strength;
+        if (shakePx > 0f) {
+            shake.kick(shakePx);
+        }
+    }
+
+    /**
+     * Steps everything that moves with the rower but decides nothing: the drive envelope read
+     * from {@link #strokePhase()}, the springs that pitch, lunge and push the camera in on it, the
+     * chase camera itself, the wind streaks and the wingtip trails. Game logic never reads any of
+     * it - the race is decided entirely in world metres above.
+     */
+    private void stepMotion(float dt, float speed, float w, float h, boolean live) {
+        float typical = (float) Math.max(1.0, profile.typicalSpeed());
+        effort = Math.max(0.6f, Math.min(1.4f, speed / typical));
+
+        // The drive: strokePhase climbs only while the paddle is being accelerated by the handle.
+        float sp = strokePhase();
+        boolean rising = sp > lastStrokePhase + 1e-5f || (sp >= 0.999f && phaseRising);
+        phaseRising = rising;
+        lastStrokePhase = sp;
+        drive += ((rising ? 1f : 0f) - drive) * Math.min(1f, dt * (rising ? 14f : 3.2f));
+        if (!driveLatched && rising && sp > 0.12f) {
+            driveLatched = true;
+            onDrive();
+        } else if (driveLatched && !rising && sp < 0.3f) {
+            driveLatched = false;
+        }
+        // Under-damped springs, so the nose overshoots level after the drive and settles: the
+        // follow-through that makes the recovery read as a glide rather than a stop.
+        pitchVel += (110f * (drive - pitch) - 9f * pitchVel) * dt;
+        pitch += pitchVel * dt;
+        lungeVel += (70f * (drive * effort - lunge) - 8f * lungeVel) * dt;
+        lunge += lungeVel * dt;
+        zoomVel += (45f * (drive * effort - zoom) - 9f * zoomVel) * dt;
+        zoom += zoomVel * dt;
+        flash = Math.max(0f, flash - dt * 3.2f);
+        gateRingAge += dt;
+        dustRingAge += dt;
+
+        // The chase camera: low and close behind. Its push-in on each drive and its widening on
+        // boost are a zoom about your craft (see render), so the craft stays planted while the
+        // canyon swells round it.
+        focal = w * 0.45f;
+        horizonY = h * HORIZON;
+        camD = focal * CAM_H / (h * (GROUND_Y - HORIZON));
+        float craftX = centreAt(x) + lateral;
+        double camM = x - camD;
+        float lo = centreAt(camM) - leftWall(camM) + 1.5f;
+        float hi = centreAt(camM) + CANYON_HALF - 1.5f;
+        float camTarget = Math.max(lo, Math.min(hi, craftX));
+        // Look into the bend ahead, so the view swings through the canyon with you.
+        float yawTarget = (centreAt(x + 36) - centreAt(x)) / 36f * 0.45f;
+        if (!camInit) {
+            camX = camTarget;
+            camYaw = yawTarget;
+            camInit = true;
+        }
+        camX += (camTarget - camX) * Math.min(1f, dt * 2.6f);
+        camYaw += (yawTarget - camYaw) * Math.min(1f, dt * 2.2f);
+        vpX = w / 2f - focal * camYaw;
+
+        // Wind streaks travel toward you at the boat's real speed.
+        float v = speed + boostGlow * boostSpeed();
+        if (!streaksInit) {
+            for (int i = 0; i < STREAKS; i++) {
+                respawnStreak(i, 2f + (float) Math.random() * 36f);
+            }
+            streaksInit = true;
+        }
+        for (int i = 0; i < STREAKS; i++) {
+            streakZ[i] -= v * dt;
+            if (streakZ[i] < 1.0f) {
+                respawnStreak(i, 30f + (float) Math.random() * 10f);
+            }
+        }
+        // Dust off the sand behind the craft, flowing toward the camera at the true rate.
+        dustClock += dt;
+        if (live && speed > 1.2f && dustClock > 0.045) {
+            dustClock = 0;
+            float flow = (focal * CAM_H * v / (camD * camD));
+            for (int j = 0; j < 2; j++) {
+                fx.spawn(shipSX + (float) (Math.random() - 0.5) * dp(150f), shipGY - dp(4f),
+                        (float) (Math.random() - 0.5) * dp(160f), flow * (0.7f + (float) Math.random() * 0.5f),
+                        0.65f, dp(6f) + (float) Math.random() * dp(7f), 0x70C89A6A, false);
+            }
+        }
+    }
+
+    private void respawnStreak(int i, float z) {
+        // Anywhere round the view except a wedge straight up, where the HUD lives.
+        double a = -0.2 * Math.PI + Math.random() * 1.4 * Math.PI;
+        streakCos[i] = (float) Math.cos(a);
+        streakSin[i] = (float) Math.sin(a);
+        streakR[i] = 2.2f + (float) Math.random() * 3.2f;
+        streakZ[i] = z;
+    }
+
+    /** The catch: the craft digs in, dust blows out sideways and the engines flare. */
+    private void onDrive() {
+        if (!started || over || finished) {
+            return;
+        }
+        for (int j = 0; j < 14; j++) {
+            float side = (j % 2 == 0) ? -1f : 1f;
+            fx.spawn(shipSX + side * dp(40f + (float) Math.random() * 80f), shipGY - dp(6f),
+                    side * dp(220f + (float) Math.random() * 300f) * effort,
+                    dp(-40f + (float) Math.random() * 120f), 0.6f,
+                    dp(7f) + (float) Math.random() * dp(8f), 0x88D2A574, false);
+        }
+        for (int j = 0; j < 8; j++) {
+            float side = (j % 2 == 0) ? -1f : 1f;
+            fx.spawn(shipSX + side * dp(14f) * CRAFT_DRAW, shipSY + dp(14f) * CRAFT_DRAW * 0.74f,
+                    side * dp(40f) * (float) Math.random(), dp(420f + (float) Math.random() * 260f), 0.35f,
+                    dp(4f) + (float) Math.random() * dp(3f), 0xDDFFC06A, false);
+        }
+        dustRingAge = 0f;
+        shake.kick(dp(2f) * effort);
+    }
+
+    /* ---------- projection: a pinhole chase camera, CAM_H above the sand, camD behind you ---------- */
+
+    private float px(float worldX, float z) {
+        return vpX + focal * (worldX - camX) / z;
+    }
+
+    private float py(float worldY, float z) {
+        return horizonY + focal * (CAM_H - worldY) / z;
+    }
+
+    private void quad(Canvas c, float ax, float ay, float bx, float by, float cx, float cy, float dx, float dy) {
+        path.rewind();
+        path.moveTo(ax, ay);
+        path.lineTo(bx, by);
+        path.lineTo(cx, cy);
+        path.lineTo(dx, dy);
+        path.close();
+        c.drawPath(path, paint);
+    }
+
+    /** 0..1, fixed per world segment and salt, so scenery stays where it was put as you pass it. */
+    private static float hash01(long k, int salt) {
+        long v = k * 0x9E3779B97F4A7C15L + salt * 0xC2B2AE3D27D4EB4FL;
+        v ^= v >>> 29;
+        v *= 0xBF58476D1CE4E5B9L;
+        v ^= v >>> 32;
+        return (v & 0xFFFFFF) / (float) 0x1000000;
+    }
+
+    /**
+     * The canyon, walked from far to near so nearer rock paints over farther. Everything is
+     * anchored to world segments: panels, gullies and strata on the walls, ripples, stones, scrub
+     * and boulders on the sand. Close to the camera they sweep off the edges of the screen at the
+     * boat's real speed, which is what makes it read as fast.
+     */
+    private void drawCanyon(Canvas c, float w, float h, float dayT, float dusk) {
+        int nightFloor = 0xFF1C1220;
+        int hz = CanyonFlightGame.Daylight.horizon(dayT);
+        int sunC = CanyonFlightGame.Daylight.sun(dayT);
+        // One light for the canyon: the sun is ahead and to the right, so the left wall's face is
+        // sunlit and the right wall's is in violet shadow, and both recede into the horizon haze.
+        int litNear = blend(0xFFB65A30, sunC, 0.22f);
+        int shadeNear = 0xFF4A2438;
+        float sunLeft = 1f - dusk;
+        double camM = x - camD;
+        long k0 = (long) Math.floor((camM + NEAR_Z) / SEG_LEN);
+        float farZ = SEGMENTS * SEG_LEN;
+        paint.setStyle(Paint.Style.FILL);
+        for (long kk = k0 + SEGMENTS; kk >= k0; kk--) {
+            double m0 = kk * (double) SEG_LEN;
+            double mN = Math.max(m0, camM + NEAR_Z);
+            double mF = m0 + SEG_LEN;
+            float zN = (float) (mN - camM);
+            float zF = (float) (mF - camM);
+            if (zF <= NEAR_Z + 0.05f) {
+                continue;
+            }
+            float depth = Math.min(1f, zF / farZ);
+            // Atmospheric perspective: the farther the rock, the more of the horizon's colour it takes.
+            float haze = depth * (0.35f + depth * 0.5f);
+            int floor = CanyonFlightGame.Daylight.blend(
+                    blend(blend(0xFF7A5232, 0xFFC08A5A, depth), hz, depth * depth * 0.45f), nightFloor, dusk);
+            int litWall = CanyonFlightGame.Daylight.blend(blend(litNear, hz, haze), nightFloor, dusk);
+            int shadeWall = CanyonFlightGame.Daylight.blend(blend(shadeNear, hz, haze * 0.85f), nightFloor, dusk);
+            float cN = centreAt(mN);
+            float cF = centreAt(mF);
+            float lwN = cN - leftWall(mN);
+            float lwF = cF - leftWall(mF);
+            float rwN = cN + CANYON_HALF;
+            float rwF = cF + CANYON_HALF;
+            float lN = px(lwN, zN);
+            float lF = px(lwF, zF);
+            float rN = px(rwN, zN);
+            float rF = px(rwF, zF);
+            float yN = py(0f, zN);
+            float yF = py(0f, zF);
+
+            // Sand, banded by segment so the floor itself visibly runs toward you.
+            paint.setColor((kk & 1L) == 0 ? floor : blend(floor, 0xFF000000, 0.11f));
+            quad(c, lN, yN, rN, yN, rF, yF, lF, yF);
+            if (zN < 170f) {
+                // The scrape zone along each wall: rubble, so you can see where the rock begins.
+                paint.setColor(blend(floor, 0xFF5A2A1E, 0.26f));
+                quad(c, lN, yN, px(lwN + WALL_MARGIN, zN), yN, px(lwF + WALL_MARGIN, zF), yF, lF, yF);
+                quad(c, px(rwN - WALL_MARGIN, zN), yN, rN, yN, rF, yF, px(rwF - WALL_MARGIN, zF), yF);
+            }
+            if (zN < 240f) {
+                // The shadow the right wall throws across the sand.
+                paint.setColor(0x34140818);
+                quad(c, px(rwN - 4.5f, zN), yN, rN, yN, rF, yF, px(rwF - 4.5f, zF), yF);
+            }
+            if (zN < 46f) {
+                // Wind ripples across the sand, four to a segment.
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setColor(blend(floor, 0xFF000000, 0.2f));
+                for (int q = 1; q < 4; q++) {
+                    double m = m0 + q * SEG_LEN * 0.25;
+                    float z = (float) (m - camM);
+                    if (z < NEAR_Z + 0.2f) {
+                        continue;
+                    }
+                    float cc = centreAt(m);
+                    float yy = py(0f, z);
+                    paint.setStrokeWidth(Math.max(1f, focal * 0.035f / z));
+                    c.drawLine(px(cc - leftWall(m) + WALL_MARGIN, z), yy, px(cc + CANYON_HALF - WALL_MARGIN, z), yy, paint);
+                }
+                paint.setStyle(Paint.Style.FILL);
+            }
+            float rampN = forkRamp(mN);
+            float rampF = forkRamp(mF);
+            // Racing line down the middle: dashes you can aim at. Not through a spire.
+            if ((kk & 1L) == 0 && rampN <= 0f && rampF <= 0f) {
+                double mE = Math.min(mF, m0 + 3.2);
+                if (mE > mN) {
+                    float zE = (float) (mE - camM);
+                    float cE = centreAt(mE);
+                    float yE = py(0f, zE);
+                    paint.setColor(0xC8FFE28A);
+                    quad(c, px(cN - 0.2f, zN), yN, px(cN + 0.2f, zN), yN, px(cE + 0.2f, zE), yE, px(cE - 0.2f, zE), yE);
+                }
+            }
+            if (zN < 55f) {
+                drawStones(c, kk, m0, camM, floor);
+            }
+
+            // Walls: broken rock, slab by slab, with talus at the foot.
+            drawWall(c, 0, kk, m0, mN, mF, camM, zN, litWall, sunC, sunLeft, floor);
+            drawWall(c, 1, kk, m0, mN, mF, camM, zN, shadeWall, sunC, sunLeft, floor);
+            // Boulders and desert scrub along the scrape zone, fixed to the ground.
+            if (zN > NEAR_Z + 0.3f && zN < 100f) {
+                drawRoadside(c, kk, m0, camM, depth, dusk, sunLeft, nightFloor);
+            }
+            // The fork's rock: one slab, or two with the slot between them. Its sun-facing side
+            // and top are lit like the left wall, its other side shaded like the right.
+            if (rampN > 0.02f || rampF > 0.02f) {
+                int slabs = forkSlot ? 2 : 1;
+                float halfN = (forkSlot ? SLOT_HALF : SPIRE) * rampN;
+                float halfF = (forkSlot ? SLOT_HALF : SPIRE) * rampF;
+                float hN = WALL_H * 0.8f * Math.min(1f, rampN * 1.5f);
+                float hF = WALL_H * 0.8f * Math.min(1f, rampF * 1.5f);
+                for (int sb = 0; sb < slabs; sb++) {
+                    float off = forkSlot ? (sb == 0 ? -SLOT_OFFSET : SLOT_OFFSET) : 0f;
+                    float aLN = px(cN + off - halfN, zN);
+                    float aRN = px(cN + off + halfN, zN);
+                    float aLF = px(cF + off - halfF, zF);
+                    float aRF = px(cF + off + halfF, zF);
+                    if (cN + off - halfN > camX) {
+                        paint.setColor(blend(shadeWall, 0xFF000000, 0.1f));
+                        quad(c, aLN, yN, aLF, yF, aLF, py(hF, zF), aLN, py(hN, zN));
+                    }
+                    if (cN + off + halfN < camX) {
+                        paint.setColor(litWall);
+                        quad(c, aRN, yN, aRF, yF, aRF, py(hF, zF), aRN, py(hN, zN));
+                    }
+                    paint.setColor(blend(litWall, 0xFFFFD9A8, 0.3f * sunLeft));
+                    quad(c, aLN, py(hN, zN), aLF, py(hF, zF), aRF, py(hF, zF), aRN, py(hN, zN));
+                    // A dark base where the rock meets the sand.
+                    paint.setColor(0x40140818);
+                    quad(c, px(cN + off - halfN - 0.8f, zN), yN, px(cN + off + halfN + 0.8f, zN), yN,
+                            px(cF + off + halfF + 0.8f, zF), yF, px(cF + off - halfF - 0.8f, zF), yF);
+                }
+            }
+            // Things standing in this segment, drawn now so nearer rock can still cover them.
+            for (int gi = 1; gi * CHECK_METRES <= EXIT_METRES; gi++) {
+                double gm = gi * (double) CHECK_METRES;
+                if (gm > mN && gm <= mF) {
+                    drawGate(c, gi, gm, camM);
+                }
+            }
+            if (forkRoad < 0 && forkStart > mN && forkStart <= mF) {
+                drawForkSigns(c, (float) (forkStart - camM));
+            }
+            if (rivalX >= x && rivalX > mN && rivalX <= mF) {
+                drawRival(c, w, h, (float) (rivalX - camM));
+            }
+        }
+        // Beyond the drawn canyon: a marker where the rival is, so it never simply vanishes.
+        if (started && !finished && rivalX - camM > farZ) {
+            float z = farZ * 0.95f;
+            double m = camM + z;
+            drawRivalTag(c, px(centreAt(m), z), horizonY - dp(10f), (int) Math.round(rivalX - x), false);
+        }
+    }
+
+    /** Where a wall's face stands, in metres across the world: the left wall or the right. */
+    private float wallX(int side, double m) {
+        return side == 0 ? centreAt(m) - leftWall(m) : centreAt(m) + CANYON_HALF;
+    }
+
+    /** The skyline of one wall: long swells and saddles, different on each side. Slabs step off it. */
+    private static float rimAt(int side, double m) {
+        float s = side * 2.1f;
+        return WALL_H + 2.4f * (float) Math.sin(m / 37.0 + s) + 1.3f * (float) Math.sin(m / 13.3 + s * 1.7);
+    }
+
+    /**
+     * One wall across one segment, as rock rather than tiles (round 2 of the motion pass: the
+     * reviewer read the first version as plaid). The segment is broken into one to three slabs
+     * of very different widths, each with its own tone and its own top - stepped off a swelling
+     * skyline, with the odd tower and saddle, and tilted. Strata are wavy lenses that thicken,
+     * taper and stop, and jump a little at each joint. Gullies cut some joints and not others,
+     * to different heights. A talus apron and fallen rock pile against the foot.
+     */
+    private void drawWall(Canvas c, int side, long kk, double m0, double mN, double mF, double camM,
+                          float zN, int wall, int sunC, float sunLeft, int floor) {
+        boolean lit = side == 0;
+        int salt = side * 100;
+        float dir = side == 0 ? 1f : -1f;
+        int n = zN < 140f ? 1 + (int) (hash01(kk, 60 + salt) * 2.999f) : 1;
+        float h1 = hash01(kk, 61 + salt);
+        float h2 = hash01(kk, 62 + salt);
+        float f1 = 1f;
+        float f2 = 1f;
+        // Slabs 2 - 7 m wide. Never narrower than 2 m, so two joints leaning toward each other
+        // (at most 0.9 m each) can never cross and open a slit of sky between slabs.
+        if (n == 2) {
+            f1 = (2f + 3f * h1) / SEG_LEN;
+        } else if (n == 3) {
+            f1 = (2f + 1f * h1) / SEG_LEN;
+            f2 = f1 + (2f + (SEG_LEN - f1 * SEG_LEN - 4f) * h2) / SEG_LEN;
+        }
+        for (int j = 0; j < n; j++) {
+            float fa = j == 0 ? 0f : j == 1 ? f1 : f2;
+            float fb = j == n - 1 ? 1f : j == 0 ? f1 : f2;
+            double mA = m0 + fa * SEG_LEN;
+            double mB = m0 + fb * SEG_LEN;
+            if (mB <= mN) {
+                continue;
+            }
+            // Joints are shared with the neighbouring slab: the segment's own start, its cuts, and
+            // the next segment's start. Each leans, so the cracks run on a slant, and each sets the
+            // rim's height there, so the skyline is one jagged line of peaks, notches and saddles.
+            long idA = j == 0 ? kk * 4L : kk * 4L + j;
+            long idB = j == n - 1 ? (kk + 1) * 4L : kk * 4L + j + 1;
+            double mtA = mA + jointLean(side, idA);
+            double mtB = mB + jointLean(side, idB);
+            boolean clipped = mA < mN;
+            if (clipped) {
+                mA = mN;
+            }
+            // Only the camera's near plane clips a leaning joint; clipping it to the segment start
+            // straightened every joint that leaned toward you and opened a slit of sky beside it.
+            if (mtA < camM + NEAR_Z) {
+                mtA = camM + NEAR_Z;
+            }
+            if (mtB < mtA + 0.05) {
+                mtB = mtA + 0.05;
+            }
+            double mtM = (mtA + mtB) * 0.5;
+            float zA = (float) (mA - camM);
+            float zB = (float) (mB - camM);
+            float ztA = (float) (mtA - camM);
+            float ztB = (float) (mtB - camM);
+            float ztM = (float) (mtM - camM);
+            float sA = px(wallX(side, mA), zA);
+            float sB = px(wallX(side, mB), zB);
+            float stA = px(wallX(side, mtA), ztA);
+            float stB = px(wallX(side, mtB), ztB);
+            float stM = px(wallX(side, mtM), ztM);
+            float gA = py(0f, zA);
+            float gB = py(0f, zB);
+            int sj = salt + j * 7;
+            float tA = rimAt(side, mtA) + jointJag(side, idA);
+            float tB = rimAt(side, mtB) + jointJag(side, idB);
+            // A peak or a notch in the middle of the slab's top.
+            float hm = hash01(kk, 70 + sj);
+            float tM = (tA + tB) * 0.5f + (hm - 0.45f) * 1.6f + (hm > 0.94f ? 2f : 0f);
+            float tone = hash01(kk, 72 + sj) - 0.5f;
+            int face = lit
+                    ? (tone > 0 ? blend(wall, 0xFFFFDDB8, tone * 0.34f) : blend(wall, 0xFF2A0E10, -tone * 0.4f))
+                    : (tone > 0 ? blend(wall, 0xFF9A6A88, tone * 0.4f) : blend(wall, 0xFF000000, -tone * 0.4f));
+            paint.setColor(face);
+            path.rewind();
+            path.moveTo(sA, gA);
+            path.lineTo(sB, gB);
+            path.lineTo(stB, py(tB, ztB));
+            path.lineTo(stM, py(tM, ztM));
+            path.lineTo(stA, py(tA, ztA));
+            path.close();
+            c.drawPath(path, paint);
+            if (zA < 110f) {
+                // Strata: lenses whose height wanders and whose thickness swells, tapers and stops.
+                float fault = (hash01(kk, 73 + sj) - 0.5f) * 0.4f;
+                float lowTop = Math.min(tA, Math.min(tM, tB)) - 0.3f;
+                for (int b = 0; b < 3; b++) {
+                    float thA = strataThick(b, side, mA);
+                    float thB = strataThick(b, side, mB);
+                    if (thA < 0.02f && thB < 0.02f) {
+                        continue;
+                    }
+                    float cA = strataMid(b, side, mA) + fault;
+                    float cB = strataMid(b, side, mB) + fault;
+                    float topA = Math.min(cA + thA * 0.5f, lowTop);
+                    float topB = Math.min(cB + thB * 0.5f, lowTop);
+                    float botA = Math.min(cA - thA * 0.5f, topA);
+                    float botB = Math.min(cB - thB * 0.5f, topB);
+                    if (b == 1) {
+                        paint.setColor((((int) ((lit ? 0x40 : 0x22) * sunLeft)) << 24) | 0xFFE0B0);
+                    } else {
+                        paint.setColor(b == 0 ? 0x40200810 : 0x30200810);
+                    }
+                    quad(c, sA, py(botA, zA), sB, py(botB, zB), sB, py(topB, zB), sA, py(topA, zA));
+                }
+            }
+            if (!clipped && zA < 130f && hash01(kk, 74 + sj) < 0.6f) {
+                // A gully down this joint, on its slant, some to the rim and some stopping part way.
+                double gw = 0.25 + hash01(kk, 75 + sj) * 1.3;
+                double mG = Math.min(mB, mA + gw);
+                double mtG = Math.min(mtB, mtA + gw);
+                float zG = (float) (mG - camM);
+                float ztG = (float) (mtG - camM);
+                float reach = 0.45f + 0.55f * hash01(kk, 76 + sj);
+                float gt = Math.min(tA, tM) * reach;
+                // Interpolate the slanted joint to the gully's height.
+                double mgA = mA + (mtA - mA) * reach;
+                double mgG = mG + (mtG - mG) * reach;
+                float zgA = (float) (mgA - camM);
+                float zgG = (float) (mgG - camM);
+                paint.setColor(blend(face, lit ? 0xFF2A0E10 : 0xFF0E0612, 0.42f));
+                quad(c, sA, gA, px(wallX(side, mG), zG), py(0f, zG),
+                        px(wallX(side, mgG), zgG), py(gt * 0.92f, zgG), px(wallX(side, mgA), zgA), py(gt, zgA));
+            }
+            // The sun catches the top of every slab: a lip that follows the jagged rim.
+            paint.setColor(lit ? blend(face, 0xFFFFD9A8, 0.45f * sunLeft) : blend(face, sunC, 0.38f * sunLeft));
+            path.rewind();
+            path.moveTo(stA, py(tA, ztA));
+            path.lineTo(stM, py(tM, ztM));
+            path.lineTo(stB, py(tB, ztB));
+            path.lineTo(stB, py(tB - 0.5f, ztB));
+            path.lineTo(stM, py(tM - 0.5f, ztM));
+            path.lineTo(stA, py(tA - 0.5f, ztA));
+            path.close();
+            c.drawPath(path, paint);
+        }
+        if (zN > 150f) {
+            return;
+        }
+        // Talus: a scree apron piled against the foot of the wall, higher in some places.
+        float zF = (float) (mF - camM);
+        float aN = talusAt(side, mN);
+        float aF = talusAt(side, mF);
+        float xN = wallX(side, mN);
+        float xF = wallX(side, mF);
+        int scree = blend(blend(wall, floor, 0.55f), 0xFF000000, lit ? 0.12f : 0.22f);
+        paint.setColor(scree);
+        quad(c, px(xN, zN), py(aN, zN), px(xF, zF), py(aF, zF),
+                px(xF + dir * aF * 1.1f, zF), py(0f, zF), px(xN + dir * aN * 1.1f, zN), py(0f, zN));
+        if (zN < 60f) {
+            // Rocks tumbled down the scree.
+            int rock = blend(scree, 0xFF000000, 0.25f);
+            int rockLit = blend(scree, 0xFFFFE0B8, 0.3f * sunLeft);
+            for (int q = 0; q < 2; q++) {
+                double m = m0 + hash01(kk, 140 + salt + q) * SEG_LEN;
+                float z = (float) (m - camM);
+                if (z < NEAR_Z + 0.4f) {
+                    continue;
+                }
+                float a = talusAt(side, m);
+                float out = (0.3f + hash01(kk, 150 + salt + q)) * a;
+                float bx = px(wallX(side, m) + dir * out, z);
+                float by = py(0f, z);
+                float r = focal * (0.18f + hash01(kk, 160 + salt + q) * 0.35f) / z;
+                paint.setColor(rock);
+                c.drawOval(bx - r * 1.3f, by - r * 1.3f, bx + r * 1.2f, by + r * 0.15f, paint);
+                paint.setColor(rockLit);
+                c.drawOval(bx - r * 0.7f, by - r * 1.2f, bx + r * 0.5f, by - r * 0.6f, paint);
+            }
+        }
+        if (zN < 120f && hash01(kk, 170 + salt) < 0.09f) {
+            // Now and then a block that has fallen off the wall, lying on the rubble.
+            double m = m0 + SEG_LEN * 0.5;
+            float z = (float) (m - camM);
+            if (z > NEAR_Z + 0.6f) {
+                float bx = px(wallX(side, m) + dir * 1.6f, z);
+                float by = py(0f, z);
+                float s = focal * (1.4f + hash01(kk, 171 + salt) * 0.8f) / z;
+                float sk = (hash01(kk, 172 + salt) - 0.5f) * 0.3f;
+                paint.setColor(0x40140818);
+                c.drawOval(bx - s * 0.8f, by - s * 0.12f, bx + s * 0.9f, by + s * 0.14f, paint);
+                paint.setColor(blend(wall, 0xFF000000, lit ? 0.2f : 0.1f));
+                path.rewind();
+                path.moveTo(bx - s * 0.62f, by);
+                path.lineTo(bx + s * 0.58f, by);
+                path.lineTo(bx + s * (0.5f + sk), by - s * 0.68f);
+                path.lineTo(bx - s * (0.44f - sk), by - s * 0.8f);
+                path.close();
+                c.drawPath(path, paint);
+                paint.setColor(blend(wall, 0xFFFFE0B8, 0.25f * sunLeft + 0.05f));
+                path.rewind();
+                path.moveTo(bx - s * (0.44f - sk), by - s * 0.8f);
+                path.lineTo(bx + s * (0.5f + sk), by - s * 0.68f);
+                path.lineTo(bx + s * (0.62f + sk), by - s * 0.86f);
+                path.lineTo(bx - s * (0.28f - sk), by - s * 0.98f);
+                path.close();
+                c.drawPath(path, paint);
+                paint.setColor(0x38000000);
+                c.drawRect(bx - s * 0.1f, by - s * 0.75f, bx - s * 0.06f, by, paint);
+            }
+        }
+    }
+
+    /** How far a joint's top leans along the wall from its foot, metres: cracks run on a slant. */
+    private static float jointLean(int side, long id) {
+        return (hash01(id, 210 + side) - 0.5f) * 1.8f;
+    }
+
+    /** The rim's offset at a joint: mostly jagged, now and then a pinnacle or a deep saddle. */
+    private static float jointJag(int side, long id) {
+        float h = hash01(id, 220 + side);
+        return (h - 0.5f) * 2.2f + (h > 0.93f ? 2.6f : 0f) - (h < 0.06f ? 2.8f : 0f);
+    }
+
+    /** Middle of stratum {@code b} at a distance: it wanders up and down along the wall. */
+    private static float strataMid(int b, int side, double m) {
+        float base = b == 0 ? 1.8f : b == 1 ? 4.1f : 6.4f;
+        return base + 0.45f * (float) Math.sin(m / 9.7 + b * 1.9 + side) + 0.2f * (float) Math.sin(m / 3.1 + b);
+    }
+
+    /** Thickness of stratum {@code b}: a lens that swells, tapers to nothing and stops for a while. */
+    private static float strataThick(int b, int side, double m) {
+        float base = b == 0 ? 0.6f : b == 1 ? 0.45f : 0.38f;
+        float lens = 1.7f * (float) Math.sin(m / (6.3 + b * 2.1) + b * 2.7 + side * 1.3) - 0.3f;
+        return base * Math.max(0f, Math.min(1f, lens));
+    }
+
+    /** Height of the scree at the foot of a wall, 0.3 - 1.4 m. */
+    private static float talusAt(int side, double m) {
+        return 0.3f + 0.7f * (0.5f + 0.5f * (float) Math.sin(m / 5.1 + side * 3))
+                + 0.4f * (0.5f + 0.5f * (float) Math.sin(m / 2.3 + side + 1));
+    }
+
+    /** Flat stones scattered over the sand: the nearest stream past the bottom of the frame. */
+    private void drawStones(Canvas c, long kk, double m0, double camM, int floor) {
+        int dark = blend(floor, 0xFF2A140C, 0.45f);
+        int lit = blend(floor, 0xFFFFE6C0, 0.3f);
+        for (int j = 0; j < 5; j++) {
+            double m = m0 + hash01(kk, 10 + j) * SEG_LEN;
+            float z = (float) (m - camM);
+            if (z < NEAR_Z + 0.4f || z > 55f) {
+                continue;
+            }
+            float lat = (hash01(kk, 20 + j) * 2f - 1f) * 12f;
+            float sx = px(centreAt(m) + lat, z);
+            float sy = py(0f, z);
+            float rw = focal * (0.10f + hash01(kk, 30 + j) * 0.16f) / z;
+            float rh = Math.max(dp(1f), rw * (0.22f + CAM_H / z));
+            paint.setColor(dark);
+            c.drawOval(sx - rw, sy - rh, sx + rw, sy + rh * 0.6f, paint);
+            paint.setColor(lit);
+            c.drawOval(sx - rw * 0.55f, sy - rh * 1.05f, sx + rw * 0.45f, sy - rh * 0.2f, paint);
+        }
+    }
+
+    /** A boulder and a clump of scrub per segment, on the rubble along the walls. */
+    private void drawRoadside(Canvas c, long kk, double m0, double camM, float depth, float dusk,
+                              float sunLeft, int nightFloor) {
+        if (hash01(kk, 40) < 0.62f) {
+            double m = m0 + hash01(kk, 41) * SEG_LEN;
+            float z = (float) (m - camM);
+            if (z > NEAR_Z + 0.3f) {
+                boolean leftSide = hash01(kk, 42) < 0.5f;
+                float cc = centreAt(m);
+                float along = leftSide ? cc - leftWall(m) + 1.2f + hash01(kk, 43) * 1.4f
+                        : cc + CANYON_HALF - 1.2f - hash01(kk, 43) * 1.4f;
+                float bx = px(along, z);
+                float by = py(0f, z);
+                float br = focal * (0.35f + hash01(kk, 44) * 0.4f) / z;
+                paint.setColor(0x40140818);
+                c.drawOval(bx - br * 1.3f, by - br * 0.22f, bx + br * 2.1f, by + br * 0.3f, paint);
+                paint.setColor(CanyonFlightGame.Daylight.blend(blend(0xFF4A3322, 0xFF9A7050, depth), nightFloor, dusk));
+                c.drawOval(bx - br * 1.4f, by - br * 1.5f, bx + br * 1.4f, by + br * 0.2f, paint);
+                paint.setColor((((int) (0x48 * sunLeft)) << 24) | 0xFFE0B8);
+                c.drawOval(bx + br * 0.05f, by - br * 1.35f, bx + br * 1.0f, by - br * 0.65f, paint);
+            }
+        }
+        if (hash01(kk, 50) < 0.7f) {
+            double m = m0 + hash01(kk, 51) * SEG_LEN;
+            float z = (float) (m - camM);
+            if (z > NEAR_Z + 0.3f) {
+                boolean leftSide = hash01(kk, 52) < 0.5f;
+                float cc = centreAt(m);
+                float along = leftSide ? cc - leftWall(m) + 2.0f + hash01(kk, 53) * 1.0f
+                        : cc + CANYON_HALF - 2.0f - hash01(kk, 53) * 1.0f;
+                float sx = px(along, z);
+                float sy = py(0f, z);
+                float r = focal * (0.28f + hash01(kk, 54) * 0.22f) / z;
+                int sage = CanyonFlightGame.Daylight.blend(blend(0xFF8A8650, 0xFFB8A878, depth * 0.6f), nightFloor, dusk);
+                int sageDark = blend(sage, 0xFF1E1A0C, 0.4f);
+                paint.setColor(0x34140818);
+                c.drawOval(sx - r * 1.6f, sy - r * 0.25f, sx + r * 1.8f, sy + r * 0.3f, paint);
+                paint.setColor(sageDark);
+                c.drawCircle(sx - r * 0.75f, sy - r * 0.55f, r * 0.7f, paint);
+                c.drawCircle(sx + r * 0.8f, sy - r * 0.5f, r * 0.65f, paint);
+                paint.setColor(sage);
+                c.drawCircle(sx, sy - r * 0.9f, r * 0.85f, paint);
+                paint.setColor(blend(sage, 0xFFFFF0C8, 0.35f * sunLeft));
+                c.drawCircle(sx + r * 0.25f, sy - r * 1.25f, r * 0.38f, paint);
+            }
+        }
+    }
+
+    /** A timing arch across the canyon, or the chequered exit, standing on the sand. */
+    private void drawGate(Canvas c, int index, double gm, double camM) {
+        float z = (float) (gm - camM);
+        if (z < NEAR_Z + 0.1f) {
+            return;
+        }
+        boolean exit = gm >= EXIT_METRES - 0.5f;
+        float cc = centreAt(gm);
+        float lx = px(cc - leftWall(gm) + 0.9f, z);
+        float rx = px(cc + CANYON_HALF - 0.9f, z);
+        float y0 = py(0f, z);
+        float top = py(6.2f, z);
+        float lintel = py(6.9f, z);
+        float post = Math.max(dp(2f), focal * 0.3f / z);
+        int col = exit ? 0xFFF2F2EE : 0xFFF5C518;
+        paint.setStyle(Paint.Style.FILL);
+        // A light curtain to drive through, with a scan line sweeping down it.
+        paint.setColor((col & 0x00FFFFFF) | 0x24000000);
+        c.drawRect(lx, top, rx, y0, paint);
+        float scan = (float) ((sessionSeconds * 0.8) % 1.0);
+        paint.setColor((col & 0x00FFFFFF) | 0x50000000);
+        float sy = top + (y0 - top) * scan;
+        c.drawRect(lx, sy - post * 0.4f, rx, sy + post * 0.4f, paint);
+        // The timing line on the sand.
+        paint.setColor((col & 0x00FFFFFF) | 0xD0000000);
+        float zb = z + 0.5f;
+        quad(c, lx, y0, rx, y0, px(centreAt(gm + 0.5) + CANYON_HALF - 0.9f, zb), py(0f, zb),
+                px(centreAt(gm + 0.5) - leftWall(gm + 0.5) + 0.9f, zb), py(0f, zb));
+        // Posts and lintel.
+        paint.setColor(col);
+        c.drawRect(lx - post, lintel, lx + post, y0, paint);
+        c.drawRect(rx - post, lintel, rx + post, y0, paint);
+        c.drawRect(lx - post, lintel, rx + post, top, paint);
+        paint.setColor(0x40000000);
+        c.drawRect(lx - post, top - (top - lintel) * 0.3f, rx + post, top, paint);
+        // Chasing lights along the lintel.
+        int lights = 9;
+        int lit = (int) (sessionSeconds * 8) % 3;
+        float lr = Math.max(dp(1.5f), (top - lintel) * 0.22f);
+        for (int q = 0; q < lights; q++) {
+            float qx = lx + (rx - lx) * (q + 0.5f) / lights;
+            paint.setColor(q % 3 == lit ? 0xFFFFFFFF : 0xFF8A6A10);
+            c.drawCircle(qx, (top + lintel) / 2f, lr, paint);
+        }
+        if (exit) {
+            float cell = (rx - lx) / 10f;
+            float bTop = py(7.9f, z);
+            for (int q = 0; q < 10; q++) {
+                paint.setColor((q % 2 == 0) ? 0xFFF2F2EE : 0xFF1B1526);
+                float qx = lx + q * cell;
+                c.drawRect(qx, bTop, qx + cell, lintel, paint);
+            }
+            float size = focal * 0.9f / z / dp(1f);
+            if (size > 7f) {
+                bold(c, "CANYON EXIT", (lx + rx) / 2f, bTop - post, Math.min(22f, size), 0xFFF2F2EE,
+                        Paint.Align.CENTER);
+            }
+        } else {
+            float size = focal * 0.75f / z / dp(1f);
+            if (size > 7f && index < CP_LABELS.length) {
+                bold(c, CP_LABELS[index], (lx + rx) / 2f, lintel - post, Math.min(20f, size), col, Paint.Align.CENTER);
+            }
+        }
+    }
+
+    /** Signs at the mouth of the next fork, drawn in perspective as it approaches. */
+    private void drawForkSigns(Canvas c, float z) {
+        if (z < 3f) {
+            return;
+        }
+        float y = py(3.4f, z);
+        float cc = centreAt(forkStart);
+        float size = Math.max(7f, Math.min(20f, focal * 0.55f / z / dp(1f)));
+        float bwid = dp(size * 7f);
+        float bht = dp(size * 1.9f);
+        int roads = forkSlot ? 3 : 2;
+        for (int r = 0; r < roads; r++) {
+            float sx = px(cc + roadCentre(r), z);
+            int col = r == LEFT_ROAD ? 0xFFF5C518 : r == SLOT_ROAD ? 0xFFFF8A3D : ACCENT;
+            String text = r == LEFT_ROAD ? "< SHORTCUT +12m"
+                    : r == SLOT_ROAD ? "SLOT +26m" : "WIDE ROAD >";
+            float bwr = r == SLOT_ROAD ? bwid * 0.62f : bwid;
+            // A post down to the sand, so the sign stands somewhere.
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xFF3A2A22);
+            float pw = Math.max(dp(1.5f), focal * 0.08f / z);
+            c.drawRect(sx - pw, y, sx + pw, py(0f, z), paint);
+            paint.setColor(0xEE1A1016);
+            c.drawRoundRect(sx - bwr / 2f, y - bht / 2f, sx + bwr / 2f, y + bht / 2f, dp(4f), dp(4f), paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1f, dp(size * 0.12f)));
+            paint.setColor(col);
+            c.drawRoundRect(sx - bwr / 2f, y - bht / 2f, sx + bwr / 2f, y + bht / 2f, dp(4f), dp(4f), paint);
+            paint.setStyle(Paint.Style.FILL);
+            bold(c, text, sx, y + dp(size * 0.35f), r == SLOT_ROAD ? size * 0.85f : size, col, Paint.Align.CENTER);
+        }
+    }
+
+    /**
+     * The rival, in the same perspective as everything else, drawn half again its true size so it
+     * reads from the seat, with its own bank, engines and a tag saying how far ahead it is.
+     */
+    private void drawRival(Canvas c, float w, float h, float z) {
+        float lat = (float) Math.sin(rivalX / 33.0) * 4.5f;
+        float wx = centreAt(rivalX) + lat;
+        float ahead = Math.max(0f, Math.min(1f, (z - camD) / 10f));
+        float enlarge = 1f + 0.5f * ahead;
+        float draw = Math.min(CRAFT_DRAW, Math.max(0.42f, CRAFT_DRAW * camD / z * enlarge));
+        float rx = px(wx, z);
+        float gy = py(0f, z);
+        float bob = (float) Math.sin(sessionSeconds * 5.3 + 1.0) * dp(3f) * draw / CRAFT_DRAW;
+        float ry = gy - dp(44f) * draw / CRAFT_DRAW + bob;
+        float u = dp(1f) * draw;
+        boolean surge = sessionSeconds < rivalSurgeUntil;
+        // Its line through the bend sets its bank.
+        float lat2 = (float) Math.sin((rivalX + 4.0) / 33.0) * 4.5f;
+        float slope = (centreAt(rivalX + 4.0) + lat2 - wx) / 4f;
+        float rbank = Math.max(-22f, Math.min(22f, slope * 45f));
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0x48100608);
+        c.drawOval(rx - 40f * u, gy - 5f * u, rx + 40f * u, gy + 5f * u, paint);
+        if (z - camD < 30f) {
+            // Near enough to race: a pink halo that pulses so you cannot miss it.
+            int pulse = ((int) (sessionSeconds * 4) & 1) == 0 ? 0x55E8557F : 0x33E8557F;
+            Fx.glow(c, rx, ry, Math.round(u * 70f / 8f) * 8f, pulse);
+        }
+        c.save();
+        c.translate(rx, ry);
+        c.rotate(rbank);
+        c.scale(1f, 0.74f, 0f, 14f * u);
+        float flame = u * (12f + 6f * (float) Math.sin(sessionSeconds * 2.6 * Math.PI)) + (surge ? u * 22f : 0f);
+        drawCraft(c, 0f, 0f, draw, 0xFFE8557F, flame, false);
+        c.restore();
+        if (rivalWasAhead || z > camD) {
+            drawRivalTag(c, rx, ry - 34f * u * 0.74f - dp(14f), (int) Math.round(rivalX - x), z - camD < 30f);
+        }
+    }
+
+    /** "RIVAL 23 m" on an opaque pill with a pointer, at a size readable from the seat. */
+    private void drawRivalTag(Canvas c, float tx, float ty, int metres, boolean near) {
+        if (metres != rivalTagKey || rivalTagText == null) {
+            rivalTagKey = metres;
+            rivalTagText = metres >= 0 ? "RIVAL  " + metres + " m" : "RIVAL";
+        }
+        float size = near ? 13f : 11f;
+        textPaint.setTextSize(dp(textDp(size)));
+        float tw = textPaint.measureText(rivalTagText);
+        float th = dp(textDp(size));
+        ty = Math.max(horizonY - dp(70f), ty);
+        float l = tx - tw / 2f - dp(10f);
+        float r = tx + tw / 2f + dp(10f);
+        float t = ty - th - dp(8f);
+        float b = ty + dp(2f);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xF21A1016);
+        c.drawRoundRect(l, t, r, b, dp(6f), dp(6f), paint);
+        path.rewind();
+        path.moveTo(tx - dp(7f), b - dp(1f));
+        path.lineTo(tx + dp(7f), b - dp(1f));
+        path.lineTo(tx, b + dp(8f));
+        path.close();
+        c.drawPath(path, paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(near ? 2.5f : 1.5f));
+        paint.setColor(0xFFE8557F);
+        c.drawRoundRect(l, t, r, b, dp(6f), dp(6f), paint);
+        paint.setStyle(Paint.Style.FILL);
+        bold(c, rivalTagText, tx, ty - dp(4f), size, 0xFFFF9ABF, Paint.Align.CENTER);
+    }
+
+    /** Heat shimmer over the sand at the far end of the canyon. */
+    private void drawShimmer(Canvas c, float w, float dusk) {
+        if (dusk > 0.7f) {
+            return;
+        }
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(2f));
+        paint.setColor(((int) (0x24 * (1f - dusk)) << 24) | 0xFFF2DC);
+        for (int i = 0; i < 3; i++) {
+            path.rewind();
+            float yb = horizonY + dp(5f + i * 8f);
+            for (int j = 0; j <= 24; j++) {
+                float sx = vpX - w * 0.32f + j * w * 0.64f / 24f;
+                float sy = yb + (float) Math.sin(j * 0.9 + sessionSeconds * (4 + i) + i * 2) * dp(1.8f);
+                if (j == 0) {
+                    path.moveTo(sx, sy);
+                } else {
+                    path.lineTo(sx, sy);
+                }
+            }
+            c.drawPath(path, paint);
+        }
+        paint.setStyle(Paint.Style.FILL);
+    }
+
+    /** Wind streaks rushing out of the vanishing point at the boat's real speed. */
+    private void drawStreaks(Canvas c, float speed) {
+        float v = speed + boostGlow * boostSpeed();
+        float typical = (float) Math.max(1.0, profile.typicalSpeed());
+        float strength = Math.max(0f, Math.min(1f, (v / typical - 0.45f) / 0.75f));
+        strength = Math.min(1f, strength * (0.75f + 0.45f * drive) + boostGlow * 0.5f);
+        if (strength <= 0.02f) {
+            return;
+        }
+        float blur = 0.10f + 0.08f * drive + 0.14f * boostGlow;
+        int rgb = boostGlow > 0.3f ? 0xFFC890 : 0xFFF1DC;
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        for (int i = 0; i < STREAKS; i++) {
+            float z = streakZ[i];
+            if (z < 1.0f) {
+                continue;
+            }
+            float z2 = z + v * blur + 0.15f;
+            float fade = Math.max(0f, Math.min(1f, (34f - z) / 14f));
+            int a = (int) (strength * fade * 150f);
+            if (a < 6) {
+                continue;
+            }
+            float fr = focal * streakR[i];
+            paint.setColor((a << 24) | rgb);
+            paint.setStrokeWidth(Math.max(dp(1f), focal * 0.016f / z));
+            c.drawLine(vpX + fr * streakCos[i] / z, horizonY + fr * streakSin[i] / z,
+                    vpX + fr * streakCos[i] / z2, horizonY + fr * streakSin[i] / z2, paint);
+        }
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setStyle(Paint.Style.FILL);
+    }
+
+    /**
+     * Your craft, low in the frame and big: it digs its tail in and lifts its nose on every drive,
+     * its engines flare, it surges up the screen and the camera pushes in after it; on the
+     * recovery it glides, settles and bobs on its cushion. It banks into bends and drifts.
+     */
+    private void drawHero(Canvas c, float w, float h, float speed, boolean scraping, boolean live) {
+        float u = dp(1f) * CRAFT_DRAW;
+        float craftX = centreAt(x) + lateral;
+        float sx = Math.max(w * 0.14f, Math.min(w * 0.86f, px(craftX, camD)));
+        float gy = py(0f, camD);
+        float glide = 1f - drive;
+        float bob = (float) Math.sin(sessionSeconds * 2.0 * Math.PI * 0.9) * dp(4f) * glide;
+        float hover = dp(46f) - dp(14f) * pitch + bob;
+        float sy = gy - hover - lunge * dp(24f);
+        shipSX = sx;
+        shipSY = sy;
+        shipGY = gy;
+        paint.setStyle(Paint.Style.FILL);
+        // Contact shadow: darker and tighter as the craft digs in, softer as it lifts.
+        float low = Math.max(0f, Math.min(1f, pitch));
+        float sw = 46f * u * (0.95f - 0.08f * low);
+        paint.setColor(((int) (0x34 + 0x22 * low) << 24) | 0x100608);
+        c.drawOval(sx - sw, gy - dp(10f), sx + sw, gy + dp(10f), paint);
+        paint.setColor(((int) (0x30 + 0x20 * low) << 24) | 0x100608);
+        c.drawOval(sx - sw * 0.6f, gy - dp(5f), sx + sw * 0.6f, gy + dp(5f), paint);
+        // The catch's blast ring across the sand.
+        if (dustRingAge < 0.5f) {
+            float t = dustRingAge / 0.5f;
+            float rr = 46f * u * (0.6f + 1.4f * t);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(7f) * (1f - t) + dp(1f));
+            paint.setColor(((int) ((1f - t) * 0x99) << 24) | 0xF0D2A8);
+            c.drawOval(sx - rr, gy - rr * 0.16f, sx + rr, gy + rr * 0.16f, paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
+        drawTrails(c, sx, sy, u, speed);
+
+        int base = scraping ? BAD : boostGlow > 0.2f ? 0xFFFFD36A : ACCENT;
+        float thrust = dp(16f) + speed * dp(9f) + drive * effort * dp(80f) + boostGlow * dp(90f);
+        c.save();
+        c.translate(sx, sy);
+        c.rotate(bank);
+        // Seen from low behind, the delta is foreshortened; the nose-up of the drive stretches it.
+        c.scale(1f + 0.04f * pitch, 0.74f * (1f + 0.26f * pitch), 0f, 14f * u);
+        Fx.glow(c, 0f, 0f, dp(120f), boostGlow > 0.2f ? 0x66FF8A3D : 0x3035D0BA);
+        boolean flare = drive > 0.45f || boostGlow > 0.3f;
+        int ng = flare ? 0xAAFFB04A : 0x66FFB04A;
+        float nr = flare ? dp(64f) : dp(40f);
+        Fx.glow(c, -14f * u, 13f * u, nr, ng);
+        Fx.glow(c, 14f * u, 13f * u, nr, ng);
+        drawCraft(c, 0f, 0f, CRAFT_DRAW, base, thrust, true);
+        c.restore();
+    }
+
+    /**
+     * Vapour off the wingtips: a short tapering wisp streaming straight back toward the camera,
+     * its length the distance the air moves past in a tenth of a second, its alpha falling to
+     * nothing. (Round 2: the first version laid a long history of points and read as wires.)
+     */
+    private void drawTrails(Canvas c, float sx, float sy, float u, float speed) {
+        float v = speed + boostGlow * boostSpeed();
+        if (v < 1.5f) {
+            return;
+        }
+        float rad = (float) Math.toRadians(bank);
+        float cs = (float) Math.cos(rad);
+        float sn = (float) Math.sin(rad);
+        float tx = 41f * u;
+        float ty = 13.5f * u * 0.74f;
+        // Back toward the camera is straight away from the vanishing point, scaled by how far
+        // the air travels in the blur time against the craft's distance from the lens.
+        float blur = 0.08f + 0.05f * drive + 0.08f * boostGlow;
+        float grow = camD / Math.max(0.8f, camD - v * blur) - 1f;
+        int rgb = boostGlow > 0.3f ? 0xFFC070 : 0xE8FFF8;
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        for (int sd = -1; sd <= 1; sd += 2) {
+            float wx = sx + sd * tx * cs - ty * sn;
+            float wy = sy + sd * tx * sn + ty * cs;
+            float dx = (wx - vpX) * grow;
+            float dy = (wy - horizonY) * grow;
+            for (int i = 0; i < 3; i++) {
+                float a0 = i / 3f;
+                float a1 = (i + 1) / 3f;
+                paint.setColor(((int) (0x88 * (1f - a0) * (1f - a0)) << 24) | rgb);
+                paint.setStrokeWidth(dp(4f) * (1f - a0 * 0.6f));
+                c.drawLine(wx + dx * a0, wy + dy * a0, wx + dx * a1, wy + dy * a1, paint);
+            }
+        }
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setStyle(Paint.Style.FILL);
+    }
+
+    /** The shockwave that rings out from the craft on a gate, a fork bonus, a boost or the finish. */
+    private void drawGateRing(Canvas c) {
+        if (gateRingAge >= 0.6f) {
+            return;
+        }
+        float t = gateRingAge / 0.6f;
+        float rr = dp(130f) * (1f + 3f * t);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(12f) * (1f - t) + dp(1f));
+        paint.setColor(((int) ((1f - t) * 0xD0) << 24) | (gateRingColor & 0x00FFFFFF));
+        c.drawOval(shipSX - rr, shipSY - rr * 0.42f, shipSX + rr, shipSY + rr * 0.42f, paint);
+        paint.setStyle(Paint.Style.FILL);
     }
 
     /** The boost meter: charges from clean timing gates, tap to spend them. */
@@ -1198,52 +2091,14 @@ final class CanyonChaseGame extends GameView {
         c.drawCircle(px, by, dp(3.5f), paint);
         paint.setColor(0xAAFFFFFF);
         c.drawCircle(px - dp(1.2f), by - dp(1.2f), dp(1.2f), paint);
-        String hint = sensor ? "HANDLE STEERING"
-                : String.format(java.util.Locale.US, "PACE STEERING  ·  %.2f m/s holds the line", paceCentre());
-        label(c, hint, w / 2f, by - dp(13f), 8f, FAINT, Paint.Align.CENTER);
-    }
-
-    /** Timing arches down the canyon, and the chequered exit at the end of it. */
-    private void drawCheckpoints(Canvas c, float w, float h, float horizon, float camLat) {
-        float k = w * 0.05f;
-        for (int i = 1; i * CHECK_METRES <= EXIT_METRES; i++) {
-            float at = i * CHECK_METRES;
-            float z = (float) (at - x);
-            if (z < 2f || z > SEGMENTS * SEG_LEN * 0.85f) {
-                continue;
-            }
-            boolean exit = at >= EXIT_METRES - 0.5f;
-            float s = FOCAL / z;
-            float y = horizon + s * h * 0.34f;
-            float cc = centreAt(at) - camLat;
-            float lx = w / 2f + (cc - leftWall(at)) * s * k;
-            float rx = w / 2f + (cc + CANYON_HALF) * s * k;
-            float top = y - s * h * 0.62f;
-            paint.setStyle(Paint.Style.FILL);
-            int col = exit ? 0xFFF2F2EE : 0xFFF5C518;
-            // Posts and lintel.
-            float post = Math.max(dp(2f), s * dp(9f));
-            paint.setColor(col);
-            c.drawRect(lx - post, top, lx + post, y, paint);
-            c.drawRect(rx - post, top, rx + post, y, paint);
-            c.drawRect(lx, top - post * 2f, rx, top + post, paint);
-            // A light curtain to fly through.
-            paint.setColor((col & 0x00FFFFFF) | 0x22000000);
-            c.drawRect(lx, top, rx, y, paint);
-            if (exit) {
-                for (int q = 0; q * (rx - lx) / 10f < rx - lx; q++) {
-                    paint.setColor((q % 2 == 0) ? 0xFFF2F2EE : 0xFF1B1526);
-                    float qx = lx + q * (rx - lx) / 10f;
-                    c.drawRect(qx, top - post * 4f, qx + (rx - lx) / 10f, top - post * 2f, paint);
-                }
-                if (s * 26f > 7f) {
-                    bold(c, "CANYON EXIT", (lx + rx) / 2f, top - post * 6f, Math.min(20f, s * 26f), 0xFFF2F2EE,
-                            Paint.Align.CENTER);
-                }
-            } else if (s * 22f > 7f) {
-                bold(c, "CP " + i, (lx + rx) / 2f, top - post * 3f, Math.min(18f, s * 22f), col, Paint.Align.CENTER);
-            }
+        int pk = sensor ? -1 : Math.round(paceCentre() * 100f);
+        if (pk != paceHintKey || paceHint == null) {
+            paceHintKey = pk;
+            paceHint = sensor ? "HANDLE STEERING"
+                    : String.format(java.util.Locale.US, "PACE STEERING  ·  %.2f m/s holds the line", paceCentre());
         }
+        String hint = paceHint;
+        label(c, hint, w / 2f, by - dp(13f), 8f, FAINT, Paint.Align.CENTER);
     }
 
     /**
@@ -1336,67 +2191,6 @@ final class CanyonChaseGame extends GameView {
             c.drawCircle(cx - 41 * u, cy + 13.5f * u, 2.4f * u, paint);
             paint.setColor(on ? 0xFF7DF0C8 : 0x667DF0C8);
             c.drawCircle(cx + 41 * u, cy + 13.5f * u, 2.4f * u, paint);
-        }
-    }
-
-    /** The rival craft ahead of you, drawn in perspective, with whatever it is shouting back. */
-    private void drawRival(Canvas c, float w, float h, float horizon, float camLat) {
-        float z = (float) (rivalX - x);
-        if (z < 2.5f || z > SEGMENTS * SEG_LEN * 0.9f) {
-            return;
-        }
-        float s = FOCAL / z;
-        float k = w * 0.05f;
-        // It runs the racing line, weaving a little.
-        float lat = (float) Math.sin(rivalX / 33.0) * 4.5f;
-        float rx = w / 2f + (centreAt(rivalX) + lat - camLat) * s * k;
-        float ry = horizon + s * h * 0.34f - s * h * 0.06f;
-        float size = Math.max(dp(5f), s * dp(34f));
-        paint.setStyle(Paint.Style.FILL);
-        Fx.glow(c, rx, ry, size * 2.2f, 0x44E8557F);
-        // Its shadow on the sand and the dust it kicks up, under the craft.
-        paint.setColor(0x48100608);
-        c.drawOval(rx - size * 1.3f, ry + size * 0.8f, rx + size * 1.3f, ry + size * 1.15f, paint);
-        paint.setColor(0x40C89A6A);
-        c.drawOval(rx - size * 1.6f, ry + size * 0.5f, rx + size * 1.6f, ry + size * 1.4f, paint);
-        drawCraft(c, rx, ry, size / dp(34f) * 0.9f, 0xFFE8557F, size * 0.6f, false);
-        if (size > dp(9f)) {
-            label(c, Math.round(z) + " m", rx, ry - size * 1.4f, 9f, 0xFFFF9ABF, Paint.Align.CENTER);
-        }
-    }
-
-    /** Signs at the mouth of the next fork, drawn in perspective as it approaches. */
-    private void drawForkSigns(Canvas c, float w, float h, float horizon, float camLat) {
-        if (forkRoad >= 0) {
-            return;
-        }
-        float z = (float) (forkStart - x);
-        if (z < 3f || z > SEGMENTS * SEG_LEN * 0.8f) {
-            return;
-        }
-        float s = FOCAL / z;
-        float k = w * 0.05f;
-        float y = horizon + s * h * 0.34f - s * h * 0.35f;
-        float cx = w / 2f + (centreAt(forkStart) - camLat) * s * k;
-        float size = Math.max(7f, Math.min(20f, s * 26f));
-        float bwid = dp(size * 7f);
-        float bht = dp(size * 1.9f);
-        int roads = forkSlot ? 3 : 2;
-        for (int r = 0; r < roads; r++) {
-            float sx = cx + roadCentre(r) * s * k;
-            int col = r == LEFT_ROAD ? 0xFFF5C518 : r == SLOT_ROAD ? 0xFFFF8A3D : ACCENT;
-            String text = r == LEFT_ROAD ? "< SHORTCUT +12m"
-                    : r == SLOT_ROAD ? "SLOT +26m" : "WIDE ROAD >";
-            float bwr = r == SLOT_ROAD ? bwid * 0.62f : bwid;
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(0xDD1A1016);
-            c.drawRoundRect(sx - bwr / 2f, y - bht / 2f, sx + bwr / 2f, y + bht / 2f, dp(4f), dp(4f), paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(Math.max(1f, dp(size * 0.12f)));
-            paint.setColor(col);
-            c.drawRoundRect(sx - bwr / 2f, y - bht / 2f, sx + bwr / 2f, y + bht / 2f, dp(4f), dp(4f), paint);
-            paint.setStyle(Paint.Style.FILL);
-            bold(c, text, sx, y + dp(size * 0.35f), r == SLOT_ROAD ? size * 0.85f : size, col, Paint.Align.CENTER);
         }
     }
 
@@ -1562,13 +2356,6 @@ final class CanyonChaseGame extends GameView {
 
     private static int blend(int a, int b, float t) {
         return CanyonFlightGame.Daylight.blend(a, b, t);
-    }
-
-    /** 0.92 - 1.24: how tall a wall stands at one world segment boundary, so the rim is ragged. */
-    private static float rimVar(long idx, int side) {
-        long v = (idx * 2L + side + 1L) * 0x9E3779B97F4A7C15L;
-        v ^= v >>> 31;
-        return 0.92f + (int) (v & 15L) / 15f * 0.32f;
     }
 
     private void stat(Canvas c, float px, float py, String value, String caption) {

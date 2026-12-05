@@ -367,6 +367,14 @@ public class MainActivity extends Activity
     private double lastProgressMetres = -1;
     /** Every card's action by title, so CONTINUE can reopen the last game played. */
     private final java.util.HashMap<String, View.OnClickListener> cardActions = new java.util.HashMap<>();
+    /** The home grid's animated icons, idled while the game popup covers them. */
+    private final java.util.List<GameIconView> homeIcons = new java.util.ArrayList<>();
+    /** NEW LOOK pills by card title, hidden once that card's popup has been opened. */
+    private final java.util.HashMap<String, TextView> newLookBadges = new java.util.HashMap<>();
+    /** What each card was built with, so its popup can show the same icon, colour and best. */
+    private final java.util.HashMap<String, Object[]> cardSpecs = new java.util.HashMap<>();
+    /** The open game popup, or null. */
+    private GameInfoSheet gameInfoSheet;
     /** Per-stroke power and rate for this run of the app, for Session Art. */
     private final java.util.ArrayList<float[]> sessionStrokes = new java.util.ArrayList<>();
     private PulseMeter.Stroke lastArtStroke;
@@ -684,6 +692,8 @@ public class MainActivity extends Activity
     }
 
     private void showScreen(View screen) {
+        // The game popup belongs to the home grid; never let it outlive a screen change.
+        closeGameInfo();
         if (!shuffleSwitching) {
             if (shuffleActive) {
                 // Leaving to anything else ends the shuffle; its recap follows on the next frame.
@@ -966,12 +976,14 @@ public class MainActivity extends Activity
         int cellDp = Math.max(76, (heightDp - chromeDp) / Math.max(1, rows));
         // What is left after the title and the personal-best line underneath.
         int iconDp = Math.max(58, Math.min(132, cellDp - 46));
-        for (View card : cards) {
-            View icon = ((LinearLayout) card).getChildAt(0);
+        for (int i = 0; i < homeIcons.size(); i++) {
+            GameIconView icon = homeIcons.get(i);
             LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) icon.getLayoutParams();
             lp.width = dp(iconDp);
             lp.height = dp(iconDp);
             icon.setLayoutParams(lp);
+            // Reading order, a little over a third of a second apart, so the grid ripples.
+            icon.setPhase(i * 0.41f);
         }
 
         LinearLayout.LayoutParams gridParams = new LinearLayout.LayoutParams(
@@ -988,25 +1000,42 @@ public class MainActivity extends Activity
         return root;
     }
 
-    /** A grid card: icon, name, and the personal best underneath. */
+    /**
+     * A grid card: animated icon, name, and the personal best underneath, with a NEW LOOK pill on
+     * cards whose game was redrawn. Tapping opens the game's popup (preview, what it measures,
+     * tasks, START); GAUGES still opens directly. {@code cardActions} keeps the bare action, so
+     * CONTINUE and the emulator automation still open the game with no popup in between.
+     */
     private View gridCard(String title, GameIconView.Kind icon, int color, String pbKey,
                           String pbCaption, View.OnClickListener onTap) {
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(getColorCompat(R.color.surface));
+        frame.setClickable(true);
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER);
         card.setPadding(dp(6), dp(6), dp(6), dp(6));
-        card.setBackgroundColor(getColorCompat(R.color.surface));
-        card.setClickable(true);
+        frame.addView(card, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         cardActions.put(title, onTap);
-        card.setOnClickListener(v -> {
+        cardSpecs.put(title, new Object[]{icon, color, pbKey, pbCaption});
+        View.OnClickListener launch = v -> {
             if (!"GAUGES".equals(title)) {
                 personalBests.putString("last.game", title);
             }
             onTap.onClick(v);
+        };
+        frame.setOnClickListener(v -> {
+            if (GameInfo.of(title) == null) {
+                launch.onClick(v);
+            } else {
+                showGameInfo(title, launch);
+            }
         });
 
         GameIconView iconView = new GameIconView(this, icon, color);
         card.addView(iconView, new LinearLayout.LayoutParams(dp(58), dp(58)));
+        homeIcons.add(iconView);
 
         TextView t = new TextView(this);
         t.setText(title);
@@ -1026,7 +1055,108 @@ public class MainActivity extends Activity
         pb.setTag(pbKey == null ? "" : pbKey + "|" + pbCaption);
         card.addView(pb);
         pbLabels.add(pb);
-        return card;
+
+        if (GameInfo.newLookVersion(title) != null) {
+            TextView badge = GameInfoSheet.pill(this, "NEW LOOK", color, 13);
+            FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | Gravity.END);
+            bp.topMargin = dp(8);
+            bp.rightMargin = dp(8);
+            frame.addView(badge, bp);
+            newLookBadges.put(title, badge);
+        }
+        return frame;
+    }
+
+    /** NEW LOOK shows until this rower has opened the card's popup since the redraw. */
+    private boolean newLookUnseen(String title) {
+        String version = GameInfo.newLookVersion(title);
+        return version != null && !version.equals(personalBests.getString(GameInfo.seenKey(title)));
+    }
+
+    private void refreshNewLookBadges() {
+        for (java.util.Map.Entry<String, TextView> e : newLookBadges.entrySet()) {
+            e.getValue().setVisibility(newLookUnseen(e.getKey()) ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    /**
+     * The game popup: an overlay over the home grid, under the camera button and the drawer. START
+     * runs exactly what the card used to run on a tap; CANYON gets FLY and DRIVE.
+     */
+    private void showGameInfo(String title, View.OnClickListener launch) {
+        GameInfo info = GameInfo.of(title);
+        Object[] spec = cardSpecs.get(title);
+        if (info == null || spec == null || screenHost == null) {
+            launch.onClick(screenHost);
+            return;
+        }
+        closeGameInfo();
+        GameIconView.Kind kind = (GameIconView.Kind) spec[0];
+        int color = (Integer) spec[1];
+        String best = spec[2] == null ? null : cardBestText((String) spec[2], (String) spec[3]);
+        String version = GameInfo.newLookVersion(title);
+        String newLook = newLookUnseen(title) ? version : null;
+        if (version != null) {
+            personalBests.putString(GameInfo.seenKey(title), version);
+            refreshNewLookBadges();
+        }
+        java.util.List<GameInfoSheet.Start> starts = new java.util.ArrayList<>();
+        if ("CANYON".equals(title)) {
+            starts.add(new GameInfoSheet.Start("FLY", () -> launch.onClick(screenHost)));
+            starts.add(new GameInfoSheet.Start("DRIVE", () -> {
+                personalBests.putString("last.game", title);
+                openCanyon(false);
+            }));
+        } else {
+            starts.add(new GameInfoSheet.Start("START", () -> launch.onClick(screenHost)));
+        }
+        gameInfoSheet = new GameInfoSheet(this, info, kind, color, best, newLook,
+                GameInfo.tasks(title, personalBests, profile), starts, this::onGameInfoClosed);
+        // Straight above the screens: the camera button and the diagnostics drawer stay on top.
+        ViewGroup root = (ViewGroup) screenHost.getParent();
+        root.addView(gameInfoSheet, root.indexOfChild(screenHost) + 1, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        for (GameIconView icon : homeIcons) {
+            icon.setIdle(true);
+        }
+    }
+
+    private void closeGameInfo() {
+        if (gameInfoSheet != null) {
+            gameInfoSheet.close();   // calls onGameInfoClosed
+        }
+    }
+
+    private void onGameInfoClosed() {
+        gameInfoSheet = null;
+        for (GameIconView icon : homeIcons) {
+            icon.setIdle(false);
+        }
+    }
+
+    /** A record as the card shows it ("482 m", "4 gates"), or null when there is none yet. */
+    private String cardBestText(String key, String caption) {
+        if (!personalBests.has(key)) {
+            return null;
+        }
+        float v = personalBests.get(key, 0);
+        String shown = key.startsWith("time.") || key.startsWith("run.streak")
+                ? PersonalBests.formatTime(v)
+                : key.startsWith("intervals.") ? Math.round(v) + "%"
+                : key.equals("journey.total")
+                        ? String.format(Locale.US, "%.1f km", v / 1000f)
+                : key.startsWith("storm.") || key.startsWith("tug.")
+                        ? PersonalBests.formatTime(v)
+                : key.equals("dive.joules") ? String.format(Locale.US, "%.0f m", v / 1000f)
+                : key.equals("rocket.altitude") ? String.format(Locale.US, "%.0f km", v / 1000f)
+                : key.equals("regatta.best") ? RegattaGame.DIVISIONS[Math.max(0, Math.min(RegattaGame.DIVISIONS.length - 1, Math.round(v) - 1))]
+                : key.equals("river.km") ? String.format(Locale.US, "%.1f", v)
+                : key.startsWith("zombie.") || key.equals("runner.distance")
+                        ? String.valueOf(Math.round(v))
+                : String.valueOf(Math.round(v));
+        return caption == null || caption.isEmpty() ? shown : shown + " " + caption;
     }
 
     private void refreshPersonalBests() {
@@ -1038,28 +1168,15 @@ public class MainActivity extends Activity
             }
             String key = tag.substring(0, tag.indexOf('|'));
             String caption = tag.substring(tag.indexOf('|') + 1);
-            if (!personalBests.has(key)) {
+            String shown = cardBestText(key, caption);
+            if (shown == null) {
                 pb.setText("\u2014");
                 pb.setTextColor(getColorCompat(R.color.text_faint));
                 continue;
             }
-            float v = personalBests.get(key, 0);
-            String shown = key.startsWith("time.") || key.startsWith("run.streak")
-                    ? PersonalBests.formatTime(v)
-                    : key.startsWith("intervals.") ? Math.round(v) + "%"
-                    : key.equals("journey.total")
-                            ? String.format(Locale.US, "%.1f km", v / 1000f)
-                    : key.startsWith("storm.") || key.startsWith("tug.")
-                            ? PersonalBests.formatTime(v)
-                    : key.equals("dive.joules") ? String.format(Locale.US, "%.0f m", v / 1000f)
-                    : key.equals("rocket.altitude") ? String.format(Locale.US, "%.0f km", v / 1000f)
-                    : key.equals("regatta.best") ? RegattaGame.DIVISIONS[Math.max(0, Math.min(RegattaGame.DIVISIONS.length - 1, Math.round(v) - 1))]
-                    : key.equals("river.km") ? String.format(Locale.US, "%.1f", v)
-                    : key.startsWith("zombie.") || key.equals("runner.distance")
-                            ? String.valueOf(Math.round(v))
-                    : String.valueOf(Math.round(v));
-            pb.setText(caption.isEmpty() ? shown : shown + " " + caption);
+            pb.setText(shown);
         }
+        refreshNewLookBadges();
     }
 
     /** Streaming costs CPU the graphics need; off by default, remembered when changed. */
@@ -2975,7 +3092,9 @@ public class MainActivity extends Activity
                     || key.equals("river.frontier") || key.equals("river.dir")
                     || key.equals("river.home") || key.startsWith("river.exp.")
                     || key.equals("river.exp")
-                    || key.equals("runner.bank") || key.equals("rocket.credits")) {
+                    || key.equals("runner.bank") || key.equals("rocket.credits")
+                    // 3.27: which NEW LOOK pills the rower has already opened.
+                    || key.startsWith("seen.")) {
                 continue;   // a recording or a calibration constant, not a record
             }
             Object raw = e.getValue();
@@ -5322,6 +5441,10 @@ public class MainActivity extends Activity
     public void onBackPressed() {
         if (diagnosticsOpen) {
             setDiagnosticsOpen(false);
+            return;
+        }
+        if (gameInfoSheet != null) {
+            closeGameInfo();
             return;
         }
         // The history screen closes an open session detail on the first press, and leaves on the next.

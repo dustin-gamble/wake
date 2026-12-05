@@ -84,6 +84,13 @@ final class GhostRaceGame extends PaceBoatGame {
     private final double[] rivalMeters = new double[MAX_CREWS];
     private final double[] rivalSpeed = new double[MAX_CREWS];
     private double yourAverage;
+
+    // The right-hand HUD card's text, built when it changes rather than in every frame.
+    private final String[] finishText = new String[MAX_CREWS];
+    private final float[] finishTextFor = new float[MAX_CREWS];
+    private final String[] captionText = new String[MAX_CREWS];
+    private final String[] captionSrc = new String[MAX_CREWS];
+    private final boolean[] captionGhost = new boolean[MAX_CREWS];
     private double lastTickTime;
 
     GhostRaceGame(Context context, PersonalBests bests) {
@@ -414,9 +421,14 @@ final class GhostRaceGame extends PaceBoatGame {
         int lead = leadingCrew();
         if (kind[lead] == KIND_GHOST) {
             // What the recording will cross in today, which is earlier when it has a head start.
-            return PersonalBests.formatTime((float) (ghostAdjusted[lead] > 0 ? ghostAdjusted[lead] : ghostFinish[lead]));
+            float t = (float) (ghostAdjusted[lead] > 0 ? ghostAdjusted[lead] : ghostFinish[lead]);
+            if (finishText[lead] == null || finishTextFor[lead] != t) {
+                finishTextFor[lead] = t;
+                finishText[lead] = PersonalBests.formatTime(t);
+            }
+            return finishText[lead];
         }
-        return pace(crewSpeed(lead));
+        return paceText(crewSpeed(lead));
     }
 
     @Override
@@ -425,7 +437,13 @@ final class GhostRaceGame extends PaceBoatGame {
             return super.rightHudCaption();
         }
         int lead = leadingCrew();
-        return name[lead] + (kind[lead] == KIND_GHOST ? " FINISH" : " /500");
+        String n = name[lead];
+        if (captionText[lead] == null || captionSrc[lead] != n || captionGhost[lead] != (kind[lead] == KIND_GHOST)) {
+            captionSrc[lead] = n;
+            captionGhost[lead] = kind[lead] == KIND_GHOST;
+            captionText[lead] = n + (captionGhost[lead] ? " FINISH" : " /500");
+        }
+        return captionText[lead];
     }
 
     @Override

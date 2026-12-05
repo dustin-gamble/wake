@@ -198,7 +198,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.26.0-debug
+3.27.0-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1092,6 +1092,42 @@ What the review loop caught that the agents could not see:
   that was the run entering rapids, not the stronger surge. The strip showed it; the number did not.
 
 Still unverified: smoothness on the tablet. Each game's cut-first list is in the 3.26.0 commit.
+
+## The 3.27.0 pass: six more games, and a home screen that explains itself
+
+Picked by real rowing time on the tablet (rowing-status samples with watts > 0, per screen), after
+the 3.26 five: Canyon FLY 1401, Canyon DRIVE 1251, Night Grid 1179, Race 1042, Wave Rider 996, Tug
+of War 938. Same loop as 3.26 - film, one agent per game, film again, send back. Motion scores
+(game area, baseline -> final): Tug 0.43 -> 2.30, Night Grid 1.38 -> 3.51, Drive 2.18 -> 6.30,
+Wave 2.53 -> 3.47, Race 4.17 -> 10.64, Fly 7.36 -> 6.41 (Fly's baseline was all scrolling).
+
+What review caught that the agents could not see, every one from a filmstrip:
+- **Regular patterns read as man-made.** Canyon DRIVE's walls came back as plaid (even seams, ruled
+  strata); Canyon FLY's pillars came back as a picket fence of identical hoodoos. Rock needs
+  irregular widths, broken bands, clusters and real gaps. Ask for variety by weight, not by kind.
+- **Trails drawn from a position history loop off screen** under a moving camera and read as
+  strings. Short wisps that point away from the vanishing point read as vapour.
+- **Glow scales with count.** Night Grid's per-house surge glow, x48 overlapping, turned the town
+  into one white blob. Brighten the windows and walls, not a halo.
+- **A flat alpha ellipse reads as a UFO.** Clouds need lobes and a solid body.
+- **Text labels over moving boats** need an opaque pill and a placement pass that avoids hulls and
+  oar sweeps (Race now does this for callouts, gap label and name plates).
+
+**Home (3.27):** icons animate on one shared Choreographer clock (~25 fps, idle under the popup,
+home p50 9 ms on the emulator). Cards rewritten in 3.26/3.27 carry a NEW LOOK pill until that card's
+popup is opened once (`seen.<id>` in the rower's records, hidden from Records). Tapping a card opens
+`GameInfoSheet`: a looping preview clip, what it measures, how to play, tasks from the rower's own
+records and profile, WHAT'S NEW or a TIP, and START. Text lives in `GameInfo.java` - **keep it true
+to the game code when a game changes.** GAUGES, CONTINUE and the `--es game` automation open
+directly with no popup (all emulator testing depends on that).
+
+**Preview clips** are `app/src/main/assets/previews/<id>.mp4` (title lowercased, spaces -> '-'),
+recorded by `tools/record-previews.sh [ids...]` from the emulator's demo rower, ~6 s, 720 px wide,
+~25-250 KB each, stored uncompressed in the APK (~1.5 MB total). A missing clip falls back to the
+animated icon. **Re-record a game's clip whenever its look changes, then rebuild** - the clips ship
+inside the APK. Crops stop short of the camera button and skip the gauges banner (it can show a LAN
+address). The script's loop must keep `</dev/null` on adb and `-nostdin` on ffmpeg: either one
+otherwise eats the card list and the run silently records only the first clip.
 
 ## Review animation from video, not stills (3.26.0)
 
