@@ -198,7 +198,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.25.0-debug
+3.26.0-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1040,6 +1040,78 @@ hero games: `c.save(); c.translate(shake.dx, shake.dy); ...world...; c.restore()
 vignette and speed lines over the top, HUD last so it never shakes.
 
 **The Run's scores are relative to the drag setting** and are for beating yourself only.
+
+## Shut the emulator down. It ran the demo rower for twelve days (found 3.26.0)
+
+After the 3.25.0 session the emulator was left running with the demo rower in CANYON. For twelve
+days it rowed around the clock and posted **274 fake sessions and 31 backups to the laptop under
+the "rower" profile** - the same id the tablet uses. The laptop keeps 30 backups a rower, so the
+flood **evicted every real backup the tablet had made**, and a Restore from Laptop would have
+overwritten real records with simulated ones. The tell, if it ever happens again: sessions every
+15-30 minutes at 3 a.m., 133 W with a 5.7 W spread, impossible speeds (2,297 m in 136 s).
+
+- **Since 3.26.0 nothing recorded while `demoRower` is set ever posts** - `postSession` and
+  `backupToLaptop` return first thing. Demo rows stay on the emulator that made them.
+- The emulator's data was moved, not deleted, to `server/data/quarantine-emulator-2026-11/`
+  (the 31 backups, the 270 emulator rows, and a full copy of the original history log). The 13 real
+  rows from 2026-09-20 stayed in `history/rower.jsonl`.
+- **End every emulator session with `adb emu kill`.** A background emulator outlives the session.
+
+## The 3.26.0 animation pass: five games rewritten to move with the stroke
+
+The rower asked for "major animation enhancements, re draw, and re write... maybe the top 5". The
+five were picked from the rower's own behaviour, not taste: River Explorer, Stroke Coach, Zombie Run
+and Skyline are the four they opened on 2026-11-12 AND rowed on 2026-09-20; Row Runner is the
+template platformer. Each was filmed, rewritten by one agent, filmed again and sent back - two
+rounds, three for Zombie Run's brute. A before/after reel was published as an artifact.
+
+**`strokePhase()` is the signal to animate from** - 0 at the catch, 1 at the finish, read from the
+paddle's real acceleration, and it works on the emulator because the demo rower makes real pulses.
+Before this pass almost nothing used it. Now: Zombie Run's runner lunges on the drive (so the gap
+visibly stretches every stroke), Row Runner's drive is the push, River Explorer's camera surges and
+glides, Skyline's crane hoists on the drive, Stroke Coach's hero rower and IDEAL ghost are timed by it.
+
+What the review loop caught that the agents could not see:
+
+- **An animation must never change scoring.** Skyline's crane made blocks land 1.0-1.3 s after
+  payment instead of ~0.6 s, so a block paid in the last second of a Rush Hour stopped counting.
+  Fixed with `pay()`: everything timed or scored counts at payment; `land()` is visual only.
+- **A camera move can undo a layout rule.** Skyline's zoom-to-plot pushed the rooftops back under
+  the counter and Rush Hour card - the exact overlap 3.25.0 fixed. A camera must frame its target
+  inside the safe area and cap its zoom so the highest thing it draws stays below the top HUD.
+- **Never fade a speech bubble through alpha.** Half-way through, white-on-dark becomes a grey slab
+  and the dark text vanishes into it - Zombie Run showed empty grey bubbles. Pop the scale instead,
+  always opaque, drawn above every character.
+- **Panels are opaque.** River Explorer's minimap at 80% let a tree show through and looked like a
+  draw-order bug. HUD panels are now 90-100%.
+- **Keep the hero motion on screen.** River Explorer's oars swept off the bottom corners for a third
+  of every stroke - exactly when the rower pulls hardest.
+- **A camera zoom must be purely visual.** Row Runner zoomed ~2.3x; its gameplay still runs in the
+  old base frame, and 26 gameplay methods were diffed identical. Check any logic that reads pixels.
+- **Compare like scenes.** River Explorer's motion score went 8.6 -> 20.3 between rounds; most of
+  that was the run entering rapids, not the stronger surge. The strip showed it; the number did not.
+
+Still unverified: smoothness on the tablet. Each game's cut-first list is in the 3.26.0 commit.
+
+## Review animation from video, not stills (3.26.0)
+
+A still cannot show whether something moves, how far, or whether it moves with the rower. Record
+the emulator and cut it into a strip across one stroke:
+
+```sh
+adb shell screenrecord --time-limit 4 --bit-rate 12000000 /sdcard/film.mp4
+adb pull /sdcard/film.mp4 film.mp4
+ffmpeg -ss 0.8 -i film.mp4 -vf "fps=6,crop=1896:830:12:192,scale=632:277" -frames:v 15 f/%02d.png
+```
+
+Fifteen frames at 6 fps is 2.5 s, one stroke at 25 spm; tile them 3x5 and read the sheet. Mean
+absolute difference between consecutive frames is a useful motion number, but **it counts scrolling
+the same as animation** - Row Runner scored highest of the five (4.69) while its runner was a 30 px
+speck you could not see run. Read the strip; use the number only to compare a game with itself.
+
+The 3.26.0 baseline strips found the same disease in every game picked: the motion that matters was
+too small to see (Row Runner, Stroke Coach's rower), off screen (Zombie Run's horde), or did not
+happen at all (Skyline's blocks appeared with no crane in sight; River Explorer's boat had no surge).
 
 ## The 3.25.0 graphics pass, and what it found that was not graphics
 

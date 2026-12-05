@@ -272,9 +272,9 @@ final class SkylineGame extends GameView {
     private float shellX;
 
     // Depth sort, preallocated.
-    private final int[] itemKind = new int[112];
-    private final int[] itemRef = new int[112];
-    private final float[] itemDepth = new float[112];
+    private final int[] itemKind = new int[160];
+    private final int[] itemRef = new int[160];
+    private final float[] itemDepth = new float[160];
     private int itemCount;
 
     // Cached sky.
@@ -308,6 +308,120 @@ final class SkylineGame extends GameView {
     /** Turns of the mixer drum on the building site, advanced faster at higher boat speed. */
     private float mixerSpin;
 
+    /* ---------------------------------------------------- 3.26 animation: construction on stage */
+    // The crane used to be a HUD drawing at the far left of the screen, nowhere near the city, and a
+    // new floor simply appeared on a tower. It now stands in the city on its own yard beside the
+    // plaza, and every block the rower pays for is hoisted on the drive, slewed out over the roofs,
+    // lowered onto its plot and landed with a squash, a dust ring and a shake.
+    private static final int K_MAST = 9;
+    private static final int K_CARGO = 10;
+    private static final int K_CAR = 11;
+    /** The crane's mast, on bare ground between the plaza and the river: never on a plot. */
+    private static final float MAST_X = 5.95f;
+    private static final float MAST_Y = 3.75f;
+    /** Where blocks wait to be picked up: the crane's own laydown yard, 0.75 tiles from the mast. */
+    private static final float YARD_X = 5.2f;
+    private static final float YARD_Y = 3.75f;
+    /** Long enough to reach the far corner plot (7.0 tiles from the mast). */
+    private static final float JIB_LEN = 7.45f;
+    private static final float COUNTER_JIB = 1.9f;
+    private static final float YARD_R = 0.75f;
+    private static final float YARD_THETA = (float) Math.PI;
+    private static final int C_YARD = 0;
+    private static final int C_OUT = 1;
+    private static final int C_LOWER = 2;
+    private static final int C_RETURN = 3;
+    /** Seconds the landed block spends squashing before it becomes part of its tower. */
+    private static final float SQUASH_T = 0.3f;
+    private static final float CASCADE_END = 1.6f;
+    private int craneState = C_YARD;
+    private float craneT;
+    private float craneDur = 1f;
+    private float craneHold;
+    private float thetaFrom;
+    private float thetaTo;
+    private float rFrom;
+    private float rTo;
+    private float zFrom;
+    private float zTo;
+    private float zBump;
+    private float craneTheta = YARD_THETA;
+    private float craneR = YARD_R;
+    private float hookZ = 1.15f;
+    /** Height of the jib in floors; it climbs as the city does. Negative until first placed. */
+    private float jibZ = -1f;
+    /** 0 with the hook on the yard, 1 at travel height: the drive is what hoists it. */
+    private float hoistShown;
+    /** The paid-for block on the hook, or null for the next one still being poured (a preview). */
+    private Falling cargo;
+    private boolean cargoRepair;
+    private boolean cargoCommitted;
+    private int cargoUnits = 1;
+    private int cargoColor = 0xFF4C6EA8;
+    private int cargoX = 2;
+    private int cargoY = 2;
+    private float cargoTargetZ;
+    private int pendingRepairX = -1;
+    private int pendingRepairY;
+    private float lastPhase;
+    private boolean driveNow;
+    private float jibDip;
+    private float jibDipV;
+    private float swX;
+    private float swY;
+    private float swVX;
+    private float swVY;
+    private float trolleyX;
+    private float trolleyY;
+    private float trolleyVX;
+    private float trolleyVY;
+    private boolean trolleyInit;
+    private float lowerStretch;
+    /** A few hundredths of a second of freeze on a landing: the hit-stop that makes it land. */
+    private float hitStop;
+    private float craneIdleT;
+    // Landings, per plot: time since the last block landed, the floor it landed on, its floors.
+    private final float[][] landT = new float[GRID][GRID];
+    private final int[][] landBase = new int[GRID][GRID];
+    private final int[][] landUnits = new int[GRID][GRID];
+    private float sinceLanding = 99f;
+    // Camera: eases toward the plot being built while the rower works, back to the wide shot at rest.
+    private float camK;
+    private float camFx = 2f;
+    private float camFy = 2f;
+    private float camFz;
+    private float camVx;
+    private float camVy;
+    private float camVz;
+    private boolean camInit;
+    private float camPunch;
+    private float camZoom = 1f;
+    /** The crane's tower head above the jib, in floors. */
+    private static final float APEX = 1.6f;
+    // The number that flies from the landing to the block counter, which ticks when it arrives.
+    private static final String[] PLUS = {"+1", "+2", "+3", "+4"};
+    private final float[] flyX0 = new float[8];
+    private final float[] flyY0 = new float[8];
+    private final float[] flyT = new float[8];
+    private final int[] flyU = new int[8];
+    private int flyUnits;
+    private float counterPop;
+    private float unitsPop;
+    private int unitsLabelShown = 1;
+    private float pour;
+    // Street traffic round and through the city block.
+    private static final int CARS = 12;
+    private final int[] carAxis = new int[CARS];
+    private final float[] carLine = new float[CARS];
+    private final float[] carDir = new float[CARS];
+    private final float[] carU = new float[CARS];
+    private final float[] carSpeed = new float[CARS];
+    private final int[] carColor = new int[CARS];
+    private float heliAngle;
+    private static final int[] CAR_COLORS = {
+            0xFFE0584E, 0xFFE6EDF7, 0xFF35D0BA, 0xFFF0B132, 0xFF6F8CFF, 0xFF2A2F3A, 0xFFB9C0CA,
+    };
+
     // Photo mode.
     private boolean photoMode;
     private final java.util.ArrayList<Photo> album = new java.util.ArrayList<>();
@@ -319,6 +433,7 @@ final class SkylineGame extends GameView {
     private final RectF photoBtn = new RectF();
     private final RectF doneBtn = new RectF();
     private final RectF viewRect = new RectF();
+    private final RectF tmpRect = new RectF();
     private final RectF[] thumbRects = new RectF[6];
     private float snapX;
     private float snapY;
@@ -417,6 +532,16 @@ final class SkylineGame extends GameView {
             thumbRects[i] = new RectF();
         }
         paint.setFilterBitmap(true);
+        // Traffic: most of it on the ring road, where it is never hidden behind a tower.
+        int[] lines = {0, 5, 0, 5, 2, 3, 5, 0, 1, 4, 0, 5};
+        for (int i = 0; i < CARS; i++) {
+            carAxis[i] = i % 2;
+            carLine[i] = lines[i] - 0.5f;
+            carDir[i] = (i / 2) % 2 == 0 ? 1f : -1f;
+            carU[i] = -0.5f + r.nextFloat() * 5f;
+            carSpeed[i] = 0.75f + r.nextFloat() * 0.45f;
+            carColor[i] = CAR_COLORS[i % CAR_COLORS.length];
+        }
     }
 
     @Override
@@ -427,6 +552,23 @@ final class SkylineGame extends GameView {
         workAtStart = -1;
         litShare = 0f;
         falling.clear();
+        resetCrane();
+        jibZ = -1f;
+        hitStop = 0f;
+        sinceLanding = 99f;
+        camK = 0f;
+        camInit = false;
+        camPunch = 0f;
+        flyUnits = 0;
+        counterPop = 0f;
+        for (int i = 0; i < flyT.length; i++) {
+            flyT[i] = -1f;
+        }
+        for (int gx = 0; gx < GRID; gx++) {
+            for (int gy = 0; gy < GRID; gy++) {
+                landT[gx][gy] = 99f;
+            }
+        }
         angle = 0.6f;
         photoMode = false;
         viewing = null;
@@ -536,6 +678,13 @@ final class SkylineGame extends GameView {
 
     @Override
     protected void onStop() {
+        // Blocks still on the crane were already counted when they were paid for (pay()); set them
+        // down now so the towers match the count if this same game is resumed.
+        for (int i = 0; i < falling.size(); i++) {
+            land(falling.get(i), false);
+        }
+        falling.clear();
+        resetCrane();
         bests.recordHighest("city.blocks", lifetime);
         bests.recordHighest("city.tallest", tallest);
         saveLandmark();
@@ -741,7 +890,14 @@ final class SkylineGame extends GameView {
         if (w == 0 || h == 0) {
             return;
         }
-        step(dt, w, h);
+        // Hit-stop: a landing freezes the crane, the camera and the dust for a few frames. The game
+        // itself (concrete, the storm, rush hour) keeps the real clock.
+        float adt = Math.min(dt, 0.05f);
+        if (hitStop > 0f) {
+            hitStop -= dt;
+            adt = 0f;
+        }
+        step(dt, adt, w, h);
         mixerSpin = (mixerSpin + dt * (0.15f + boat.value() * 0.12f)) % 1f;
 
         c.save();
@@ -766,17 +922,17 @@ final class SkylineGame extends GameView {
         }
     }
 
-    private void step(float dt, float w, float h) {
+    private void step(float dt, float adt, float w, float h) {
         int watts = status == null ? 0 : status.watts;
         float speed = boat.value();
 
         // The camera pans a little faster while you are working, so effort feels like momentum.
         // Photo mode holds it still so the rower can frame the shot by dragging.
         if (!photoMode) {
-            angle += dt * (0.10f + speed * 0.035f);
+            angle += adt * (0.10f + speed * 0.035f);
         }
         shake.step(dt);
-        fx.step(dt, dp(220f));
+        fx.step(adt, dp(220f));
         flash = Math.max(0f, flash - dt * 3f);
         photoNoteT = Math.max(0f, photoNoteT - dt);
         bannerT = Math.max(0f, bannerT - dt);
@@ -807,6 +963,7 @@ final class SkylineGame extends GameView {
                     f.color = tint[lowX][lowY];
                     f.units = units;
                     falling.add(f);
+                    pay(f);
                 }
             }
             if (!landmarkDone) {
@@ -815,34 +972,36 @@ final class SkylineGame extends GameView {
         }
 
         computeGeometry(w, h);
+        // The camera goes on after the fit, never inside it: computeGeometry still decides how big
+        // the whole city is, and this only eases toward the work and back.
+        applyCamera(w, h, adt);
 
-        // Falling blocks, and landings.
-        for (int i = falling.size() - 1; i >= 0; i--) {
-            Falling f = falling.get(i);
-            float fall = 4.5f + speed * 2.6f;       // rowing harder brings them down faster
-            f.z -= fall * dt;
-            if (f.z <= f.target) {
-                int before = lifetime;
-                height[f.gx][f.gy] = Math.min(maxHeight(), height[f.gx][f.gy] + f.units);
-                sessionFloors[f.gx][f.gy] += f.units;
-                lifetime += f.units;
-                placedThisSession += f.units;
-                // A tower that grows is re-clad in whatever the city can build today.
-                style[f.gx][f.gy] = ratingTier;
-                weekFloors = weekFloorsAtStart + placedThisSession;
-                recomputeTallest();
-                falling.remove(i);
-                project(f.gx, f.gy, f.target + 1);
-                fx.burst(px, py, 14, dp(90f), 0.45f, dp(3f), 0xCCD8C9A8, true);
-                shake.kick(dp(2.5f));
-                spawnMover(f.gx, f.gy, f.units);
-                if (before < PARK_AT && lifetime >= PARK_AT) {
-                    ceremonyDelay = Math.min(ceremonyDelay, 0.4f);
-                }
-                if (before < BRIDGE_AT && lifetime >= BRIDGE_AT) {
-                    ceremonyDelay = Math.min(ceremonyDelay, 0.4f);
+        // The crane delivers the blocks: hoist, slew, lower, land.
+        stepCrane(dt, adt);
+        for (int gx = 0; gx < GRID; gx++) {
+            for (int gy = 0; gy < GRID; gy++) {
+                if (landT[gx][gy] < 99f) {
+                    landT[gx][gy] = Math.min(99f, landT[gx][gy] + adt);
                 }
             }
+        }
+        sinceLanding += dt;
+        stepFlyers(dt);
+        stepTraffic(adt, speed);
+        heliAngle += adt * 0.24f;
+        // The hopper's pour: as thick as the rower's power right now, and thickest on the drive.
+        float pourWant = building
+                ? Math.min(1f, watts / (float) Math.max(1.0, profile.typicalWatts()))
+                        * (driveNow ? 1f : 0.4f) : 0f;
+        pour += (pourWant - pour) * Math.min(1f, dt * (pourWant > pour ? 14f : 4f));
+        counterPop = Math.max(0f, counterPop - dt * 2.8f);
+        unitsPop = Math.max(0f, unitsPop - dt * 2.5f);
+        int unitsLabel = damageTotal > 0 ? 0 : nextUnits;
+        if (unitsLabel != unitsLabelShown) {
+            if (unitsLabel > unitsLabelShown) {
+                unitsPop = 1f;
+            }
+            unitsLabelShown = unitsLabel;
         }
 
         // District opening ceremonies, one at a time.
@@ -1276,6 +1435,9 @@ final class SkylineGame extends GameView {
         damageTotal = Math.max(0, damageTotal - 1);
         repairsThisSession++;
         repairFlash[bx][by] = 1f;
+        // The crane carries a pallet of repair materials over to it (a visual delivery only).
+        pendingRepairX = bx;
+        pendingRepairY = by;
         project(bx, by, height[bx][by] - damage[bx][by]);
         fx.burst(px, py, 10, dp(80f), 0.5f, dp(2.5f), 0xFFFFE8A8, true);
         if (damageTotal == 0) {
@@ -1332,6 +1494,521 @@ final class SkylineGame extends GameView {
         gBh = gTw * 0.62f;
         gCos = (float) Math.cos(angle);
         gSin = (float) Math.sin(angle);
+    }
+
+    /* ------------------------------------------------- 3.26 the camera ---------- */
+
+    /**
+     * Eases toward the plot being built while the rower is working and back to the wide shot when
+     * they rest. Applied on top of {@link #computeGeometry}'s fit - which still sizes the whole
+     * city - as a zoom about a world point and a pan that brings that point to the middle of the
+     * view. Purely visual: nothing in the game reads screen positions.
+     */
+    private void applyCamera(float w, float h, float adt) {
+        boolean work = craneState != C_YARD || !falling.isEmpty() || sinceLanding < 4f
+                || pendingRepairX >= 0;
+        // Storms want the whole skyline in view - the bolt can hit any tower.
+        boolean want = work && !photoMode && viewing == null && stormPhase != STORM_OVERHEAD;
+        camK = Math.max(0f, Math.min(1f, camK + (want ? 0.8f : -0.4f) * adt));
+        // The roof being built, smoothed so the camera glides between plots.
+        float tx = cargoX;
+        float ty = cargoY;
+        float tz = height[cargoX][cargoY] + 0.5f;
+        if (!camInit) {
+            camFx = tx;
+            camFy = ty;
+            camFz = tz;
+            camVx = 0f;
+            camVy = 0f;
+            camVz = 0f;
+            camInit = true;
+        }
+        // Critically damped: no overshoot.
+        float om = 1.8f;
+        camVx += ((tx - camFx) * om * om - 2f * om * camVx) * adt;
+        camVy += ((ty - camFy) * om * om - 2f * om * camVy) * adt;
+        camVz += ((tz - camFz) * om * om - 2f * om * camVz) * adt;
+        camFx += camVx * adt;
+        camFy += camVy * adt;
+        camFz += camVz * adt;
+        camPunch = Math.max(0f, camPunch - camPunch * 7f * adt - 0.002f * adt);
+        float k = camK * camK * (3f - 2f * camK);
+        if (k <= 0.001f) {
+            camZoom = 1f;
+            return;
+        }
+        // Round 2: the safe area is below the top-centre HUD (counter and rush-hour card) and above
+        // the bottom stats. The roof being built sits in the vertical middle of it; a tall city's
+        // bases are allowed to run off the bottom.
+        float safeTop = h * 0.23f;
+        float safeBottom = h - dp(58f);
+        float mid = (safeTop + safeBottom) * 0.5f;
+        // Horizontally: the plot, with some of the yard so the hoist is in shot.
+        float hx = camFx * 0.7f + YARD_X * 0.2f + 2f * 0.1f;
+        float hy = camFy * 0.7f + YARD_Y * 0.2f + 2f * 0.1f;
+        project(hx, hy, camFz);
+        float xb = px;
+        project(camFx, camFy, camFz);
+        float yb = py;
+        // How far in we may go: no further than makes the city small enough to read, and never so
+        // far that any rooftop or any part of the crane would rise above the safe area's top.
+        float zWant = Math.max(1f, Math.min(1.7f, h * 0.085f / Math.max(1f, gTw)));
+        float zFit = 3f;
+        float roofZ = tallest;
+        for (int corner = 0; corner < 4; corner++) {
+            project(corner % 2 == 0 ? 0f : GRID - 1, corner < 2 ? 0f : GRID - 1, roofZ);
+            zFit = fitLimit(zFit, py - gTh, yb, mid, safeTop);
+        }
+        float cs = (float) Math.cos(craneTheta);
+        float sn = (float) Math.sin(craneTheta);
+        project(MAST_X, MAST_Y, jibZ + APEX);
+        zFit = fitLimit(zFit, py - dp(6f), yb, mid, safeTop);
+        project(MAST_X + cs * JIB_LEN, MAST_Y + sn * JIB_LEN, jibZ + 0.4f);
+        zFit = fitLimit(zFit, py - dp(6f), yb, mid, safeTop);
+        project(MAST_X - cs * COUNTER_JIB, MAST_Y - sn * COUNTER_JIB, jibZ + 0.6f);
+        zFit = fitLimit(zFit, py - dp(6f), yb, mid, safeTop);
+        float target = Math.max(0.7f, Math.min(zWant, zFit));
+        // Zoom in gently, but out at once: the jib swinging to the back must never poke into the
+        // HUD while the camera catches up.
+        if (camZoom <= 0f || target < camZoom) {
+            camZoom = target;
+        } else {
+            camZoom += (target - camZoom) * Math.min(1f, adt * 1.5f);
+        }
+        float zoom = 1f + (camZoom - 1f) * k + camPunch * k;
+        float tX = xb + (w * 0.5f - xb) * k - xb * zoom;
+        float tY = yb + (mid - yb) * k - yb * zoom;
+        gCx = gCx * zoom + tX;
+        gCy = gCy * zoom + tY;
+        gTw *= zoom;
+        gTh *= zoom;
+        gBh *= zoom;
+    }
+
+    /**
+     * The largest zoom at which a point projected at {@code y} (unzoomed) stays at or below
+     * {@code top} when the focus at {@code yFocus} is drawn at {@code mid}.
+     */
+    private static float fitLimit(float limit, float y, float yFocus, float mid, float top) {
+        float above = yFocus - y;
+        if (above <= 0.5f) {
+            return limit;
+        }
+        return Math.min(limit, (mid - top) / above);
+    }
+
+    /* ------------------------------------------------- 3.26 the crane ---------- */
+
+    private void resetCrane() {
+        craneState = C_YARD;
+        craneT = 0f;
+        craneHold = 0f;
+        craneTheta = YARD_THETA;
+        craneR = YARD_R;
+        hookZ = 1.15f;
+        hoistShown = 0f;
+        cargo = null;
+        cargoCommitted = false;
+        cargoRepair = false;
+        pendingRepairX = -1;
+        trolleyInit = false;
+        swX = 0f;
+        swY = 0f;
+        swVX = 0f;
+        swVY = 0f;
+        jibDip = 0f;
+        jibDipV = 0f;
+        lowerStretch = 0f;
+    }
+
+    /**
+     * Puts a paid-for block on its plot. Every count the game keeps changes here exactly as it did
+     * when blocks fell on their own; {@code effects} adds the landing a rower can see.
+     */
+    private void land(Falling f, boolean effects) {
+        // The scoring already happened in pay(), the moment the block was bought: a delivery is
+        // only the city catching up with it, so the crane's timing can never change a score.
+        int base = height[f.gx][f.gy];
+        height[f.gx][f.gy] = Math.min(maxHeight(), base + f.units);
+        int added = height[f.gx][f.gy] - base;
+        sessionFloors[f.gx][f.gy] += f.units;
+        // A tower that grows is re-clad in whatever the city can build today.
+        style[f.gx][f.gy] = ratingTier;
+        recomputeTallest();
+        spawnMover(f.gx, f.gy, f.units);
+        if (!effects) {
+            return;
+        }
+        landT[f.gx][f.gy] = 0f;
+        landBase[f.gx][f.gy] = base;
+        landUnits[f.gx][f.gy] = added;
+        sinceLanding = 0f;
+        int u = Math.max(1, Math.min(3, f.units));
+        // Dust thrown out sideways across the roof, more and further for a bigger block.
+        project(f.gx, f.gy, base);
+        float bx = px;
+        float by = py;
+        int dust = skyTod() > 0.4f ? 0xCCD8C9A8 : 0xAAA2978A;
+        float size = Math.max(dp(2.5f), gTw * 0.07f) * (0.8f + 0.2f * u);
+        for (int k = 0; k < 8 + u * 6; k++) {
+            double a = Math.random() * Math.PI * 2;
+            float sp = dp(55f + 40f * u) * (0.5f + (float) Math.random() * 0.5f);
+            fx.spawn(bx, by, (float) Math.cos(a) * sp, (float) Math.sin(a) * sp * 0.5f - dp(14f),
+                    0.45f + 0.15f * u, size, dust, false);
+        }
+        if (u >= 2) {
+            // A big block earned by a strong stroke throws gold.
+            fx.burst(bx, by - u * gBh * 0.5f, 8 + 8 * u, dp(130f + 35f * u), 0.75f, dp(2.6f),
+                    0xFFFFD24A, true);
+        }
+        shake.kick(dp(u == 1 ? 3f : u == 2 ? 6.5f : 10f));
+        hitStop = u == 1 ? 0.045f : u == 2 ? 0.07f : 0.095f;
+        camPunch = Math.max(camPunch, 0.015f + 0.02f * u);
+        if (!photoMode) {
+            project(f.gx, f.gy, base + Math.max(1, added));
+            spawnFlyer(px, py - gTh, f.units);
+        }
+    }
+
+    /**
+     * Everything the game counts, at the moment a block is paid for - exactly when 3.25 counted it
+     * (its blocks fell in ~0.6 s; this is the payment itself). Rush hour, the citizens' request,
+     * the week and the lifetime total all read these, never the landing.
+     */
+    private void pay(Falling f) {
+        int before = lifetime;
+        lifetime += f.units;
+        placedThisSession += f.units;
+        weekFloors = weekFloorsAtStart + placedThisSession;
+        if (before < PARK_AT && lifetime >= PARK_AT) {
+            ceremonyDelay = Math.min(ceremonyDelay, 0.4f);
+        }
+        if (before < BRIDGE_AT && lifetime >= BRIDGE_AT) {
+            ceremonyDelay = Math.min(ceremonyDelay, 0.4f);
+        }
+    }
+
+    private void spawnFlyer(float x, float y, int units) {
+        for (int i = 0; i < flyT.length; i++) {
+            if (flyT[i] < 0f) {
+                flyT[i] = 0f;
+                flyX0[i] = x;
+                flyY0[i] = y;
+                flyU[i] = units;
+                flyUnits += units;
+                return;
+            }
+        }
+        // Pool full: the counter simply shows the block at once.
+    }
+
+    private void stepFlyers(float dt) {
+        for (int i = 0; i < flyT.length; i++) {
+            if (flyT[i] < 0f) {
+                continue;
+            }
+            flyT[i] += dt / 0.8f;
+            if (flyT[i] >= 1f) {
+                flyT[i] = -1f;
+                flyUnits = Math.max(0, flyUnits - flyU[i]);
+                counterPop = 1f;
+            }
+        }
+    }
+
+    private static float ease(float p) {
+        p = Math.max(0f, Math.min(1f, p));
+        return p * p * (3f - 2f * p);
+    }
+
+    /** The signed shortest turn from angle a to angle b, in (-pi, pi]. */
+    private static float turn(float a, float b) {
+        double d = (b - a) % (Math.PI * 2);
+        if (d > Math.PI) {
+            d -= Math.PI * 2;
+        } else if (d <= -Math.PI) {
+            d += Math.PI * 2;
+        }
+        return (float) d;
+    }
+
+    /** Height of what hangs on the hook, in floors: a block, or the short repair pallet. */
+    private float cargoHeight() {
+        return cargoRepair ? 0.45f : cargoUnits;
+    }
+
+    /** Whether the hook is carrying something right now. */
+    private boolean hookLoaded() {
+        return craneState == C_OUT || craneState == C_LOWER
+                || (craneState == C_YARD && (cargoCommitted || cargoPreviewOk));
+    }
+
+    private boolean cargoPreviewOk;
+    // The next block, waiting on the yard while the hook is out delivering.
+    private boolean yardWaitShown;
+    private int yardWaitUnits = 1;
+    private int yardWaitColor = 0xFF4C6EA8;
+
+    /**
+     * One delivery per stroke when the rower is steady. The hoist is driven by the drive: while the
+     * paddle is accelerating the cable reels in fast, through the recovery it creeps. A block that
+     * has been paid for then slews out over the roofs, drops onto its plot, and the hook comes home.
+     */
+    private void stepCrane(float dt, float adt) {
+        float phase = strokePhase();
+        driveNow = phase > lastPhase + 0.0005f;
+        lastPhase = phase;
+        // The crane climbs with the city, so the jib always clears the tallest roof - by as little
+        // as it can, so the crane's head stays below the HUD when the camera is in close.
+        float jt = Math.max(tallest, 3) + 2.8f;
+        if (jibZ < 0f) {
+            jibZ = jt;
+        } else {
+            jibZ += (jt - jibZ) * Math.min(1f, adt * 1.2f);
+        }
+        float travel = jibZ - 0.35f;
+        // Deliveries never fall far behind the strokes that paid for them: past four in the queue,
+        // the oldest waiting block (never the one on the hook) is set down at once.
+        while (falling.size() > 4) {
+            land(falling.remove(1), true);
+        }
+        float speedUp = Math.min(3f, 1f + 0.55f * Math.max(0, falling.size() - 1));
+        float k = adt * speedUp;
+
+        switch (craneState) {
+            case C_YARD:
+                stepYard(adt, speedUp, travel);
+                break;
+            case C_OUT: {
+                craneT += k / craneDur;
+                float e = ease(craneT);
+                craneTheta = thetaFrom + (thetaTo - thetaFrom) * e;
+                craneR = rFrom + (rTo - rFrom) * e;
+                hookZ += (travel - hookZ) * Math.min(1f, adt * 8f);
+                if (craneT >= 1f) {
+                    craneState = C_LOWER;
+                    craneT = 0f;
+                    zFrom = hookZ;
+                    zTo = height[cargoX][cargoY] + cargoHeight() + 0.15f;
+                    craneDur = Math.min(0.6f, 0.26f + 0.022f * Math.max(0f, zFrom - zTo));
+                }
+                break;
+            }
+            case C_LOWER: {
+                craneT += k / craneDur;
+                float p = Math.min(1f, craneT);
+                // Accelerating all the way down, like a load let off the brake.
+                hookZ = zFrom + (zTo - zFrom) * p * p;
+                lowerStretch = p;
+                if (craneT >= 1f) {
+                    touchDown(travel);
+                }
+                break;
+            }
+            default: {
+                if (craneHold > 0f) {
+                    craneHold -= adt;
+                    break;
+                }
+                craneT += k / craneDur;
+                float p = Math.min(1f, craneT);
+                float e = ease(p);
+                craneTheta = thetaFrom + (thetaTo - thetaFrom) * e;
+                craneR = rFrom + (rTo - rFrom) * e;
+                // Up over the roofs and down onto the yard in one arc.
+                hookZ = zFrom + (zTo - zFrom) * e + zBump * (float) Math.sin(Math.PI * p);
+                if (craneT >= 1f) {
+                    craneState = C_YARD;
+                    hoistShown = 0f;
+                }
+                break;
+            }
+        }
+
+        // What waits on the yard while the hook is away.
+        yardWaitShown = false;
+        if (craneState != C_YARD) {
+            int queued = falling.size() - (cargo != null ? 1 : 0);
+            if (queued > 0) {
+                Falling nx = falling.get(falling.size() - queued);
+                yardWaitShown = true;
+                yardWaitUnits = nx.units;
+                yardWaitColor = nx.color;
+            } else if (damageTotal == 0 && concrete > cost(nextUnits) * 0.08f) {
+                lowestPlot();
+                if (height[lowX][lowY] + pendingFor(lowX, lowY) < maxHeight()) {
+                    yardWaitShown = true;
+                    yardWaitUnits = nextUnits;
+                    yardWaitColor = tint[lowX][lowY];
+                }
+            }
+        }
+        stepHookPhysics(adt);
+    }
+
+    private void stepYard(float adt, float speedUp, float travel) {
+        // Park over the yard, with a breath of wind in the jib while it waits.
+        craneIdleT += adt;
+        float sway = (float) Math.sin(craneIdleT * 0.7) * 0.035f;
+        craneTheta += turn(craneTheta, YARD_THETA + sway) * Math.min(1f, adt * 3f);
+        craneR += (YARD_R - craneR) * Math.min(1f, adt * 4f);
+
+        Falling next = falling.isEmpty() ? null : falling.get(0);
+        boolean repairing = damageTotal > 0;
+        cargoPreviewOk = false;
+        float fill;
+        if (next != null) {
+            cargo = next;
+            cargoCommitted = true;
+            cargoRepair = false;
+            cargoUnits = next.units;
+            cargoColor = next.color;
+            cargoX = next.gx;
+            cargoY = next.gy;
+            fill = 1f;
+        } else if (pendingRepairX >= 0) {
+            cargo = null;
+            cargoCommitted = true;
+            cargoRepair = true;
+            cargoUnits = 1;
+            cargoX = pendingRepairX;
+            cargoY = pendingRepairY;
+            fill = 1f;
+        } else {
+            // Nothing paid for yet: the next block rides up the mast as the concrete pours in.
+            cargo = null;
+            cargoCommitted = false;
+            cargoRepair = repairing;
+            if (repairing) {
+                cargoUnits = 1;
+                cargoPreviewOk = true;
+                fill = concrete / REPAIR_COST;
+            } else {
+                lowestPlot();
+                cargoUnits = nextUnits;
+                cargoX = lowX;
+                cargoY = lowY;
+                cargoColor = tint[lowX][lowY];
+                cargoPreviewOk = height[lowX][lowY] + pendingFor(lowX, lowY) < maxHeight();
+                fill = concrete / cost(nextUnits);
+            }
+        }
+        float want = cargoCommitted ? 1f : Math.min(0.88f, Math.max(0f, fill));
+        // The drive hauls; the recovery creeps. A block already paid for still goes up without it.
+        float rate = driveNow ? 11f : (cargoCommitted ? 3f : 0.9f);
+        hoistShown += (want - hoistShown) * Math.min(1f, adt * rate);
+        if (cargoCommitted && hoistShown < 1f) {
+            hoistShown = Math.min(1f, hoistShown + adt * 0.7f * speedUp);
+        }
+        float rest = cargoHeight() + 0.15f;
+        float wantZ = rest + (travel - rest) * hoistShown;
+        hookZ += (wantZ - hookZ) * Math.min(1f, adt * 16f);
+        if (cargoCommitted && hoistShown > 0.97f && hookZ > travel - 0.35f) {
+            craneState = C_OUT;
+            craneT = 0f;
+            thetaFrom = craneTheta;
+            rFrom = craneR;
+            float dx = cargoX - MAST_X;
+            float dy = cargoY - MAST_Y;
+            thetaTo = craneTheta + turn(craneTheta, (float) Math.atan2(dy, dx));
+            rTo = (float) Math.sqrt(dx * dx + dy * dy);
+            craneDur = 0.28f + 0.05f * Math.abs(rTo - rFrom) + 0.22f * Math.abs(thetaTo - thetaFrom);
+        }
+    }
+
+    private void touchDown(float travel) {
+        if (cargo != null) {
+            if (falling.remove(cargo)) {
+                land(cargo, true);
+            }
+        } else if (cargoRepair) {
+            // The repair pallet set down: a shower of welding sparks.
+            project(cargoX, cargoY, height[cargoX][cargoY]);
+            fx.burst(px, py, 14, dp(100f), 0.55f, dp(2.4f), 0xFFFFE8A8, true);
+            shake.kick(dp(2f));
+            hitStop = 0.03f;
+            pendingRepairX = -1;
+        }
+        cargo = null;
+        cargoCommitted = false;
+        cargoRepair = false;
+        lowerStretch = 0f;
+        // Let go of the load and the jib springs back up past level before it settles.
+        jibDipV -= 1.2f * cargoUnits;
+        craneState = C_RETURN;
+        craneT = 0f;
+        craneHold = 0.1f;
+        thetaFrom = craneTheta;
+        thetaTo = craneTheta + turn(craneTheta, YARD_THETA);
+        rFrom = craneR;
+        rTo = YARD_R;
+        zFrom = hookZ;
+        zTo = (yardWaitShown ? yardWaitUnits : 1) + 0.15f;
+        zBump = Math.max(0f, travel - (zFrom + zTo) * 0.5f);
+        craneDur = 0.3f + 0.045f * Math.abs(rTo - rFrom) + 0.2f * Math.abs(thetaTo - thetaFrom);
+    }
+
+    /** The hook swings behind the trolley's starts and stops; the jib dips under a load. */
+    private void stepHookPhysics(float adt) {
+        float tx = MAST_X + (float) Math.cos(craneTheta) * craneR;
+        float ty = MAST_Y + (float) Math.sin(craneTheta) * craneR;
+        if (!trolleyInit) {
+            trolleyX = tx;
+            trolleyY = ty;
+            trolleyVX = 0f;
+            trolleyVY = 0f;
+            trolleyInit = true;
+        }
+        if (adt <= 0f) {
+            return;
+        }
+        float vx = (tx - trolleyX) / adt;
+        float vy = (ty - trolleyY) / adt;
+        float ax = Math.max(-120f, Math.min(120f, (vx - trolleyVX) / adt));
+        float ay = Math.max(-120f, Math.min(120f, (vy - trolleyVY) / adt));
+        trolleyX = tx;
+        trolleyY = ty;
+        trolleyVX = vx;
+        trolleyVY = vy;
+        // A pendulum, approximately: pushed opposite to the trolley's acceleration, pulled back to
+        // hang plumb, lightly damped so it swings a couple of times and settles.
+        swVX += (-ax * 0.06f - 26f * swX - 2.4f * swVX) * adt;
+        swVY += (-ay * 0.06f - 26f * swY - 2.4f * swVY) * adt;
+        swX = Math.max(-0.45f, Math.min(0.45f, swX + swVX * adt));
+        swY = Math.max(-0.45f, Math.min(0.45f, swY + swVY * adt));
+        // The jib takes the load: a little under any block, more while the drive is hauling it up.
+        float load = 0f;
+        if (hookLoaded()) {
+            load = 0.06f * cargoHeight();
+            if (craneState == C_YARD && driveNow && hoistShown < 0.99f) {
+                load += 0.16f * cargoHeight();
+            }
+        }
+        jibDipV += ((load - jibDip) * 60f - jibDipV * 5f) * adt;
+        jibDip += jibDipV * adt;
+    }
+
+    /* ------------------------------------------------- 3.26 traffic ---------- */
+
+    private void stepTraffic(float adt, float speed) {
+        // The streets get busier when the rower pulls, like the walkers do.
+        float hurry = 0.55f + 0.12f * Math.max(0f, speed);
+        for (int i = 0; i < CARS; i++) {
+            carU[i] += carDir[i] * carSpeed[i] * hurry * adt;
+            if (carU[i] > 4.6f) {
+                carU[i] -= 5.2f;
+            } else if (carU[i] < -0.6f) {
+                carU[i] += 5.2f;
+            }
+        }
+    }
+
+    private float carX(int i) {
+        return carAxis[i] == 0 ? carU[i] : carLine[i] - carDir[i] * 0.05f;
+    }
+
+    private float carY(int i) {
+        return carAxis[i] == 0 ? carLine[i] + carDir[i] * 0.05f : carU[i];
     }
 
     /* ---------------------------------------------------------------- districts ---------- */
@@ -1583,8 +2260,8 @@ final class SkylineGame extends GameView {
         float sunX = w * (0.15f + 0.7f * ((float) ((activeSeconds / 150.0) % 1.0)));
         float sunY = h * (0.40f - 0.26f * (float) Math.sin(Math.PI * ((activeSeconds / 150.0) % 1.0)));
         boolean daySun = tod > 0.5f;
-        Fx.glow(c, sunX, sunY, dp(150f), daySun ? 0x33FFE8A8 : 0x22BFD9EE);
-        Fx.glow(c, sunX, sunY, dp(60f), daySun ? 0x66FFE8A8 : 0x55BFD9EE);
+        glow(c, sunX, sunY, dp(150f), daySun ? 0x33FFE8A8 : 0x22BFD9EE);
+        glow(c, sunX, sunY, dp(60f), daySun ? 0x66FFE8A8 : 0x55BFD9EE);
         paint.setColor(daySun ? 0xFFFFE8A8 : 0xFFE9EEF5);
         c.drawCircle(sunX, sunY, dp(20f), paint);
         if (daySun) {
@@ -1642,6 +2319,21 @@ final class SkylineGame extends GameView {
         for (int i = 0; i < STREET_LAMP_X.length; i++) {
             addItem(K_STREETLAMP, i, STREET_LAMP_X[i], STREET_LAMP_Y[i]);
         }
+        addItem(K_MAST, 0, MAST_X, MAST_Y);
+        for (int i = 0; i < CARS; i++) {
+            addItem(K_CAR, i, carX(i), carY(i));
+        }
+        // The load is sorted with the city while it is down among the roofs, so a tower in front
+        // hides it honestly; once it is clear of every roof it simply draws over them.
+        boolean cargoOnTop = hookZ - 0.15f - cargoHeight() > tallest + 0.05f;
+        if (!cargoOnTop) {
+            if (craneState == C_LOWER) {
+                // On its way onto a plot: always just in front of that plot's own tower.
+                addItem(K_CARGO, 0, cargoX, cargoY);
+            } else {
+                addItem(K_CARGO, 0, trolleyX + swX, trolleyY + swY);
+            }
+        }
         float bridgeDepth = depth(BRIDGE_X, 5.2f);
         for (int i = 0; i < residents.length; i++) {
             Resident r = residents[i];
@@ -1698,26 +2390,30 @@ final class SkylineGame extends GameView {
                 case K_STREETLAMP:
                     drawStreetLamp(c, ref, tod);
                     break;
+                case K_MAST:
+                    drawMast(c, tod);
+                    break;
+                case K_CARGO:
+                    drawCargo(c, tod);
+                    break;
+                case K_CAR:
+                    drawCar(c, ref, tod);
+                    break;
                 default:
                     drawResident(c, residents[ref]);
                     break;
             }
         }
 
-        // Falling blocks, with a guide line down to the plot so you can see where each is going.
-        for (int i = falling.size() - 1; i >= 0; i--) {
-            Falling f = falling.get(i);
-            for (int u = f.units - 1; u >= 0; u--) {
-                drawBlock(c, f.gx, f.gy, f.z + u, f.color);
-            }
-            project(f.gx, f.gy, f.z);
-            float fx0 = px;
-            float fy0 = py;
-            project(f.gx, f.gy, f.target);
-            paint.setColor(0x55FFE28A);
-            paint.setStrokeWidth(dp(1.5f));
-            c.drawLine(fx0, fy0, px, py, paint);
+        // Everything above the roofs: the load once it is clear of them, then the jib that carries
+        // it (always higher than any tower, so drawing it last is the right occlusion), then the
+        // helicopter and the gulls.
+        if (cargoOnTop) {
+            drawCargo(c, tod);
         }
+        drawCraneTop(c, tod);
+        drawAirLife(c, w, h, tod);
+        drawLandingFlashes(c);
         fx.draw(c);
         if (stormIntensity > 0.02f) {
             drawStormFront(c, w, h);
@@ -1788,7 +2484,7 @@ final class SkylineGame extends GameView {
             c.save();
             c.translate(w * 0.5f, horizon);
             c.scale(1f, 0.2f);
-            Fx.glow(c, 0f, 0f, w * 0.45f, ((int) (lights * 0x58) << 24) | 0xFF9A5A);
+            glow(c, 0f, 0f, w * 0.45f, ((int) (lights * 0x58) << 24) | 0xFF9A5A);
             c.restore();
         }
     }
@@ -1937,7 +2633,7 @@ final class SkylineGame extends GameView {
             }
             c.drawPath(path, paint);
             paint.setStyle(Paint.Style.FILL);
-            Fx.glow(c, tx, ty, dp(70f), ((int) (boltT * 0x99) << 24)
+            glow(c, tx, ty, dp(70f), ((int) (boltT * 0x99) << 24)
                     | (boltDeflected ? 0x7FD8FF : 0xFFC0A0));
         }
         paint.setStyle(Paint.Style.FILL);
@@ -1950,7 +2646,8 @@ final class SkylineGame extends GameView {
         itemKind[itemCount] = kind;
         itemRef[itemCount] = ref;
         // Small things sort a touch forward so a walker at a tower's foot is not swallowed by it.
-        itemDepth[itemCount] = depth(gx, gy) + (kind == K_RESIDENT ? 0.3f : 0f);
+        itemDepth[itemCount] = depth(gx, gy) + (kind == K_RESIDENT ? 0.3f
+                : kind == K_CAR ? 0.1f : kind == K_CARGO ? 0.04f : 0f);
         itemCount++;
     }
 
@@ -2016,6 +2713,17 @@ final class SkylineGame extends GameView {
             c.drawLine(ax, ay, px, py, paint);
         }
         kerb(c, GRID - 0.4f, 1.2f, 6.2f, 2.8f, blend(0xFF2E3A4C, 0xFFB4B8BE, tod));
+
+        // 3.26: the crane's own yard on the bare ground between the plaza and the river - packed
+        // gravel, a kerb, and the pick-up square marked out in hazard yellow.
+        plate(c, 4.72f, 2.95f, 6.25f, 4.5f, blend(0xFF1E1C1A, 0xFF7A715E, tod));
+        kerb(c, 4.72f, 2.95f, 6.25f, 4.5f, blend(0xFF2E3440, 0xFFA8A090, tod));
+        quadPath(YARD_X - 0.46f, YARD_Y - 0.46f, YARD_X + 0.46f, YARD_Y + 0.46f, 0f);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(Math.max(dp(1.5f), gTw * 0.035f));
+        paint.setColor(0xAAF0B132);
+        c.drawPath(path, paint);
+        paint.setStyle(Paint.Style.FILL);
 
         if (parkOpen) {
             plate(c, -2.2f, -0.6f, -0.6f, GRID - 0.4f, blend(0xFF10261A, 0xFF4E8A4A, tod));
@@ -2159,7 +2867,7 @@ final class SkylineGame extends GameView {
         c.save();
         c.translate(x, y);
         c.scale(1f, 0.52f);
-        Fx.glow(c, 0f, 0f, r, argb);
+        glow(c, 0f, 0f, r, argb);
         c.restore();
     }
 
@@ -2317,7 +3025,7 @@ final class SkylineGame extends GameView {
         float hx = x + s * 0.14f;
         float hy = y - s * 0.565f;
         if (on > 0.02f) {
-            Fx.glow(c, hx, hy + s * 0.03f, s * 0.42f, ((int) (on * 0x70) << 24) | 0xFFE6A8);
+            glow(c, hx, hy + s * 0.03f, s * 0.42f, ((int) (on * 0x70) << 24) | 0xFFE6A8);
         }
         paint.setColor(blend(0xFF9AA5B1, 0xFFFFF1C4, on));
         c.drawCircle(hx, hy + s * 0.03f, s * 0.035f, paint);
@@ -2344,7 +3052,7 @@ final class SkylineGame extends GameView {
             c.drawCircle(x, y, s * 0.028f, paint);
         }
         if (tod < 0.45f) {
-            Fx.glow(c, px, py - s * 0.25f, s * 0.5f, 0x3380C8FF);
+            glow(c, px, py - s * 0.25f, s * 0.5f, 0x3380C8FF);
         }
     }
 
@@ -2429,7 +3137,7 @@ final class SkylineGame extends GameView {
                 c.drawRoundRect(px - s * 1.3f, py - s, px + s * 1.3f, py + s * 0.4f, s * 0.4f, s * 0.4f,
                         paint);
                 if (night) {
-                    Fx.glow(c, px, py, gTw * 0.18f, 0x55FFF1C4);
+                    glow(c, px, py, gTw * 0.18f, 0x55FFF1C4);
                 }
             }
         }
@@ -2563,7 +3271,7 @@ final class SkylineGame extends GameView {
             paint.setColor(blink ? 0xFFFFD24A : 0x66FFD24A);
             c.drawCircle(bx + half, builtTop, dp(3f), paint);
         } else if (night) {
-            Fx.glow(c, bx, by - H * 0.5f, s * 1.6f, 0x33FFE6A8);
+            glow(c, bx, by - H * 0.5f, s * 1.6f, 0x33FFE6A8);
         }
     }
 
@@ -2583,7 +3291,7 @@ final class SkylineGame extends GameView {
         float fy = by - H * 0.6f;
         float r = s * 0.24f;
         if (night) {
-            Fx.glow(c, bx, fy, r * 2.2f, 0x66FFF1C4);
+            glow(c, bx, fy, r * 2.2f, 0x66FFF1C4);
         }
         paint.setColor(night ? 0xFFFFF1C4 : 0xFFF4EEDC);
         c.drawCircle(bx, fy, r, paint);
@@ -2672,7 +3380,7 @@ final class SkylineGame extends GameView {
             path.close();
             paint.setColor(0x33FFF1C4);
             c.drawPath(path, paint);
-            Fx.glow(c, bx, ly, s * 0.7f, 0x88FFF1C4);
+            glow(c, bx, ly, s * 0.7f, 0x88FFF1C4);
         }
     }
 
@@ -2716,9 +3424,23 @@ final class SkylineGame extends GameView {
         py = gCy + (rx + ry) * gTh - z * gBh;
     }
 
-    /** One extruded prism from the ground to its height, with lit windows. */
+    /**
+     * One extruded prism from the ground to its height, with lit windows.
+     *
+     * <p>3.26: a block that has just landed is drawn on its own for {@link #SQUASH_T} seconds,
+     * squashing on impact and springing back (volume kept: it widens as it flattens), with a ring of
+     * dust going out round it. Then it joins the tower and its windows light one after another,
+     * each with a white flash, so the floor the rower just paid for visibly switches on.
+     */
     private void drawTower(Canvas c, int gx, int gy, float tod, int seedIdx) {
-        int floors = height[gx][gy];
+        int floorsAll = height[gx][gy];
+        float lt = landT[gx][gy];
+        int newU = 0;
+        if (lt < SQUASH_T) {
+            newU = Math.max(0, Math.min(landUnits[gx][gy], floorsAll - landBase[gx][gy]));
+        }
+        boolean settling = newU > 0;
+        int floors = floorsAll - newU;
         int color = tint[gx][gy];
         float tw = gTw;
         float th = gTh;
@@ -2737,80 +3459,88 @@ final class SkylineGame extends GameView {
 
         paint.setStyle(Paint.Style.FILL);
         if (doorGlow[gx][gy] > 0f) {
-            Fx.glow(c, sx, sy + th + bodyH, tw * 0.6f, ((int) (doorGlow[gx][gy] * 0xAA) << 24) | 0xFFD27A);
+            glow(c, sx, sy + th + bodyH, tw * 0.6f, ((int) (doorGlow[gx][gy] * 0xAA) << 24) | 0xFFD27A);
         }
-        // Left face.
-        paint.setColor(left);
-        path.reset();
-        path.moveTo(sx - tw, sy);
-        path.lineTo(sx, sy + th);
-        path.lineTo(sx, sy + th + bodyH);
-        path.lineTo(sx - tw, sy + bodyH);
-        path.close();
-        c.drawPath(path, paint);
-        // Right face.
-        paint.setColor(right);
-        path.reset();
-        path.moveTo(sx + tw, sy);
-        path.lineTo(sx, sy + th);
-        path.lineTo(sx, sy + th + bodyH);
-        path.lineTo(sx + tw, sy + bodyH);
-        path.close();
-        c.drawPath(path, paint);
-        // Roof.
-        paint.setColor(roof);
-        path.reset();
-        path.moveTo(sx, sy - th);
-        path.lineTo(sx + tw, sy);
-        path.lineTo(sx, sy + th);
-        path.lineTo(sx - tw, sy);
-        path.close();
-        c.drawPath(path, paint);
-        // 3.25: the roof's two front edges catch the light, the right one more.
-        paint.setStrokeWidth(Math.max(dp(1.2f), tw * 0.025f));
-        paint.setColor(0x55FFFFFF);
-        c.drawLine(sx - tw, sy, sx, sy + th, paint);
-        paint.setColor(0x88FFFFFF);
-        c.drawLine(sx, sy + th, sx + tw, sy, paint);
-        if (on > 0.05f) {
-            // A lit crown on every tower you have built.
-            int crown = blend(color, 0xFFFFFFFF, 0.65f);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dp(1.6f));
-            paint.setColor(((int) (on * 220) << 24) | (crown & 0xFFFFFF));
+        if (floors > 0) {
+            // Left face.
+            paint.setColor(left);
+            path.reset();
+            path.moveTo(sx - tw, sy);
+            path.lineTo(sx, sy + th);
+            path.lineTo(sx, sy + th + bodyH);
+            path.lineTo(sx - tw, sy + bodyH);
+            path.close();
             c.drawPath(path, paint);
-            paint.setStyle(Paint.Style.FILL);
-            Fx.glow(c, sx, sy, tw * 0.9f, ((int) (on * 0x50) << 24) | (crown & 0xFFFFFF));
-        }
-
-        // Ambient occlusion: the foot of each face darkens toward the ground in two soft steps, so
-        // the tower sits on the street instead of floating on it. One convex quad per face per step.
-        float fade = Math.min(bodyH, bh * 2.2f);
-        paint.setColor(0x24000000);
-        for (int k = 1; k <= 2; k++) {
-            float top = bodyH - fade * k / 2f;
-            for (int f = -1; f <= 1; f += 2) {
-                path.reset();
-                path.moveTo(sx + f * tw, sy + top);
-                path.lineTo(sx, sy + th + top);
-                path.lineTo(sx, sy + th + bodyH);
-                path.lineTo(sx + f * tw, sy + bodyH);
-                path.close();
+            // Right face.
+            paint.setColor(right);
+            path.reset();
+            path.moveTo(sx + tw, sy);
+            path.lineTo(sx, sy + th);
+            path.lineTo(sx, sy + th + bodyH);
+            path.lineTo(sx + tw, sy + bodyH);
+            path.close();
+            c.drawPath(path, paint);
+            // Roof.
+            paint.setColor(roof);
+            path.reset();
+            path.moveTo(sx, sy - th);
+            path.lineTo(sx + tw, sy);
+            path.lineTo(sx, sy + th);
+            path.lineTo(sx - tw, sy);
+            path.close();
+            c.drawPath(path, paint);
+            // 3.25: the roof's two front edges catch the light, the right one more.
+            paint.setStrokeWidth(Math.max(dp(1.2f), tw * 0.025f));
+            paint.setColor(0x55FFFFFF);
+            c.drawLine(sx - tw, sy, sx, sy + th, paint);
+            paint.setColor(0x88FFFFFF);
+            c.drawLine(sx, sy + th, sx + tw, sy, paint);
+            if (on > 0.05f && !settling) {
+                // A lit crown on every tower you have built.
+                int crown = blend(color, 0xFFFFFFFF, 0.65f);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(dp(1.6f));
+                paint.setColor(((int) (on * 220) << 24) | (crown & 0xFFFFFF));
                 c.drawPath(path, paint);
+                paint.setStyle(Paint.Style.FILL);
+                glow(c, sx, sy, tw * 0.9f, ((int) (on * 0x50) << 24) | (crown & 0xFFFFFF));
+            }
+
+            // Ambient occlusion: the foot of each face darkens toward the ground in two soft steps,
+            // so the tower sits on the street instead of floating on it.
+            float fade = Math.min(bodyH, bh * 2.2f);
+            paint.setColor(0x24000000);
+            for (int k = 1; k <= 2; k++) {
+                float top = bodyH - fade * k / 2f;
+                for (int f = -1; f <= 1; f += 2) {
+                    path.reset();
+                    path.moveTo(sx + f * tw, sy + top);
+                    path.lineTo(sx, sy + th + top);
+                    path.lineTo(sx, sy + th + bodyH);
+                    path.lineTo(sx + f * tw, sy + bodyH);
+                    path.close();
+                    c.drawPath(path, paint);
+                }
+            }
+            // The front corner, where the shadowed face meets the lit one.
+            paint.setStrokeWidth(Math.max(dp(1f), tw * 0.02f));
+            paint.setColor(((on > 0.05f ? 0x30 : 0x48) << 24) | (blend(color, 0xFFFFFFFF, 0.5f) & 0xFFFFFF));
+            c.drawLine(sx, sy + th, sx, sy + th + bodyH, paint);
+
+            if (!settling) {
+                drawStyle(c, gx, gy, sx, sy, tw, th, bh, bodyH, color, tod, on);
             }
         }
-        // The front corner, where the shadowed face meets the lit one.
-        paint.setStrokeWidth(Math.max(dp(1f), tw * 0.02f));
-        paint.setColor(((on > 0.05f ? 0x30 : 0x48) << 24) | (blend(color, 0xFFFFFFFF, 0.5f) & 0xFFFFFF));
-        c.drawLine(sx, sy + th, sx, sy + th + bodyH, paint);
-
-        drawStyle(c, gx, gy, sx, sy, tw, th, bh, bodyH, color, tod, on);
 
         // Windows: one row per floor. Floors built this session burn gold after dark; the older
-        // city lights up by the energy put in this session.
+        // city lights up by the energy put in this session. The floors that just landed switch on
+        // one window at a time.
         long seed = windowSeed[seedIdx];
-        int todayFrom = floors - sessionFloors[gx][gy];
-        int brokenFrom = floors - damage[gx][gy];
+        int todayFrom = floorsAll - sessionFloors[gx][gy];
+        int brokenFrom = floorsAll - damage[gx][gy];
+        boolean cascade = lt >= SQUASH_T && lt < CASCADE_END;
+        int newFrom = landBase[gx][gy];
+        int newTo = newFrom + landUnits[gx][gy];
         boolean cool = (seed & 1L) == 0;
         int litOld = cool ? 0xFFDDEBFF : 0xFFFFE8A8;
         int dark = blend(color, 0xFF000000, 0.55f);
@@ -2827,30 +3557,113 @@ final class SkylineGame extends GameView {
                     boolean lit = ((bits & 0xFFL) / 255f) < 0.45f + 0.55f * litShare;
                     wcol = lit ? blend(dark, litOld, on) : dark;
                 }
-                paint.setColor(wcol);
                 float ox = tw * (0.32f + k * 0.34f);
                 float wtop = wy + th * (1 - ox / tw) * 0.5f;
-                c.drawRect(sx - ox - tw * 0.1f, wtop, sx - ox + tw * 0.1f, wtop + bh * 0.28f, paint);
-                c.drawRect(sx + ox - tw * 0.1f, wtop, sx + ox + tw * 0.1f, wtop + bh * 0.28f, paint);
+                if (cascade && f >= newFrom && f < newTo && f < brokenFrom) {
+                    // Left to right across the floor, bottom floor first: outer left, inner left,
+                    // inner right, outer right.
+                    int base = (f - newFrom) * 4;
+                    paint.setColor(cascadeColour(wcol, dark, lt, base + (k == 1 ? 0 : 1)));
+                    c.drawRect(sx - ox - tw * 0.1f, wtop, sx - ox + tw * 0.1f, wtop + bh * 0.28f, paint);
+                    paint.setColor(cascadeColour(wcol, dark, lt, base + (k == 1 ? 3 : 2)));
+                    c.drawRect(sx + ox - tw * 0.1f, wtop, sx + ox + tw * 0.1f, wtop + bh * 0.28f, paint);
+                } else {
+                    paint.setColor(wcol);
+                    c.drawRect(sx - ox - tw * 0.1f, wtop, sx - ox + tw * 0.1f, wtop + bh * 0.28f, paint);
+                    c.drawRect(sx + ox - tw * 0.1f, wtop, sx + ox + tw * 0.1f, wtop + bh * 0.28f, paint);
+                }
             }
         }
+        if (cascade && newTo > newFrom) {
+            // The new floors glow warm while they come on.
+            float g = 1f - (lt - SQUASH_T) / (CASCADE_END - SQUASH_T);
+            float midY = sy + bodyH - (newFrom + (newTo - newFrom) * 0.5f) * bh + th * 0.5f;
+            glow(c, sx, midY, tw * (1.1f + 0.25f * (newTo - newFrom)),
+                    ((int) (g * g * 0x70) << 24) | 0xFFD27A);
+        }
         // A mast with a blinking light on the tall ones.
-        if (floors >= 8) {
+        if (floors >= 8 && !settling) {
             paint.setColor(0xFF9AA5B1);
             c.drawRect(sx - dp(1.5f), sy - th - dp(22f), sx + dp(1.5f), sy - th, paint);
             boolean blink = ((int) (activeSeconds * 1.5) % 2) == 0;
             paint.setColor(blink ? 0xFFFF4D4D : 0x66FF4D4D);
             c.drawCircle(sx, sy - th - dp(24f), dp(3f), paint);
         }
-        if (damage[gx][gy] > 0) {
+        if (damage[gx][gy] > 0 && floors > 0) {
             drawDamage(c, gx, gy, sx, sy, tw, th, bh);
         }
         if (repairFlash[gx][gy] > 0f) {
-            Fx.glow(c, sx, sy + th, tw * 1.1f,
+            glow(c, sx, sy + th, tw * 1.1f,
                     ((int) (repairFlash[gx][gy] * 0x88) << 24) | 0xFFE8A8);
         }
+
+        // The landing: the back of the dust ring, the block squashing on the roof, the front of it.
+        if (lt < 0.7f) {
+            project(gx, gy, landBase[gx][gy]);
+            float rx = px;
+            float ry = py;
+            int u = Math.max(1, landUnits[gx][gy]);
+            if (settling) {
+                dustRing(c, rx, ry, lt, u, false, tod);
+                // Squash on impact, stretch on the rebound, settle: a damped spring on the block.
+                float cq = 0.34f * (float) Math.exp(-lt * 11f) * (float) Math.cos(lt * 30f);
+                float hpx = newU * bh * (1f - cq);
+                float ws = 1f + 0.55f * cq;
+                float flashA = Math.max(0f, 1f - lt / 0.22f);
+                drawHero(c, sx, sy - hpx, tw * ws, th * ws, hpx, color, newU, flashA, tod, false);
+            }
+            dustRing(c, rx, ry, lt, u, true, tod);
+        }
+
         if (civic[gx][gy] >= 0) {
-            drawCivicSign(c, gx, gy, sx, sy, th, tod);
+            if (settling) {
+                project(gx, gy, floorsAll);
+                drawCivicSign(c, gx, gy, px, py, th, tod);
+            } else {
+                drawCivicSign(c, gx, gy, sx, sy, th, tod);
+            }
+        }
+    }
+
+    /** A window that has just come on: dark until its turn, then a white flash that cools to lit. */
+    private static int cascadeColour(int lit, int dark, float lt, int order) {
+        float on = lt - SQUASH_T - 0.04f - order * 0.055f;
+        if (on < 0f) {
+            return dark;
+        }
+        return blend(lit, 0xFFFFFFFF, Math.max(0f, 1f - on / 0.32f));
+    }
+
+    /**
+     * Half of the ring of dust a landing throws out across the roof: the back half is drawn before
+     * the block and the front half after, so the block stands inside its own cloud.
+     */
+    private void dustRing(Canvas c, float cx, float cy, float lt, int units, boolean front, float tod) {
+        float p = Math.min(1f, lt / 0.7f);
+        float a = (1f - p) * (1f - p) * Math.min(1f, 0.55f + 0.2f * units);
+        if (a <= 0.01f) {
+            return;
+        }
+        float grow = 1f - (1f - p) * (1f - p);
+        float r = 1.0f + (0.45f + 0.35f * units) * grow;
+        int col = tod > 0.4f ? 0xD8C9A8 : 0xA2978A;
+        tmpRect.set(cx - gTw * r, cy - gTh * r, cx + gTw * r, cy + gTh * r);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(Math.max(dp(1.5f), gTw * 0.09f * (1f - p)));
+        paint.setColor(((int) (a * 170) << 24) | col);
+        c.drawArc(tmpRect, front ? 0f : 180f, 180f, false, paint);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(((int) (a * 120) << 24) | col);
+        for (int k = 0; k < 10; k++) {
+            double ang = k * Math.PI * 2 / 10 + 0.3;
+            float sn = (float) Math.sin(ang);
+            if ((sn >= 0f) != front) {
+                continue;
+            }
+            float pr = r * (0.9f + 0.04f * (k % 4));
+            float x = cx + (float) Math.cos(ang) * gTw * pr;
+            float y = cy + sn * gTh * pr - p * gBh * 0.35f;
+            c.drawCircle(x, y, gTw * (0.1f + 0.07f * units) * (0.5f + p), paint);
         }
     }
 
@@ -2905,7 +3718,7 @@ final class SkylineGame extends GameView {
                 paint.setColor(0xFFCBD5E4);
                 c.drawLine(sx, sy - tw * 0.95f, sx, sy - tw * 1.45f, paint);
                 if (on > 0.05f) {
-                    Fx.glow(c, sx, sy - tw * 1.45f, dp(16f), ((int) (on * 0xAA) << 24) | 0xBFE4FF);
+                    glow(c, sx, sy - tw * 1.45f, dp(16f), ((int) (on * 0xAA) << 24) | 0xBFE4FF);
                 }
                 break;
             }
@@ -2934,7 +3747,7 @@ final class SkylineGame extends GameView {
                 paint.setStyle(Paint.Style.FILL);
                 bold(c, "H", sx, sy + th * 0.22f, 9f, 0xFFF4F1E8, Paint.Align.CENTER);
                 if (on > 0.05f) {
-                    Fx.glow(c, sx, sy, tw * 1.2f, ((int) (on * 0x66) << 24) | 0xFFD24A);
+                    glow(c, sx, sy, tw * 1.2f, ((int) (on * 0x66) << 24) | 0xFFD24A);
                 }
                 break;
             }
@@ -3017,37 +3830,45 @@ final class SkylineGame extends GameView {
                     Paint.Align.CENTER);
         }
         if (tod < 0.45f) {
-            Fx.glow(c, sx, y, dp(26f), 0x66000000 | (col & 0xFFFFFF));
+            glow(c, sx, y, dp(26f), 0x66000000 | (col & 0xFFFFFF));
         }
         label(c, CIVIC_NAMES[k], sx, y - dp(14f), 7.5f, 0xCC000000 | (col & 0xFFFFFF),
                 Paint.Align.CENTER);
     }
 
-    private void drawBlock(Canvas c, int gx, int gy, float z, int color) {
-        project(gx, gy, z);
-        float sx = px;
-        float sy = py;
-        float tw = gTw;
-        float th = gTh;
-        float bh = gBh;
+    /**
+     * A block of {@code floors} storeys whose roof diamond is centred on (sx, sy) and whose faces
+     * drop {@code hpx} pixels: the load on the hook, the block squashing as it lands, the stock on
+     * the yard. Floor joints and dark windows make a two- or three-floor block read as floors.
+     */
+    private void drawPrism(Canvas c, float sx, float sy, float tw, float th, float hpx, int color,
+                           int floors, float flash) {
+        int left = blend(color, 0xFF000000, 0.42f);
+        int right = blend(color, 0xFF000000, 0.18f);
+        int top = blend(color, 0xFFFFFFFF, 0.22f);
+        if (flash > 0f) {
+            left = blend(left, 0xFFFFFFFF, flash);
+            right = blend(right, 0xFFFFFFFF, flash);
+            top = blend(top, 0xFFFFFFFF, flash);
+        }
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(blend(color, 0xFF000000, 0.42f));
+        paint.setColor(left);
         path.reset();
         path.moveTo(sx - tw, sy);
         path.lineTo(sx, sy + th);
-        path.lineTo(sx, sy + th + bh);
-        path.lineTo(sx - tw, sy + bh);
+        path.lineTo(sx, sy + th + hpx);
+        path.lineTo(sx - tw, sy + hpx);
         path.close();
         c.drawPath(path, paint);
-        paint.setColor(blend(color, 0xFF000000, 0.18f));
+        paint.setColor(right);
         path.reset();
         path.moveTo(sx + tw, sy);
         path.lineTo(sx, sy + th);
-        path.lineTo(sx, sy + th + bh);
-        path.lineTo(sx + tw, sy + bh);
+        path.lineTo(sx, sy + th + hpx);
+        path.lineTo(sx + tw, sy + hpx);
         path.close();
         c.drawPath(path, paint);
-        paint.setColor(blend(color, 0xFFFFFFFF, 0.22f));
+        paint.setColor(top);
         path.reset();
         path.moveTo(sx, sy - th);
         path.lineTo(sx + tw, sy);
@@ -3055,6 +3876,565 @@ final class SkylineGame extends GameView {
         path.lineTo(sx - tw, sy);
         path.close();
         c.drawPath(path, paint);
+        paint.setStrokeWidth(Math.max(dp(1f), tw * 0.025f));
+        paint.setColor(0x77FFFFFF);
+        c.drawLine(sx, sy + th, sx + tw, sy, paint);
+        c.drawLine(sx, sy + th, sx, sy + th + hpx, paint);
+        if (floors <= 0 || hpx < dp(5f)) {
+            return;
+        }
+        float fh = hpx / floors;
+        int win = flash > 0f ? blend(blend(color, 0xFF000000, 0.55f), 0xFFFFFFFF, flash)
+                : blend(color, 0xFF000000, 0.55f);
+        paint.setColor(0x44000000);
+        for (int f = 1; f < floors; f++) {
+            float y = sy + f * fh;
+            c.drawLine(sx - tw, y, sx, y + th, paint);
+            c.drawLine(sx, y + th, sx + tw, y, paint);
+        }
+        paint.setColor(win);
+        for (int f = 0; f < floors; f++) {
+            float wy = sy + f * fh + fh * 0.45f;
+            for (int k = 0; k < 2; k++) {
+                float ox = tw * (0.32f + k * 0.34f);
+                float wtop = wy + th * (1 - ox / tw) * 0.5f;
+                c.drawRect(sx - ox - tw * 0.1f, wtop, sx - ox + tw * 0.1f, wtop + fh * 0.28f, paint);
+                c.drawRect(sx + ox - tw * 0.1f, wtop, sx + ox + tw * 0.1f, wtop + fh * 0.28f, paint);
+            }
+        }
+    }
+
+    /* ---------------------------------------------------------------- 3.26 the crane, drawn ---- */
+    // Round 2: thin lines did not read from the seat. Every member is now drawn twice - a dark
+    // outline pass, then a thick yellow pass - so the crane is a bold yellow lattice at any zoom.
+
+    private static int craneSteel(float tod) {
+        return blend(0xFFB08020, 0xFFFFC22E, 0.45f + 0.55f * tod);
+    }
+
+    private static final int CRANE_INK = 0xFF15120C;
+
+    private float memberW() {
+        return Math.max(dp(4f), gTw * 0.075f);
+    }
+
+    /** One crane member: dark outline, then yellow. */
+    private void member(Canvas c, float x0, float y0, float x1, float y1, float wpx, int col) {
+        paint.setStrokeWidth(wpx + dp(3f));
+        paint.setColor(CRANE_INK);
+        c.drawLine(x0, y0, x1, y1, paint);
+        paint.setStrokeWidth(wpx);
+        paint.setColor(col);
+        c.drawLine(x0, y0, x1, y1, paint);
+    }
+
+    /**
+     * A lattice band between two parallel chords: a dark see-through fill, zigzag lacing, chords,
+     * all outlined. Used for the mast (vertical), the jib and the counter-jib.
+     */
+    private void lattice(Canvas c, float ax, float ay, float bx, float by, float ox, float oy,
+                         float ex, float ey, int cells, int steel) {
+        // Chord A runs (ax,ay)->(bx,by); chord B is chord A offset by (ox,oy) at the start and by
+        // (ex,ey) at the end, so a jib can taper toward its tip.
+        paint.setStyle(Paint.Style.FILL);
+        path.reset();
+        path.moveTo(ax, ay);
+        path.lineTo(bx, by);
+        path.lineTo(bx + ex, by + ey);
+        path.lineTo(ax + ox, ay + oy);
+        path.close();
+        paint.setColor(0x55000000);
+        c.drawPath(path, paint);
+        float lw = memberW() * 0.6f;
+        float cw = memberW();
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        for (int pass = 0; pass < 2; pass++) {
+            paint.setStrokeWidth(pass == 0 ? lw + dp(3f) : lw);
+            paint.setColor(pass == 0 ? CRANE_INK : blend(steel, 0xFF000000, 0.12f));
+            for (int i = 0; i < cells; i++) {
+                float u0 = i / (float) cells;
+                float u1 = (i + 1) / (float) cells;
+                float a0x = ax + (bx - ax) * u0;
+                float a0y = ay + (by - ay) * u0;
+                float a1x = ax + (bx - ax) * u1;
+                float a1y = ay + (by - ay) * u1;
+                float o0x = ox + (ex - ox) * u0;
+                float o0y = oy + (ey - oy) * u0;
+                float o1x = ox + (ex - ox) * u1;
+                float o1y = oy + (ey - oy) * u1;
+                if (i % 2 == 0) {
+                    c.drawLine(a0x, a0y, a1x + o1x, a1y + o1y, paint);
+                } else {
+                    c.drawLine(a0x + o0x, a0y + o0y, a1x, a1y, paint);
+                }
+            }
+        }
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        member(c, ax, ay, bx, by, cw, steel);
+        member(c, ax + ox, ay + oy, bx + ex, by + ey, cw, steel);
+        member(c, bx, by, bx + ex, by + ey, cw, steel);
+    }
+
+    /** The mast and its footing, sorted with the city: towers in front of it hide its foot. */
+    private void drawMast(Canvas c, float tod) {
+        boolean yardFirst = depth(YARD_X, YARD_Y) < depth(MAST_X, MAST_Y);
+        if (yardFirst) {
+            drawYardStock(c, tod);
+        }
+        project(MAST_X, MAST_Y, 0f);
+        float bx = px;
+        float by = py;
+        project(MAST_X, MAST_Y, jibZ);
+        float topY = py;
+        float mw = Math.max(dp(9f), gTw * 0.2f);
+        int steel = craneSteel(tod);
+        // Footing: a concrete base with a shadow.
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0x60000000);
+        c.drawOval(bx - mw * 2.6f, by - mw * 0.5f, bx + mw * 2.6f, by + mw * 0.7f, paint);
+        paint.setColor(CRANE_INK);
+        c.drawRect(bx - mw * 1.8f - dp(1.5f), by - mw * 0.75f - dp(1.5f), bx + mw * 1.8f + dp(1.5f),
+                by + mw * 0.2f + dp(1.5f), paint);
+        paint.setColor(blend(0xFF5A606C, 0xFFB4BAC4, tod));
+        c.drawRect(bx - mw * 1.8f, by - mw * 0.75f, bx + mw * 1.8f, by + mw * 0.2f, paint);
+        float foot = by - mw * 0.75f;
+        int cells = Math.max(2, Math.round((foot - topY) / (mw * 1.8f)));
+        lattice(c, bx - mw, foot, bx - mw, topY, mw * 2f, 0f, mw * 2f, 0f, cells, steel);
+        if (!yardFirst) {
+            drawYardStock(c, tod);
+        }
+    }
+
+    /** Material stacked on the yard, and the next block waiting for the hook to come home. */
+    private void drawYardStock(Canvas c, float tod) {
+        float s = gTw;
+        int steel = blend(0xFF3A404C, 0xFF8C94A0, tod);
+        project(5.85f, 4.28f, 0.5f);
+        drawPrism(c, px, py, s * 0.3f, gTh * 0.3f, gBh * 0.5f, steel, 0, 0f);
+        project(5.85f, 4.28f, 0.75f);
+        drawPrism(c, px, py, s * 0.24f, gTh * 0.24f, gBh * 0.25f, blend(0xFF5A2A22, 0xFFB4563E, tod), 0, 0f);
+        project(5.7f, 3.18f, 0.35f);
+        drawPrism(c, px, py, s * 0.34f, gTh * 0.2f, gBh * 0.35f, blend(0xFF2A3446, 0xFF6E7684, tod), 0, 0f);
+        if (yardWaitShown) {
+            project(YARD_X, YARD_Y, yardWaitUnits);
+            drawHero(c, px, py, gTw, gTh, yardWaitUnits * gBh, yardWaitColor, yardWaitUnits, 0f, tod, false);
+        }
+    }
+
+    /**
+     * The block as the hero of the moment: its tower's colours lifted and lit, windows on, a bright
+     * rim round its silhouette and, while it is in the air, a warm glow behind it.
+     */
+    private void drawHero(Canvas c, float sx, float sy, float tw, float th, float hpx, int color,
+                          int floors, float flash, float tod, boolean airborne) {
+        if (airborne) {
+            glow(c, sx, sy + hpx * 0.5f, tw * 1.7f + hpx * 0.4f, 0x66FFE2A0);
+        }
+        int lit = blend(color, 0xFFFFFFFF, 0.3f);
+        drawPrism(c, sx, sy, tw, th, hpx, lit, 0, flash);
+        if (floors > 0 && hpx >= dp(5f)) {
+            float fh = hpx / floors;
+            paint.setStrokeWidth(Math.max(dp(1.2f), tw * 0.025f));
+            paint.setColor(0x55000000);
+            for (int f = 1; f < floors; f++) {
+                float y = sy + f * fh;
+                c.drawLine(sx - tw, y, sx, y + th, paint);
+                c.drawLine(sx, y + th, sx + tw, y, paint);
+            }
+            int win = blend(tod < 0.45f ? 0xFFFFE08A : 0xFFE8F4FF, 0xFFFFFFFF, flash);
+            paint.setColor(win);
+            for (int f = 0; f < floors; f++) {
+                float wy = sy + f * fh + fh * 0.4f;
+                for (int k = 0; k < 2; k++) {
+                    float ox = tw * (0.32f + k * 0.34f);
+                    float wtop = wy + th * (1 - ox / tw) * 0.5f;
+                    c.drawRect(sx - ox - tw * 0.1f, wtop, sx - ox + tw * 0.1f, wtop + fh * 0.3f, paint);
+                    c.drawRect(sx + ox - tw * 0.1f, wtop, sx + ox + tw * 0.1f, wtop + fh * 0.3f, paint);
+                }
+            }
+        }
+        // Rim: the whole silhouette outlined in warm white, dark ink just outside it.
+        path.reset();
+        path.moveTo(sx, sy - th);
+        path.lineTo(sx + tw, sy);
+        path.lineTo(sx + tw, sy + hpx);
+        path.lineTo(sx, sy + th + hpx);
+        path.lineTo(sx - tw, sy + hpx);
+        path.lineTo(sx - tw, sy);
+        path.close();
+        paint.setStyle(Paint.Style.STROKE);
+        float rim = Math.max(dp(2.5f), tw * 0.055f);
+        paint.setStrokeWidth(rim + dp(2.5f));
+        paint.setColor(0xCC15120C);
+        c.drawPath(path, paint);
+        paint.setStrokeWidth(rim);
+        paint.setColor(blend(0xFFFFF1C8, 0xFFFFFFFF, flash));
+        c.drawPath(path, paint);
+        paint.setStyle(Paint.Style.FILL);
+    }
+
+    /** The cable, the hook block and whatever hangs from it, with a shadow growing under it. */
+    private void drawCargo(Canvas c, float tod) {
+        float dip = jibDip * (craneR / JIB_LEN);
+        project(trolleyX, trolleyY, jibZ - dip);
+        float tx = px;
+        float ty = py;
+        float hx = trolleyX + swX;
+        float hy = trolleyY + swY;
+        boolean loaded = hookLoaded();
+        float load = cargoHeight();
+        if (loaded) {
+            // The shadow on whatever is below - a roof or the ground - darkens and tightens as the
+            // block comes down onto it: the landing is telegraphed before it happens.
+            int gi = Math.round(hx);
+            int gj = Math.round(hy);
+            float ground = gi >= 0 && gi < GRID && gj >= 0 && gj < GRID ? height[gi][gj] : 0f;
+            float gap = Math.max(0f, hookZ - 0.15f - load - ground);
+            float near = Math.max(0f, 1f - gap / 9f);
+            if (near > 0.02f) {
+                project(hx, hy, ground);
+                float r = 0.75f + 0.5f * (1f - near);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(((int) (near * near * 0x80) << 24));
+                c.drawOval(px - gTw * r, py - gTh * r, px + gTw * r, py + gTh * r, paint);
+            }
+        }
+        project(hx, hy, hookZ);
+        float kx = px;
+        float ky = py;
+        float hb = Math.max(dp(9f), gTw * 0.2f);
+        float sep = hb * 0.45f;
+        // Two falls of cable, outlined so they read against the night sky and the towers.
+        paint.setStyle(Paint.Style.FILL);
+        for (int pass = 0; pass < 2; pass++) {
+            paint.setStrokeWidth(pass == 0 ? dp(4.5f) : dp(2f));
+            paint.setColor(pass == 0 ? 0xAA15120C : 0xFFC4CCD6);
+            c.drawLine(tx - sep, ty, kx - sep, ky - hb * 0.6f, paint);
+            c.drawLine(tx + sep, ty, kx + sep, ky - hb * 0.6f, paint);
+        }
+        // The hook block: a yellow sheave block with a black band, then the hook.
+        int steel = craneSteel(tod);
+        paint.setColor(CRANE_INK);
+        c.drawRoundRect(kx - hb - dp(2f), ky - hb * 0.7f - dp(2f), kx + hb + dp(2f), ky + hb * 0.7f + dp(2f),
+                hb * 0.35f, hb * 0.35f, paint);
+        paint.setColor(steel);
+        c.drawRoundRect(kx - hb, ky - hb * 0.7f, kx + hb, ky + hb * 0.7f, hb * 0.3f, hb * 0.3f, paint);
+        paint.setColor(CRANE_INK);
+        c.drawRect(kx - hb, ky - hb * 0.1f, kx + hb, ky + hb * 0.15f, paint);
+        member(c, kx, ky + hb * 0.7f, kx, ky + hb * 1.25f, Math.max(dp(3f), hb * 0.25f), 0xFFB9C2CE);
+        if (!loaded) {
+            return;
+        }
+        // Falling fast, the block stretches a touch; it squashes when it lands.
+        float st = craneState == C_LOWER ? lowerStretch * lowerStretch : 0f;
+        float wsc = (cargoRepair ? 0.6f : 1f) * (1f - 0.05f * st);
+        float hpx = load * gBh * (1f + 0.14f * st);
+        project(hx, hy, hookZ - 0.15f);
+        float bx = px;
+        float byTop = py;
+        float bw = gTw * wsc;
+        float bt = gTh * wsc;
+        float sling = ky + hb * 1.25f;
+        paint.setStrokeWidth(dp(2f));
+        paint.setColor(0xDDC4CCD6);
+        c.drawLine(kx, sling, bx - bw * 0.9f, byTop, paint);
+        c.drawLine(kx, sling, bx + bw * 0.9f, byTop, paint);
+        drawHero(c, bx, byTop, bw, bt, hpx, cargoRepair ? WARN : cargoColor,
+                cargoRepair ? 0 : cargoUnits, 0f, tod, true);
+        paint.setStrokeWidth(dp(2f));
+        paint.setColor(0xDDC4CCD6);
+        c.drawLine(kx, sling, bx, byTop + bt, paint);
+        if (cargoRepair) {
+            // Hazard stripes on the repair pallet.
+            paint.setStrokeWidth(Math.max(dp(2f), bw * 0.08f));
+            paint.setColor(0xFF1E2634);
+            for (int k = 0; k < 3; k++) {
+                float u = 0.2f + k * 0.3f;
+                c.drawLine(bx - bw * u, byTop + bt * (1 - u), bx - bw * u + bw * 0.12f,
+                        byTop + bt * (1 - u) + hpx, paint);
+                c.drawLine(bx + bw * u, byTop + bt * (1 - u), bx + bw * u - bw * 0.12f,
+                        byTop + bt * (1 - u) + hpx, paint);
+            }
+        }
+    }
+
+    /**
+     * The slewing part of the crane: counter-jib and its weight, jib, tower head with pendant ties,
+     * cab, trolley and aviation lights. Always higher than any roof, so drawn after the city.
+     */
+    private void drawCraneTop(Canvas c, float tod) {
+        float cs = (float) Math.cos(craneTheta);
+        float sn = (float) Math.sin(craneTheta);
+        int steel = craneSteel(tod);
+        float mw = Math.max(dp(9f), gTw * 0.2f);
+        float cw = memberW();
+        boolean night = tod < 0.45f;
+        // Depth of the jib as drawn: never thinner than a finger's width on the screen.
+        float jd = Math.max(dp(16f), gBh * 0.8f);
+        project(MAST_X, MAST_Y, jibZ);
+        float rx = px;
+        float ry = py;
+        project(MAST_X + cs * JIB_LEN, MAST_Y + sn * JIB_LEN, jibZ - jibDip);
+        float tipX = px;
+        float tipY = py;
+        project(MAST_X - cs * COUNTER_JIB, MAST_Y - sn * COUNTER_JIB, jibZ);
+        float cjx = px;
+        float cjy = py;
+        project(MAST_X, MAST_Y, jibZ + APEX);
+        float apx = px;
+        float apy = Math.min(py, ry - jd - dp(20f));
+        boolean counterBehind = depth(MAST_X - cs * COUNTER_JIB, MAST_Y - sn * COUNTER_JIB)
+                < depth(MAST_X + cs * JIB_LEN, MAST_Y + sn * JIB_LEN);
+
+        if (counterBehind) {
+            drawCounterJib(c, rx, ry, cjx, cjy, jd, steel, tod);
+        }
+        // The jib, tapering toward its tip.
+        float len = (float) Math.hypot(tipX - rx, tipY - ry);
+        int cells = Math.max(4, Math.min(28, Math.round(len / (jd * 1.1f))));
+        lattice(c, rx, ry, tipX, tipY, 0f, -jd, 0f, -jd * 0.35f, cells, steel);
+        if (!counterBehind) {
+            drawCounterJib(c, rx, ry, cjx, cjy, jd, steel, tod);
+        }
+        // Tower head and the pendant ties that hold the jib and counter-jib.
+        member(c, rx - mw, ry - jd, apx, apy, cw, steel);
+        member(c, rx + mw, ry - jd, apx, apy, cw, steel);
+        paint.setStrokeWidth(Math.max(dp(2f), gTw * 0.03f));
+        paint.setColor(0xFF2A2F3A);
+        float pu = 0.62f;
+        c.drawLine(apx, apy, rx + (tipX - rx) * pu, ry + (tipY - ry) * pu - jd * (1f - 0.65f * pu), paint);
+        c.drawLine(apx, apy, cjx, cjy - jd * 0.8f, paint);
+        // Operator's cab beside the mast head, lit at night.
+        float cabR = Math.max(dp(10f), gTw * 0.24f);
+        project(MAST_X + cs * 0.45f, MAST_Y + sn * 0.45f, jibZ);
+        float cbx = px;
+        float cby = py + cabR * 0.9f;
+        if (night) {
+            glow(c, cbx, cby, cabR * 2.6f, 0x55FFE6A8);
+        }
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(CRANE_INK);
+        c.drawRoundRect(cbx - cabR - dp(2f), cby - cabR * 0.8f - dp(2f), cbx + cabR + dp(2f),
+                cby + cabR * 0.8f + dp(2f), cabR * 0.3f, cabR * 0.3f, paint);
+        paint.setColor(blend(0xFFA0A8B4, 0xFFF0F2F6, tod));
+        c.drawRoundRect(cbx - cabR, cby - cabR * 0.8f, cbx + cabR, cby + cabR * 0.8f, cabR * 0.3f,
+                cabR * 0.3f, paint);
+        paint.setColor(night ? 0xFFFFE6A8 : 0xFF5E7CA6);
+        c.drawRect(cbx - cabR * 0.75f, cby - cabR * 0.55f, cbx + cabR * 0.75f, cby + cabR * 0.15f, paint);
+        // The trolley, riding the bottom chord.
+        float dip = jibDip * (craneR / JIB_LEN);
+        project(trolleyX, trolleyY, jibZ - dip);
+        float tw2 = Math.max(dp(10f), gTw * 0.22f);
+        paint.setColor(CRANE_INK);
+        c.drawRect(px - tw2 - dp(2f), py - tw2 * 0.45f - dp(2f), px + tw2 + dp(2f), py + tw2 * 0.55f + dp(2f), paint);
+        paint.setColor(0xFF4A5464);
+        c.drawRect(px - tw2, py - tw2 * 0.45f, px + tw2, py + tw2 * 0.55f, paint);
+        paint.setColor(steel);
+        c.drawRect(px - tw2, py - tw2 * 0.45f, px + tw2, py - tw2 * 0.15f, paint);
+        // Aviation lights at the head and the jib tip.
+        boolean blink = ((int) (sessionSeconds * 1.2)) % 2 == 0;
+        float lr = Math.max(dp(4f), gTw * 0.07f);
+        if (blink) {
+            glow(c, apx, apy, lr * (night ? 6f : 3.5f), night ? 0xAAFF4D4D : 0x77FF4D4D);
+            glow(c, tipX, tipY - jd * 0.35f, lr * (night ? 5f : 3f), night ? 0x99FF4D4D : 0x66FF4D4D);
+        }
+        paint.setColor(blink ? 0xFFFF4D4D : 0x88FF4D4D);
+        c.drawCircle(apx, apy, lr, paint);
+        c.drawCircle(tipX, tipY - jd * 0.35f, lr * 0.85f, paint);
+    }
+
+    /** The counter-jib and its counterweight: solid concrete with a hazard band, bolted on. */
+    private void drawCounterJib(Canvas c, float rx, float ry, float cjx, float cjy, float jd, int steel,
+                                float tod) {
+        lattice(c, rx, ry, cjx, cjy, 0f, -jd * 0.8f, 0f, -jd * 0.6f, 3, steel);
+        float cwW = Math.max(dp(14f), gTw * 0.42f);
+        float cwH = Math.max(dp(22f), gBh * 1.3f);
+        float top = cjy - jd * 0.35f;
+        drawPrism(c, cjx, top, cwW, cwW * 0.52f, cwH, blend(0xFF6E7480, 0xFFC8CDD4, tod), 0, 0f);
+        paint.setStyle(Paint.Style.FILL);
+        // Hazard band across the weight.
+        paint.setColor(steel);
+        path.reset();
+        path.moveTo(cjx - cwW, top + cwH * 0.3f);
+        path.lineTo(cjx, top + cwW * 0.52f + cwH * 0.3f);
+        path.lineTo(cjx + cwW, top + cwH * 0.3f);
+        path.lineTo(cjx + cwW, top + cwH * 0.45f);
+        path.lineTo(cjx, top + cwW * 0.52f + cwH * 0.45f);
+        path.lineTo(cjx - cwW, top + cwH * 0.45f);
+        path.close();
+        c.drawPath(path, paint);
+        path.reset();
+        path.moveTo(cjx, top - cwW * 0.52f);
+        path.lineTo(cjx + cwW, top);
+        path.lineTo(cjx + cwW, top + cwH);
+        path.lineTo(cjx, top + cwW * 0.52f + cwH);
+        path.lineTo(cjx - cwW, top + cwH);
+        path.lineTo(cjx - cwW, top);
+        path.close();
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(2.5f));
+        paint.setColor(CRANE_INK);
+        c.drawPath(path, paint);
+        paint.setStyle(Paint.Style.FILL);
+    }
+
+    /**
+     * The landing, drawn over everything so nothing can hide it: a white flash, a shock ring racing
+     * out across the roofs and a burst of rays, bigger for the two- and three-floor blocks.
+     */
+    private void drawLandingFlashes(Canvas c) {
+        for (int gx = 0; gx < GRID; gx++) {
+            for (int gy = 0; gy < GRID; gy++) {
+                float lt = landT[gx][gy];
+                if (lt >= 0.45f) {
+                    continue;
+                }
+                float p = lt / 0.45f;
+                float a = (1f - p) * (1f - p);
+                int u = Math.max(1, landUnits[gx][gy]);
+                project(gx, gy, landBase[gx][gy] + Math.max(1, landUnits[gx][gy]));
+                float cx = px;
+                float cy = py;
+                glow(c, cx, cy, gTw * (1.6f + 0.5f * u) * (0.8f + 0.6f * p), ((int) (a * 0xEE) << 24) | 0xFFF6DC);
+                float r = 0.8f + (1.8f + 0.6f * u) * (1f - (1f - p) * (1f - p));
+                tmpRect.set(cx - gTw * r, cy - gTh * r, cx + gTw * r, cy + gTh * r);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(Math.max(dp(2f), dp(7f) * (1f - p)));
+                paint.setColor(((int) (a * 230) << 24) | 0xFFFFFF);
+                c.drawOval(tmpRect, paint);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                paint.setStrokeWidth(Math.max(dp(2.5f), gTw * 0.05f) * (1f - p * 0.6f));
+                paint.setColor(((int) (a * 255) << 24) | (u > 1 ? 0xFFD24A : 0xFFF4D0));
+                for (int k = 0; k < 10; k++) {
+                    double ang = k * Math.PI / 5 + 0.2;
+                    float cs = (float) Math.cos(ang);
+                    float sn = (float) Math.sin(ang);
+                    float r0 = gTw * (0.6f + 1.6f * p);
+                    float r1 = r0 + gTw * (0.5f + 0.25f * u) * (1f - p);
+                    c.drawLine(cx + cs * r0, cy + sn * r0 * 0.55f - gBh * p * 0.6f,
+                            cx + cs * r1, cy + sn * r1 * 0.55f - gBh * p * 0.6f, paint);
+                }
+                paint.setStrokeCap(Paint.Cap.BUTT);
+            }
+        }
+    }
+
+    /** A car on the street grid: a body and a roof, headlights and tail lights after dusk. */
+    private void drawCar(Canvas c, int i, float tod) {
+        float u = carU[i];
+        float fade = Math.min(1f, Math.min(u + 0.6f, 4.6f - u) / 0.3f);
+        if (fade <= 0.02f) {
+            return;
+        }
+        float x = carX(i);
+        float y = carY(i);
+        float dx = carAxis[i] == 0 ? carDir[i] : 0f;
+        float dy = carAxis[i] == 0 ? 0f : carDir[i];
+        project(x, y, 0.06f);
+        float cx = px;
+        float cy = py;
+        project(x + dx * 0.11f, y + dy * 0.11f, 0.06f);
+        float fx0 = px;
+        float fy0 = py;
+        float bx = cx - (fx0 - cx);
+        float by = cy - (fy0 - cy);
+        float wpx = Math.max(dp(3.5f), gTw * 0.1f);
+        int alpha = (int) (fade * 255) << 24;
+        int body = blend(blend(carColor[i], 0xFF000000, 0.55f), carColor[i], 0.35f + 0.65f * tod);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(wpx);
+        paint.setColor(alpha | (body & 0xFFFFFF));
+        c.drawLine(bx, by, fx0, fy0, paint);
+        paint.setStrokeWidth(wpx * 0.55f);
+        paint.setColor(alpha | (blend(body, 0xFF1E2634, 0.5f) & 0xFFFFFF));
+        float lift = wpx * 0.3f;
+        c.drawLine((bx + cx) * 0.5f, (by + cy) * 0.5f - lift, (fx0 + cx) * 0.5f, (fy0 + cy) * 0.5f - lift,
+                paint);
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        float lamps = lampLevel(tod) * fade;
+        if (lamps > 0.02f) {
+            float hx = fx0 + (fx0 - cx) * 0.9f;
+            float hy = fy0 + (fy0 - cy) * 0.9f;
+            glow(c, hx, hy, Math.max(dp(10f), gTw * 0.32f), ((int) (lamps * 0x70) << 24) | 0xFFF1C4);
+            paint.setColor(((int) (lamps * 255) << 24) | 0xFFF6DA);
+            c.drawCircle(fx0, fy0, wpx * 0.34f, paint);
+            paint.setColor(((int) (lamps * 230) << 24) | 0xFF3B30);
+            c.drawCircle(bx, by, wpx * 0.3f, paint);
+        }
+    }
+
+    /**
+     * Above the roofs: a helicopter circling the city (a searchlight on the streets at night) and,
+     * by day, gulls wheeling round the crane's head.
+     */
+    private void drawAirLife(Canvas c, float w, float h, float tod) {
+        double t = sessionSeconds;
+        boolean night = tod < 0.45f;
+        float hcx = 2f + (float) Math.cos(heliAngle) * 3.6f;
+        float hcy = 2f + (float) Math.sin(heliAngle) * 3.0f;
+        float hz = jibZ + 1.6f;
+        project(hcx, hcy, hz);
+        float x = px;
+        float y = py;
+        project(hcx - (float) Math.sin(heliAngle) * 0.3f, hcy + (float) Math.cos(heliAngle) * 0.3f, hz);
+        float dir = px >= x ? 1f : -1f;
+        float s = Math.max(dp(10f), gTw * 0.24f);
+        paint.setStyle(Paint.Style.FILL);
+        if (night) {
+            float gxw = hcx + (float) Math.cos(t * 0.8) * 0.7f;
+            float gyw = hcy + (float) Math.sin(t * 1.1) * 0.7f;
+            int gi = Math.round(gxw);
+            int gj = Math.round(gyw);
+            float ground = gi >= 0 && gi < GRID && gj >= 0 && gj < GRID ? height[gi][gj] : 0f;
+            project(gxw, gyw, ground);
+            path.reset();
+            path.moveTo(x, y + s * 0.4f);
+            path.lineTo(px + gTw * 0.55f, py);
+            path.lineTo(px - gTw * 0.55f, py);
+            path.close();
+            paint.setColor(0x1CF4F8FF);
+            c.drawPath(path, paint);
+            groundPool(c, px, py, gTw * 0.7f, 0x55F4F8FF);
+        }
+        int bodyCol = night ? 0xFF2A3446 : 0xFFE0582E;
+        paint.setStrokeWidth(s * 0.18f);
+        paint.setColor(bodyCol);
+        c.drawLine(x - dir * s * 0.4f, y, x - dir * s * 1.7f, y - s * 0.18f, paint);
+        c.drawRect(x - dir * s * 1.75f - s * 0.08f, y - s * 0.55f, x - dir * s * 1.6f + s * 0.08f,
+                y - s * 0.1f, paint);
+        c.drawOval(x - s * 0.7f, y - s * 0.38f, x + s * 0.7f, y + s * 0.38f, paint);
+        paint.setColor(night ? 0xFFFFE6A8 : 0xFF9FC4DA);
+        c.drawOval(x + dir * s * 0.05f, y - s * 0.3f, x + dir * s * 0.62f, y + s * 0.08f, paint);
+        paint.setStrokeWidth(Math.max(dp(1.2f), s * 0.08f));
+        paint.setColor(0xFF2A2F3A);
+        c.drawLine(x - s * 0.6f, y + s * 0.58f, x + s * 0.6f, y + s * 0.58f, paint);
+        c.drawLine(x, y - s * 0.38f, x, y - s * 0.55f, paint);
+        float blade = s * (0.4f + 1.4f * Math.abs((float) Math.cos(t * 31.0)));
+        c.drawLine(x - blade, y - s * 0.56f, x + blade, y - s * 0.56f, paint);
+        if (((int) (t * 1.6)) % 2 == 0) {
+            glow(c, x - dir * s * 1.7f, y - s * 0.2f, s * 0.9f, 0x99FF4D4D);
+        }
+        if (!night && tod > 0.3f) {
+            // Gulls circling the crane's head.
+            project(MAST_X, MAST_Y, jibZ + 2.2f);
+            float ccx = px;
+            float ccy = py;
+            float rxg = Math.max(dp(40f), gTw * 1.1f);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(2f));
+            paint.setColor(0xCC1A2230);
+            for (int b = 0; b < 3; b++) {
+                double a = t * (0.8 + b * 0.13) + b * 2.1;
+                float bx = ccx + (float) Math.cos(a) * rxg * (1f + b * 0.18f);
+                float by = ccy + (float) Math.sin(a) * rxg * 0.32f - b * dp(10f);
+                float flap = (float) Math.sin(t * 8.5 + b * 1.3) * dp(5f);
+                c.drawLine(bx - dp(9f), by - flap, bx, by, paint);
+                c.drawLine(bx, by, bx + dp(9f), by - flap, paint);
+            }
+            paint.setStyle(Paint.Style.FILL);
+        }
     }
 
     /* ---------------------------------------------------------------- scenery ---------- */
@@ -3194,7 +4574,7 @@ final class SkylineGame extends GameView {
                 c.drawRect(hx - dp(4f), ground - dp(75f), hx + dp(4f), ground - dp(72f), paint);
             }
             if (lamp > 0.02f) {
-                Fx.glow(c, lx, ground - dp(74f), dp(22f), ((int) (lamp * 0x90) << 24) | 0xFFF1C4);
+                glow(c, lx, ground - dp(74f), dp(22f), ((int) (lamp * 0x90) << 24) | 0xFFF1C4);
             }
         }
         // Site hut: shadow, a two-tone cabin with a roof overhang, a lit window and a door.
@@ -3212,7 +4592,7 @@ final class SkylineGame extends GameView {
         c.drawRect(left, ground - dp(44f), left + dp(86f), ground - dp(41f), paint);
         boolean hutLit = tod < 0.5f;
         if (hutLit) {
-            Fx.glow(c, left + dp(21f), ground - dp(28f), dp(26f), 0x55FFE6A8);
+            glow(c, left + dp(21f), ground - dp(28f), dp(26f), 0x55FFE6A8);
         }
         paint.setColor(hutLit ? 0xFFFFE6A8 : blend(0xFF2A3446, 0xFF8FB0CC, tod));
         c.drawRect(left + dp(12f), ground - dp(36f), left + dp(30f), ground - dp(20f), paint);
@@ -3295,7 +4675,7 @@ final class SkylineGame extends GameView {
         paint.setColor(tod > 0.4f ? 0xFF8FB0CC : 0xFF2A3446);
         c.drawRoundRect(tx + dp(3f), ground - dp(29f), tx + dp(15f), ground - dp(20f), dp(2f), dp(2f), paint);
         if (lamp > 0.02f) {
-            Fx.glow(c, tx, ground - dp(14f), dp(16f), ((int) (lamp * 0x88) << 24) | 0xFFF1C4);
+            glow(c, tx, ground - dp(14f), dp(16f), ((int) (lamp * 0x88) << 24) | 0xFFF1C4);
         }
         float dx0 = tx + dp(28f);
         float dx1 = tx + dp(76f);
@@ -3356,7 +4736,19 @@ final class SkylineGame extends GameView {
         // Its own card (3.25.0): it is the one HUD figure drawn over the city's centre, and on a tall
         // city it was printed straight onto the rooftops and could not be read.
         panel(c, w * 0.5f - dp(118f), dp(2f), w * 0.5f + dp(118f), dp(58f));
-        bold(c, String.valueOf(lifetime), w * 0.5f, dp(34f), 34f, ACCENT, Paint.Align.CENTER);
+        // 3.26: the counter ticks when the flying "+N" reaches it, with a pop, so the rower sees the
+        // block they just landed arrive in the total instead of the number silently changing.
+        float pop = counterPop * counterPop;
+        if (pop > 0.02f) {
+            glow(c, w * 0.5f, dp(30f), dp(120f), ((int) (pop * 0x70) << 24) | 0x35D0BA);
+        }
+        int unlanded = 0;
+        for (int i = 0; i < falling.size(); i++) {
+            unlanded += falling.get(i).units;
+        }
+        bold(c, String.valueOf(lifetime - unlanded - flyUnits), w * 0.5f, dp(34f) + dp(3f) * pop,
+                34f * (1f + 0.25f * pop), pop > 0.4f ? blend(ACCENT, 0xFFFFFFFF, pop) : ACCENT,
+                Paint.Align.CENTER);
         label(c, "BLOCKS IN THE CITY", w * 0.5f, dp(48f), 9f, FAINT, Paint.Align.CENTER);
         String next = null;
         if (lifetime < PARK_AT) {
@@ -3370,7 +4762,7 @@ final class SkylineGame extends GameView {
             bold(c, next, w * 0.5f, dp(66f), 10f, WARN, Paint.Align.CENTER);
         }
 
-        drawCrane(c, w, h);
+        drawHopper(c, w, h);
         drawTodayTower(c, w, h);
         drawLandmarkPanel(c, w);
         drawPhotoButton(c);
@@ -3388,6 +4780,7 @@ final class SkylineGame extends GameView {
         stat(c, col * 4.5f, fy, damageTotal > 0 ? damageTotal + " broken"
                 : (falling.isEmpty() ? "--" : String.valueOf(falling.size())),
                 damageTotal > 0 ? "REPAIRS DUE" : "IN THE AIR");
+        drawFlyers(c, w);
     }
 
     /* ---------------------------------------------------------------- HUD panels ---------- */
@@ -3541,7 +4934,7 @@ final class SkylineGame extends GameView {
                 c.drawRect(bx, yy, bx + bw, yy + dp(1f), paint);
             }
             if (i == 0 && passedLastWeek) {
-                Fx.glow(c, bx + bw / 2f, base - bh2, dp(30f), 0x66FFD24A);
+                glow(c, bx + bw / 2f, base - bh2, dp(30f), 0x66FFD24A);
             }
             // A full column would push its figure up into the panel's title: it goes inside instead.
             float numY = base - bh2 - dp(5f);
@@ -3745,133 +5138,117 @@ final class SkylineGame extends GameView {
         bold(c, banner, w * 0.5f, y, 30f, (alpha << 24) | (WARN & 0xFFFFFF), Paint.Align.CENTER);
     }
 
-    /** The crane and its hopper, top left: every drive pours concrete in. */
-    private void drawCrane(Canvas c, float w, float h) {
-        float baseX = dp(40f);
-        float baseY = h * 0.62f;
-        float topY = h * 0.14f;
-        boolean night = skyTod() < 0.45f;
-        int steel = 0xFFF0B132;
-        int steelDark = 0xFFB07E1E;
-        paint.setStyle(Paint.Style.FILL);
-        // Footing: a concrete pad with a shadow on the ground.
-        paint.setColor(0x50000000);
-        c.drawOval(baseX - dp(26f), baseY + dp(6f), baseX + dp(26f), baseY + dp(14f), paint);
-        paint.setColor(0xFF6E7684);
-        c.drawRect(baseX - dp(18f), baseY, baseX + dp(18f), baseY + dp(10f), paint);
-        paint.setColor(0xFF9AA2AE);
-        c.drawRect(baseX - dp(18f), baseY, baseX + dp(18f), baseY + dp(2f), paint);
-        // Mast: two chords with zigzag lacing and a tie at every section, the shadowed chord darker.
-        float mw = dp(6f);
-        paint.setStrokeWidth(dp(2.6f));
-        paint.setColor(steelDark);
-        c.drawLine(baseX - mw, topY, baseX - mw, baseY, paint);
-        paint.setColor(steel);
-        c.drawLine(baseX + mw, topY, baseX + mw, baseY, paint);
-        paint.setStrokeWidth(dp(1.3f));
-        boolean flip = false;
-        for (float y = topY + dp(6f); y + dp(12f) <= baseY; y += dp(12f)) {
-            c.drawLine(flip ? baseX + mw : baseX - mw, y, flip ? baseX - mw : baseX + mw, y + dp(12f), paint);
-            flip = !flip;
-        }
-        for (float y = topY + dp(6f); y <= baseY; y += dp(48f)) {
-            c.drawLine(baseX - mw, y, baseX + mw, y, paint);
-        }
-        // Tower head: an A-frame above the slewing ring, a red light on top.
-        float apexY = topY - dp(36f);
-        paint.setStrokeWidth(dp(2f));
-        c.drawLine(baseX - mw, topY - dp(5f), baseX, apexY, paint);
-        c.drawLine(baseX + mw, topY - dp(5f), baseX, apexY, paint);
-        paint.setStrokeWidth(dp(1.1f));
-        c.drawLine(baseX - mw * 0.5f, topY - dp(18f), baseX + mw * 0.5f, topY - dp(18f), paint);
-        boolean blink = ((int) (sessionSeconds * 1.2)) % 2 == 0;
-        if (blink) {
-            Fx.glow(c, baseX, apexY - dp(3f), dp(10f), 0x88FF4D4D);
-        }
-        paint.setColor(blink ? 0xFFFF4D4D : 0x66FF4D4D);
-        c.drawCircle(baseX, apexY - dp(3f), dp(2.6f), paint);
-        // Jib: a triangular truss tapering to the tip, and a short counter-jib with its weights.
-        float jibEnd = baseX + dp(150f);
-        float jTop = topY - dp(5f);
-        float jBot = topY + dp(5f);
-        paint.setColor(steel);
-        paint.setStrokeWidth(dp(2.2f));
-        c.drawLine(baseX - dp(30f), jBot, jibEnd, jBot, paint);
-        c.drawLine(baseX - dp(26f), jTop, jibEnd - dp(10f), jTop, paint);
-        c.drawLine(jibEnd - dp(10f), jTop, jibEnd, jBot, paint);
-        paint.setStrokeWidth(dp(1.2f));
-        flip = false;
-        for (float x = baseX - dp(26f); x + dp(10f) <= jibEnd - dp(10f); x += dp(10f)) {
-            c.drawLine(x, flip ? jTop : jBot, x + dp(10f), flip ? jBot : jTop, paint);
-            flip = !flip;
-        }
-        // Pendant ties from the apex to the jib and the counter-jib.
-        paint.setColor(0xFFB9C2CE);
-        paint.setStrokeWidth(dp(1f));
-        c.drawLine(baseX, apexY, baseX + dp(104f), jTop, paint);
-        c.drawLine(baseX, apexY, baseX - dp(26f), jTop, paint);
-        paint.setColor(0xFF7C8492);
-        c.drawRect(baseX - dp(34f), jBot, baseX - dp(14f), jBot + dp(14f), paint);
-        paint.setColor(0xFF9AA2AE);
-        c.drawRect(baseX - dp(34f), jBot, baseX - dp(14f), jBot + dp(2f), paint);
-        paint.setColor(0xFF5A6270);
-        c.drawRect(baseX - dp(34f), jBot + dp(7f), baseX - dp(14f), jBot + dp(8f), paint);
-        // Operator's cab under the jib, lit at night.
-        paint.setColor(0xFFD9DEE6);
-        c.drawRoundRect(baseX + mw, jBot, baseX + mw + dp(18f), jBot + dp(15f), dp(2f), dp(2f), paint);
-        paint.setColor(night ? 0xFFFFE6A8 : 0xFF6F8CB0);
-        c.drawRect(baseX + mw + dp(6f), jBot + dp(3f), baseX + mw + dp(16f), jBot + dp(10f), paint);
-        float hookX = baseX + dp(120f);
-        // Trolley on the jib, two falls of cable to the hook block, and slings to the hopper.
-        paint.setColor(0xFF3A4454);
-        c.drawRect(hookX - dp(8f), jBot - dp(1f), hookX + dp(8f), jBot + dp(5f), paint);
-        float hopW = dp(64f);
-        float hopH = dp(54f);
-        float hx = hookX - hopW / 2f;
-        float hy = topY + dp(46f);
-        float blockY = topY + dp(28f);
-        paint.setColor(0xFF9AA5B1);
-        paint.setStrokeWidth(dp(1.1f));
-        c.drawLine(hookX - dp(3f), jBot + dp(5f), hookX - dp(3f), blockY, paint);
-        c.drawLine(hookX + dp(3f), jBot + dp(5f), hookX + dp(3f), blockY, paint);
-        c.drawLine(hookX, blockY + dp(6f), hx + dp(4f), hy, paint);
-        c.drawLine(hookX, blockY + dp(6f), hx + hopW - dp(4f), hy, paint);
-        paint.setColor(steel);
-        c.drawRoundRect(hookX - dp(6f), blockY, hookX + dp(6f), blockY + dp(7f), dp(2f), dp(2f), paint);
-        // Hopper: a steel skip that fills with concrete toward the next block.
-        paint.setColor(0xCC141B26);
-        c.drawRect(hx, hy, hx + hopW, hy + hopH, paint);
+    private static final String[] UNIT_LABELS = {"REPAIR", "1 FLOOR", "2 FLOORS", "3 FLOORS"};
+
+    /**
+     * The concrete hopper, top left (3.26: it used to hang from a HUD crane that stood alone at the
+     * edge of the screen; the crane is in the city now). Concrete pours in at the rower's power -
+     * thickest on the drive - and the floors the next block will have pop up when a strong stroke
+     * earns a bigger one.
+     */
+    private void drawHopper(Canvas c, float w, float h) {
+        float x0 = dp(14f);
+        float y0 = dp(166f);
+        float x1 = dp(304f);
+        float y1 = dp(300f);
+        panel(c, x0, y0, x1, y1);
         boolean repairing = damageTotal > 0;
-        float full = Math.min(1f, concrete / (repairing ? REPAIR_COST : cost(nextUnits)));
+        float full = Math.max(0f, Math.min(1f, concrete / (repairing ? REPAIR_COST : cost(nextUnits))));
         int fillCol = repairing ? WARN : nextUnits >= 3 ? ACCENT : nextUnits == 2 ? BLUE : WARN;
-        paint.setColor(fillCol);
-        c.drawRect(hx, hy + hopH * (1f - full), hx + hopW, hy + hopH, paint);
-        if (full > 0.02f) {
-            // The surface of the pour catches the light; the near wall darkens it toward the base.
-            paint.setColor(blend(fillCol, 0xFFFFFFFF, 0.35f));
-            c.drawRect(hx, hy + hopH * (1f - full), hx + hopW, hy + hopH * (1f - full) + dp(3f), paint);
-            paint.setColor(0x26000000);
-            c.drawRect(hx, hy + hopH * (1f - full * 0.4f), hx + hopW, hy + hopH, paint);
+        label(c, "CONCRETE FOR THE NEXT BLOCK", x0 + dp(12f), y0 + dp(18f), 8.5f, FAINT, Paint.Align.LEFT);
+
+        float top = y0 + dp(46f);
+        float bot = y0 + dp(108f);
+        float tl = x0 + dp(16f);
+        float tr = x0 + dp(122f);
+        float bl = x0 + dp(32f);
+        float br = x0 + dp(106f);
+        float xc = (tl + tr) * 0.5f;
+        // The skip: back wall, then the concrete in it.
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xCC141B26);
+        path.reset();
+        path.moveTo(tl, top);
+        path.lineTo(tr, top);
+        path.lineTo(br, bot);
+        path.lineTo(bl, bot);
+        path.close();
+        c.drawPath(path, paint);
+        float ly = bot - (bot - top) * full;
+        if (full > 0.01f) {
+            float ll = bl + (tl - bl) * full;
+            float lr = br + (tr - br) * full;
+            paint.setColor(fillCol);
+            path.reset();
+            path.moveTo(ll, ly);
+            path.lineTo(lr, ly);
+            path.lineTo(br, bot);
+            path.lineTo(bl, bot);
+            path.close();
+            c.drawPath(path, paint);
+            // The surface of the pour catches the light, and ripples while it is being poured.
+            float rip = pour * dp(2.5f) * (float) Math.sin(sessionSeconds * 14.0);
+            paint.setColor(blend(fillCol, 0xFFFFFFFF, 0.4f));
+            c.drawRect(ll, ly - dp(1f) + rip * 0.3f, lr, ly + dp(2.5f), paint);
+            paint.setColor(0x30000000);
+            c.drawRect(bl, bot - (bot - ly) * 0.35f, br, bot, paint);
+        }
+        // The chute and the stream out of it: as thick as the power going in right now.
+        paint.setColor(0xFF5A6474);
+        path.reset();
+        path.moveTo(xc - dp(16f), y0 + dp(26f));
+        path.lineTo(xc + dp(16f), y0 + dp(26f));
+        path.lineTo(xc + dp(5f), y0 + dp(38f));
+        path.lineTo(xc - dp(5f), y0 + dp(38f));
+        path.close();
+        c.drawPath(path, paint);
+        if (pour > 0.03f) {
+            float sw = dp(2f) + dp(8f) * pour;
+            int sc = blend(fillCol, 0xFFFFFFFF, 0.15f);
+            paint.setColor(((int) (90 + 165 * pour) << 24) | (sc & 0xFFFFFF));
+            c.drawRect(xc - sw * 0.5f, y0 + dp(38f), xc + sw * 0.5f, ly, paint);
+            for (int k = 0; k < 3; k++) {
+                float u = (float) ((sessionSeconds * 2.6 + k / 3.0) % 1.0);
+                float dy = y0 + dp(38f) + (ly - y0 - dp(38f)) * u;
+                c.drawCircle(xc + (k - 1) * sw * 0.35f, dy, sw * 0.42f, paint);
+            }
+            // Splash where it lands.
+            paint.setColor(((int) (140 * pour) << 24) | 0xFFFFFF);
+            c.drawCircle(xc - sw, ly - dp(2f), dp(2f) * pour, paint);
+            c.drawCircle(xc + sw, ly - dp(3f), dp(2f) * pour, paint);
         }
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(2f));
+        paint.setStrokeWidth(dp(2.5f));
         paint.setColor(0xFF5A6474);
-        c.drawRect(hx, hy, hx + hopW, hy + hopH, paint);
+        path.reset();
+        path.moveTo(tl, top);
+        path.lineTo(tr, top);
+        path.lineTo(br, bot);
+        path.lineTo(bl, bot);
+        path.close();
+        c.drawPath(path, paint);
         paint.setStrokeWidth(dp(1f));
         paint.setColor(0x55B9C2CE);
-        c.drawLine(hx + hopW / 3f, hy, hx + hopW / 3f, hy + hopH, paint);
-        c.drawLine(hx + hopW * 2f / 3f, hy, hx + hopW * 2f / 3f, hy + hopH, paint);
+        c.drawLine(tl + (tr - tl) / 3f, top, bl + (br - bl) / 3f, bot, paint);
+        c.drawLine(tl + (tr - tl) * 2f / 3f, top, bl + (br - bl) * 2f / 3f, bot, paint);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0xFF7C8696);
-        c.drawRect(hx - dp(3f), hy - dp(3f), hx + hopW + dp(3f), hy + dp(1f), paint);
-        bold(c, repairing ? "REPAIR" : nextUnits + (nextUnits == 1 ? " FLOOR" : " FLOORS"), hookX,
-                hy + hopH + dp(16f), 11f,
-                repairing ? WARN : nextUnits > 1 ? ACCENT : TEXT, Paint.Align.CENTER);
+
+        // What the next block will be. A strong stroke that earns a bigger one makes it jump.
+        float tx = x0 + dp(140f);
+        label(c, repairing ? "ON THE HOOK" : "NEXT BLOCK", tx, y0 + dp(48f), 8.5f, FAINT, Paint.Align.LEFT);
+        float pop = unitsPop * unitsPop;
+        if (pop > 0.02f) {
+            glow(c, tx + dp(50f), y0 + dp(70f), dp(70f), ((int) (pop * 0x88) << 24) | 0xFFD24A);
+        }
+        bold(c, UNIT_LABELS[repairing ? 0 : Math.max(1, Math.min(3, nextUnits))], tx,
+                y0 + dp(78f), 16f * (1f + 0.35f * pop),
+                repairing ? WARN : nextUnits > 1 ? (pop > 0.3f ? 0xFFFFD24A : ACCENT) : TEXT,
+                Paint.Align.LEFT);
         boolean working = isClockRunning();
         String hint;
         int hintCol;
         if (!working) {
-            hint = "CRANES IDLE - ROW TO BUILD";
+            hint = "CRANE IDLE - ROW TO BUILD";
             hintCol = WARN;
         } else if (repairing) {
             hint = damageTotal + " floors to put back";
@@ -3883,7 +5260,34 @@ final class SkylineGame extends GameView {
             hint = "pull harder for bigger blocks";
             hintCol = FAINT;
         }
-        label(c, hint, hookX, hy + hopH + dp(30f), 8.5f, hintCol, Paint.Align.CENTER);
+        label(c, hint, x0 + dp(12f), y1 - dp(12f), 8.5f, hintCol, Paint.Align.LEFT);
+    }
+
+    /** Each landed block's "+N" flies from its roof to the counter, which ticks as it arrives. */
+    private void drawFlyers(Canvas c, float w) {
+        float ex = w * 0.5f;
+        float ey = dp(30f);
+        for (int i = 0; i < flyT.length; i++) {
+            float t = flyT[i];
+            if (t < 0f) {
+                continue;
+            }
+            float e = t * t * (3f - 2f * t);
+            float x0 = flyX0[i];
+            float y0 = flyY0[i];
+            float cx = x0 + (ex - x0) * 0.2f;
+            float cy = Math.min(y0, ey) - dp(110f);
+            float a = (1f - e) * (1f - e);
+            float b = 2f * (1f - e) * e;
+            float cc = e * e;
+            float x = a * x0 + b * cx + cc * ex;
+            float y = a * y0 + b * cy + cc * ey;
+            int u = Math.max(1, Math.min(PLUS.length, flyU[i]));
+            float size = (u > 1 ? 24f : 20f) * (1f + 0.45f * (float) Math.sin(Math.PI * Math.min(1f, t * 1.8f)));
+            int col = u > 1 ? 0xFFFFD24A : 0xFFE6FFF9;
+            glow(c, x, y - dp(8f), dp(30f), u > 1 ? 0x66FFD24A : 0x5535D0BA);
+            bold(c, PLUS[u - 1], x, y, size, col, Paint.Align.CENTER);
+        }
     }
 
     /** This session's floors as their own tower on the right, windows lit by today's energy. */
@@ -4185,6 +5589,18 @@ final class SkylineGame extends GameView {
                 return;
             }
         }
+    }
+
+    /**
+     * Every glow in this game goes through here. 3.26's camera eases the zoom, so every glow sized
+     * from the tile width would get a new radius - and Fx.glow caches by whole-pixel radius - on
+     * every frame of an ease: a fresh RadialGradient per glow per frame. Snapping the radius to
+     * ~8% steps keeps a zooming city on a handful of cached gradients; a soft glow 4% off its
+     * nominal size is invisible.
+     */
+    private static void glow(Canvas c, float x, float y, float r, int argb) {
+        double q = Math.exp(Math.round(Math.log(Math.max(1f, r)) * 12.5) / 12.5);
+        Fx.glow(c, x, y, (float) q, argb);
     }
 
     private static int blend(int a, int b, float t) {

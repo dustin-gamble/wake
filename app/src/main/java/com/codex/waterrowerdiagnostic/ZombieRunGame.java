@@ -261,8 +261,8 @@ final class ZombieRunGame extends GameView {
     private int savedThisRun;
 
     /* Zombie eyes recorded while drawing, redrawn glowing over the dark in night mode. */
-    private final float[] eyeX = new float[24];
-    private final float[] eyeY = new float[24];
+    private final float[] eyeX = new float[32];
+    private final float[] eyeY = new float[32];
     private int eyeCount;
 
     /* Screen x of the crate and the wall, or -1: night mode has to cut light holes for them. */
@@ -384,6 +384,92 @@ final class ZombieRunGame extends GameView {
     private static final float CHOPPER_K = 1.5f;
     private static final float CRATE_K = 1.35f;
 
+
+    /*
+     * 3.26.0 animation pass. A camera that frames you AND the horde with the gap between you on
+     * screen, a runner driven by the rower's own stroke, a horde with mass, and hits that land.
+     * All of it is visual: nothing below is read by the chase itself.
+     */
+    /** Where the road sits, as a fraction of the view height (was 0.70; the bottom was empty). */
+    private static final float GROUND_K = 0.72f;
+    /** Camera zoom, the runner's place in screen pixels, and the gap as shown (eased toward the real one). */
+    private float camZ = 1.16f;
+    private float camR = -1f;
+    private float dispGap = -1f;
+    private float threatRate;
+    private float lastThreat;
+    private boolean haveLastThreat;
+    private float roll;
+    private float rollV;
+    /** Seconds the picture holds still after a big hit. */
+    private float hitStop;
+    /** 0..1, the drive as the runner feels it; see stepDrive(). */
+    private float drive;
+    private float prevPhase;
+    private boolean wasRising;
+    private boolean catchPending;
+    private float youStride;
+    private float chevPhase;
+    private float hordeDustAccum;
+    /* Brute moments. */
+    private int prevBruteState;
+    private double windStart;
+    private double windDur = 1;
+    private double launchAt = -10;
+    private boolean bruteHit;
+    private boolean bruteLaunchPending;
+    private boolean bruteImpactPending;
+    private float bruteFootPrev;
+    private float bruteFxAccum;
+    /* Event edges. */
+    private int prevGroup;
+    private int prevWaves;
+    private double prevHardAt = -10;
+    private boolean prevDropActive;
+    private boolean prevWallHolding;
+    private double caughtAt = -10;
+    private double waveFxAt = -10;
+    /** Confetti falls in screen space, outside the camera, so a zoom cannot hide it. */
+    private final Fx.Particles confetti = new Fx.Particles();
+    /* Shock rings. */
+    private static final int RINGS = 10;
+    private final float[] ringX = new float[RINGS];
+    private final float[] ringY = new float[RINGS];
+    private final float[] ringR = new float[RINGS];
+    private final float[] ringDur = new float[RINGS];
+    private final double[] ringT0 = new double[RINGS];
+    private final int[] ringCol = new int[RINGS];
+    private final boolean[] ringFlat = new boolean[RINGS];
+    private int ringNext;
+    /* Per-figure modifiers, set before a drawFigure call and reset after it. */
+    private float figSize = 1f;
+    private float figSX = 1f;
+    private float figSY = 1f;
+    private float figRot;
+    private float figLean;
+    private float figReach;
+    private float figDrive;
+    private float figShade = 1f;
+    private boolean figShield;
+    /* The current figure's transform, for mapping the lamp and the eyes out of it. */
+    private float figX0;
+    private float figY0;
+    private float figKX = 1f;
+    private float figKY = 1f;
+    private float figCos = 1f;
+    private float figSin;
+    /* The named pack: a front row of five, a darker back row of three, each with its own gait. */
+    private static final int PACK = 8;
+    private static final float[] PACK_OFF = {6f, 62f, 124f, 186f, 250f, 34f, 96f, 158f};
+    private static final int[] PACK_ROW = {0, 0, 0, 0, 0, 1, 1, 1};
+    private static final float[] PACK_SIZE = {1.04f, 0.94f, 1.1f, 0.9f, 1.0f, 0.86f, 0.92f, 0.84f};
+    private static final float[] PACK_MUL = {1.7f, 1.55f, 1.9f, 1.62f, 1.78f, 1.5f, 1.84f, 1.66f};
+    private static final float[] PACK_PHASE = {0f, 1.9f, 3.8f, 5.7f, 1.2f, 2.6f, 4.4f, 0.7f};
+    private static final int[] PACK_CLOTH = {0xFFF0655D, 0xFF9A3B32, 0xFF5E6E3A, 0xFF4E5E80, 0xFF8A5E3A,
+            0xFF9A3B32, 0xFFF0655D, 0xFF5A4A6A};
+    /** Silhouettes in the mass behind the pack. */
+    private static final int MASS = 9;
+
     ZombieRunGame(Context context, PersonalBests bests) {
         super(context);
         this.bests = bests;
@@ -474,6 +560,33 @@ final class ZombieRunGame extends GameView {
         nameCursor = chatter.nextInt(NAMES.length);
         pickSurvivor();
         popupUntil = 0;
+        camZ = 1.16f;
+        camR = -1f;
+        dispGap = -1f;
+        threatRate = 0f;
+        haveLastThreat = false;
+        roll = 0f;
+        rollV = 0f;
+        hitStop = 0f;
+        drive = 0f;
+        wasRising = false;
+        catchPending = false;
+        prevBruteState = 0;
+        bruteHit = false;
+        bruteLaunchPending = false;
+        bruteImpactPending = false;
+        launchAt = -10;
+        prevGroup = 0;
+        prevWaves = 0;
+        prevHardAt = hardStrokeAt;
+        prevDropActive = false;
+        prevWallHolding = false;
+        caughtAt = -10;
+        waveFxAt = -10;
+        for (int i = 0; i < RINGS; i++) {
+            ringDur[i] = 0f;
+        }
+        resetFig();
         java.util.Random r = new java.util.Random();
         for (int i = 0; i < batX.length; i++) {
             batX[i] = r.nextFloat();
@@ -563,7 +676,12 @@ final class ZombieRunGame extends GameView {
         if (left <= 0 || bubble.isEmpty()) {
             return;
         }
-        float alpha = (float) Math.min(1.0, Math.min(left / 0.3, (2.8 - left) / 0.2 + 0.1));
+        // 3.26.0 round 2: no alpha fade. Half-faded, the white fill over the night sky read as an
+        // empty grey slab while the dark words vanished into it, and the characters showed through.
+        // The bubble is opaque whenever it is drawn and pops in by scale instead (never below 1x).
+        float alpha = 1f;
+        double age = 2.8 - left;
+        float pop = age < 0.18 ? 1f + 0.3f * (float) Math.pow(1 - age / 0.18, 3) : 1f;
         // Measured at the size bold() draws it: at the raw 15dp the text ran out of its own bubble.
         textPaint.setTextSize(dp(textDp(15f)));
         float tw = textPaint.measureText(bubble);
@@ -579,6 +697,8 @@ final class ZombieRunGame extends GameView {
         path.lineTo(headX, headY - dp(6f));
         path.lineTo(tailX + dp(9f), by + bh - dp(2f));
         path.close();
+        c.save();
+        c.scale(pop, pop, headX, headY);
         c.save();
         c.translate(dp(3f), dp(4f));
         paint.setColor(0x000000 | ((int) (90 * alpha) << 24));
@@ -598,6 +718,7 @@ final class ZombieRunGame extends GameView {
                 : bubbleWho >= WHO_GROUP ? 0xFF1E3A8A : 0xFF3A1010;
         bold(c, bubble, bx + padX + tw / 2f, by + bh * 0.68f, 15f,
                 (((int) (255 * alpha)) << 24) | (textColour & 0x00FFFFFF), Paint.Align.CENTER);
+        c.restore();
     }
 
     @Override
@@ -1276,13 +1397,13 @@ final class ZombieRunGame extends GameView {
         // A district falling gets its own moment: confetti off the top of the screen for a second
         // and a half, over the map that has just lit another node.
         double sinceClear = sessionSeconds - clearedAt;
-        if (sinceClear >= 0 && sinceClear < 1.5) {
+        if ((sinceClear >= 0 && sinceClear < 1.5) || sessionSeconds - waveFxAt < 0.6) {
             // Rate-limited rather than per-frame: the pool holds 240 and the flare needs its share.
             confettiAccum += dt * 40f;
             while (confettiAccum >= 1f) {
                 confettiAccum -= 1f;
                 int k = (int) (Math.random() * 3);
-                sparks.spawn((float) Math.random() * w, -dp(10f), (float) (Math.random() - 0.5) * dp(60f),
+                confetti.spawn((float) Math.random() * w, -dp(10f), (float) (Math.random() - 0.5) * dp(60f),
                         dp(60f) + (float) Math.random() * dp(90f), 1.6f, dp(3f),
                         k == 0 ? 0xFF35D0BA : k == 1 ? 0xFFFFD27A : 0xFF8FB4FF, true);
             }
@@ -1314,27 +1435,56 @@ final class ZombieRunGame extends GameView {
             shake.kick(dp(1.5f));
         }
         shake.step(dt);
-        dust.step(dt, dp(60f));
-        sparks.step(dt, dp(90f));
+        // 3.26.0 hit-stop: on the big hits the picture holds for a few frames. The chase above has
+        // already been settled on the real dt, so this freezes only what is drawn, never the game.
+        float vdt = Math.min(dt, 0.05f);
+        if (hitStop > 0f) {
+            hitStop -= dt;
+            vdt = 0f;
+        }
+        dust.step(vdt, dp(60f));
+        sparks.step(vdt, dp(90f));
+        confetti.step(dt, dp(90f));
         boolean closing = phase == Phase.RUNNING
                 && (threat < 28 || bruteState == 1 || bruteState == 2 || runnerDashing());
         lookBack += ((closing ? 1f : 0f) - lookBack) * Math.min(1f, dt * 3f);
 
         // Sky reddens as they close in. Quantised so the gradient is rebuilt a handful of times, not every frame.
         float dq = Math.round(danger * 12f) / 12f;
-        float groundY = h * 0.70f;
+        float groundY = h * GROUND_K;
         ensureScene(w, h);
         drawSky(c, w, h, groundY, danger, dq);
 
+        trackBrute();
+        stepDrive(vdt, speed);
+        stepCamera(dt, vdt, w, threat);
+
+        // 3.26.0 camera. The world is laid out in pre-zoom pixels and scaled about the middle of the
+        // road by one canvas transform. The runner's place is chosen in SCREEN space (camR) and mapped
+        // back, and the horde sits behind it at the compressed gap - so whatever the gap, both are in
+        // frame and the distance between them on screen is the distance between them in the chase.
+        float z = camZ;
+        float pivot = w * 0.5f;
+        float ppm = w / 90f;   // ahead of you and for the scenery: 90 m across the screen
+        double scroll = sessionMeters;
+        float youX = pivot + (camR - pivot) / z;
+        float hordeX = youX - behind(dispGap);
+        float viewL = pivot - pivot / z - dp(80f);
+        // The drive throws you forward in the frame and the recovery lets you settle back.
+        float youDrawX = youX + dp(34f) * drive;
+        if (grabbedSeconds > 0 && phase == Phase.RUNNING) {
+            youDrawX += (float) Math.sin(sessionSeconds * 43) * dp(4f);
+        }
+
         c.save();
         c.translate(shake.dx, shake.dy);
+        c.rotate(roll, pivot, groundY);
+        c.save();
+        c.scale(z, z, pivot, groundY);
         eyeCount = 0;
-        float ppm = w / 90f;   // 90 m across the screen
-        double scroll = sessionMeters;
         drawBackdrop(c, w, h, groundY, ppm, scroll, dt);
 
-        float youX = w * 0.62f;
-        spkX = youX;
+        spkX = youDrawX;
         spkY = groundY - 46f * FIGURE_SCALE * dp(1f);
 
         // The haven: the safe house you are resting at, the next one up the road, or - in the final
@@ -1344,15 +1494,15 @@ final class ZombieRunGame extends GameView {
         boolean chopperShown = false;
         if (phase == Phase.RUNNING) {
             if (safe() && havenWorld >= 0) {
-                houseX = youX + (float) (havenWorld - runMeters()) * ppm;
-                houseVisible = houseX > -dp(80f);
+                houseX = worldX(havenWorld, youX, ppm);
+                houseVisible = houseX > viewL;
                 chopperShown = havenIsEvac;
             } else if (finalChase) {
-                houseX = youX + (float) (evacAt - runMeters()) * ppm;
+                houseX = worldX(evacAt, youX, ppm);
                 houseVisible = houseX < w + dp(80f);
                 chopperShown = true;
             } else {
-                houseX = youX + (float) (nextSafeHouse - runMeters()) * ppm;
+                houseX = worldX(nextSafeHouse, youX, ppm);
                 houseVisible = houseX < w + dp(60f);
             }
         }
@@ -1363,76 +1513,128 @@ final class ZombieRunGame extends GameView {
                 drawSafeHouse(c, houseX, groundY, dt);
             }
         }
-        smoke.step(dt, -dp(4f));
+        smoke.step(vdt, -dp(4f));
         smoke.draw(c);
 
         // The barricade, standing or being smashed, where you nailed it up.
         nightWallX = -1;
         if (barricadeWorld >= 0 && phase == Phase.RUNNING) {
-            float bxw = youX + (float) (barricadeWorld - runMeters()) * ppm;
-            if (bxw > -dp(120f) && bxw < w + dp(120f)) {
+            float bxw = worldX(barricadeWorld, youX, ppm);
+            if (bxw > viewL - dp(60f) && bxw < w + dp(120f)) {
                 nightWallX = bxw;
                 drawBarricade(c, bxw, groundY, (float) barricadeHp);
-            } else if (bxw <= -dp(120f) && barricadeHp <= 0) {
+            } else if (bxw <= viewL - dp(60f) && barricadeHp <= 0) {
                 barricadeWorld = -1;
             }
+            if (prevWallHolding && !wallHolding && barricadeHp <= 0) {
+                // The wall gives: planks everywhere.
+                sparks.burst(bxw, groundY - dp(50f), 26, dp(260f), 1.1f, dp(4f), 0xFFB08A50, true);
+                ring(bxw, groundY, dp(260f), 0.5f, 0xFFD6A46A, true);
+                hitStop = Math.max(hitStop, 0.05f);
+            }
         }
+        prevWallHolding = wallHolding;
         // While the rest lasts, the wall you are nailing up rises at the house itself.
         if (safe() && barricadePlanks > 0 && houseVisible && !chopperShown) {
             drawBarricade(c, houseX + dp(112f), groundY, barricadePlanks);
         }
 
         // The supply crate: parachuting in, then sitting on its beacon with the clock running.
-        float dropX = youX + (float) (dropAt - runMeters()) * ppm;
-        nightDropX = dropActive && dropX < w + dp(60f) && dropX > -dp(60f) ? dropX : -1;
+        float dropX = worldX(dropAt, youX, ppm);
+        nightDropX = dropActive && dropX < w + dp(60f) && dropX > viewL ? dropX : -1;
         if (dropActive) {
             drawDrop(c, dropX, groundY, h, dt);
-            if (dropX > w - dp(46f)) {
-                drawDropMarker(c, w, groundY);
-            }
         } else if (sessionSeconds - dropGoneAt < 1.2) {
             float k = (float) ((sessionSeconds - dropGoneAt) / 1.2);
             Fx.glow(c, dropX, groundY - dp(24f), dp(70f), (((int) (120 * (1 - k))) << 24) | 0xFF3A2A);
         }
+        if (prevDropActive && !dropActive && sessionSeconds - dropGoneAt > 0.1) {
+            // Reached it in time: the crate bursts open in its loot's colour.
+            int tint = dropLoot == LOOT_MEDKIT ? 0xFFE04A4A : dropLoot == LOOT_PLANKS ? 0xFFD6A46A : 0xFFFF7A4D;
+            sparks.burst(youDrawX, groundY - dp(60f), 30, dp(220f), 0.9f, dp(3.5f), tint, true);
+            ring(youDrawX, groundY, dp(220f), 0.45f, tint, true);
+        }
+        prevDropActive = dropActive;
 
         // A survivor waiting on a wrecked car ahead.
-        float survX = youX + (float) (survivorAt - runMeters()) * ppm;
+        float survX = worldX(survivorAt, youX, ppm);
         boolean survVisible = phase == Phase.RUNNING && survX < w + dp(80f) && survX > youX + dp(20f);
         if (survVisible) {
             drawWreck(c, survX, groundY, threat);
         }
 
+        // The gap itself, painted on the road between the nearest of them and you: red chevrons
+        // racing toward you while they close, green ones streaming back at them while you pull away.
+        float nearX = youX - behind(Math.max(0f, dispGap - (float) maxLead()));
+        if (phase == Phase.RUNNING) {
+            drawGapRibbon(c, nearX, youDrawX, groundY, vdt);
+        }
+        drawRings(c);
+
         // You, running, with a glow and dust off your heels.
-        // blend() forces opaque, so the wounded glow is picked rather than mixed.
-        Fx.glow(c, youX, groundY - dp(70f), dp(110f), limp > 0.15 ? 0x40FF4A4A : 0x3035D0BA);
-        Fx.glow(c, youX, groundY - dp(10f), dp(60f), limp > 0.15 ? 0x50FF4A4A : 0x4035D0BA);
+        Fx.glow(c, youDrawX, groundY - dp(70f), dp(110f), limp > 0.15 ? 0x40FF4A4A : 0x3035D0BA);
+        Fx.glow(c, youDrawX, groundY - dp(10f), dp(60f), limp > 0.15 ? 0x50FF4A4A : 0x4035D0BA);
         if (speed > 0.5f && phase == Phase.RUNNING) {
-            dustAccum += dt * speed * 6f;
+            dustAccum += vdt * speed * (6f + 8f * drive);
             while (dustAccum >= 1f) {
                 dustAccum -= 1f;
-                dust.spawn(youX - dp(6f), groundY, -dp(30f) - (float) Math.random() * dp(40f),
-                        -dp(10f) - (float) Math.random() * dp(30f), 0.5f, dp(2.5f), 0xAA6B5A3A, true);
+                dust.spawn(youDrawX - dp(6f), groundY, -dp(30f) - (float) Math.random() * dp(60f) * (1f + drive),
+                        -dp(10f) - (float) Math.random() * dp(30f), 0.5f, dp(3f), 0xAA6B5A3A, true);
             }
             // A wounded leg leaves a trail on the road behind you.
             if (limp > 0.05) {
-                bloodAccum += dt * (float) limp * 3.5f;
+                bloodAccum += vdt * (float) limp * 3.5f;
                 while (bloodAccum >= 1f) {
                     bloodAccum -= 1f;
-                    dust.spawn(youX + dp(4f), groundY - dp(10f), -dp(10f), dp(30f), 1.4f, dp(2.2f),
+                    dust.spawn(youDrawX + dp(4f), groundY - dp(10f), -dp(10f), dp(30f), 1.4f, dp(2.2f),
                             0xCC8E1B2A, true);
                 }
             }
         }
+        if (catchPending) {
+            // The catch: the push-off throws a spray of grit back off your heel.
+            catchPending = false;
+            if (phase == Phase.RUNNING && speed > 0.5f) {
+                for (int i = 0; i < 10; i++) {
+                    dust.spawn(youDrawX - dp(10f), groundY - dp(2f),
+                            -dp(90f) - (float) Math.random() * dp(130f), -dp(40f) - (float) Math.random() * dp(70f),
+                            0.6f, dp(3.5f), 0xB07A6646, true);
+                }
+                ring(youDrawX - dp(8f), groundY, dp(70f), 0.35f, 0xFF35D0BA, true);
+            }
+        }
         if (woundFxPending) {
             woundFxPending = false;
-            sparks.burst(youX, groundY - dp(30f), 34, dp(150f), 0.9f, dp(3f), 0xFFB3122E, true);
+            sparks.burst(youDrawX, groundY - dp(30f), 34, dp(150f), 0.9f, dp(3f), 0xFFB3122E, true);
+            ring(youDrawX, groundY, dp(240f), 0.5f, 0xFFFF3A3A, true);
+            hitStop = Math.max(hitStop, 0.09f);
+            rollV += 55f;
         }
+        if (hardStrokeAt != prevHardAt) {
+            prevHardAt = hardStrokeAt;
+            if (phase == Phase.RUNNING) {
+                sparks.burst(youDrawX, groundY - dp(8f), 14, dp(160f), 0.5f, dp(2.6f), 0xFFFF9A5A, true);
+                ring(youDrawX, groundY, dp(150f), 0.4f, 0xFFFF9A5A, true);
+            }
+        }
+        if (groupCount > prevGroup) {
+            // Someone joins you: a flash of their colour as they drop in behind.
+            sparks.burst(youDrawX - dp(30f), groundY - dp(70f), 26, dp(170f), 0.8f, dp(3f), 0xFF8FB4FF, true);
+            ring(youDrawX - dp(30f), groundY, dp(180f), 0.5f, 0xFF8FB4FF, true);
+        }
+        prevGroup = groupCount;
+        if (wavesCleared > prevWaves) {
+            waveFxAt = sessionSeconds;
+            ring(youDrawX, groundY, dp(420f), 0.8f, 0xFFFFD27A, true);
+            ring(youDrawX, groundY - dp(80f), dp(200f), 0.6f, 0xFF35D0BA, false);
+        }
+        prevWaves = wavesCleared;
         dust.draw(c);
 
         // Survivors running behind you, between you and the horde.
         for (int i = groupCount - 1; i >= 0; i--) {
-            float gx = youX - (float) ((i + 1) * SURV_SPACING) * ppm;
-            drawFigure(c, gx, groundY, groupShirt[i], speed, (float) (scroll * 3.0 + i * 1.7), K_SURVIVOR, false);
+            float gx = youX - behind((float) ((i + 1) * SURV_SPACING)) - (i + 1) * dp(8f);
+            drawFigure(c, gx, groundY, groupShirt[i], speed, youStride * 0.97f + i * 1.7f, K_SURVIVOR, false);
             if (bubbleWho == WHO_GROUP + i) {
                 spkX = gx;
                 spkY = groundY - 46f * FIGURE_SCALE * 0.9f * dp(1f);
@@ -1440,10 +1642,27 @@ final class ZombieRunGame extends GameView {
         }
         if (lostFxPending) {
             lostFxPending = false;
-            float lx = youX - (float) ((groupCount + 1) * SURV_SPACING) * ppm;
+            float lx = youX - behind((float) ((groupCount + 1) * SURV_SPACING));
             sparks.burst(lx, groundY - dp(40f), 30, dp(140f), 0.8f, dp(3f), 0xFF8FB4FF, true);
+            hitStop = Math.max(hitStop, 0.05f);
+            rollV -= 35f;
         }
-        drawFigure(c, youX, groundY, ACCENT, speed, (float) (scroll * 3.0), K_YOU, false);
+
+        // Speed streaking off your back on the drive.
+        if (drive > 0.05f && phase == Phase.RUNNING) {
+            drawStreaks(c, youDrawX - dp(10f), groundY - dp(150f), groundY - dp(30f), drive, 0xFF9FF0E4);
+        }
+        figDrive = drive;
+        if (phase == Phase.CAUGHT) {
+            if (caughtAt < -1) {
+                caughtAt = sessionSeconds;
+            }
+            // Dragged down into them.
+            float k = (float) Math.min(1.0, (sessionSeconds - caughtAt) / 0.45);
+            figRot = -78f * (1f - (1f - k) * (1f - k));
+        }
+        drawFigure(c, youDrawX, groundY, ACCENT, phase == Phase.CAUGHT ? 0f : speed, youStride, K_YOU, false);
+        resetFig();
         // In a safe house the stroke is a hammer blow: the mallet swings on every plank you nail up.
         if (safe() && phase == Phase.RUNNING) {
             double sinceHit = sessionSeconds - hammerAt;
@@ -1451,53 +1670,77 @@ final class ZombieRunGame extends GameView {
             float hy = groundY - dp(120f) - swing * dp(26f);
             paint.setColor(0xFF6B5636);
             paint.setStrokeWidth(dp(4f));
-            c.drawLine(youX + dp(16f), groundY - dp(96f), youX + dp(34f), hy, paint);
+            c.drawLine(youDrawX + dp(16f), groundY - dp(96f), youDrawX + dp(34f), hy, paint);
             paint.setColor(0xFF9AA4B4);
-            c.drawRect(youX + dp(26f), hy - dp(6f), youX + dp(46f), hy + dp(6f), paint);
+            c.drawRect(youDrawX + dp(26f), hy - dp(6f), youDrawX + dp(46f), hy + dp(6f), paint);
             if (sinceHit < 0.12) {
-                sparks.spawn(youX + dp(36f), hy, dp(50f), -dp(30f), 0.4f, dp(2f), 0xFFE8D6A0, true);
+                sparks.spawn(youDrawX + dp(36f), hy, dp(50f), -dp(30f), 0.4f, dp(2f), 0xFFE8D6A0, true);
             }
         }
 
-        // The horde: walkers, then the brute, then any runners out in front.
+        // The horde (3.26.0): a dark mass of them at the back, a ragged back row, the front row
+        // reaching for you, the brute somewhere in the middle and the runners out in front.
         float hs = hordeSpeed();
         float bruteSpeed = bruteState == 2 ? hs + (float) bruteBoost : hs;
-        walkStride += hs * dt;
-        bruteStride += bruteSpeed * dt;
-        float hordeX = youX - (float) gap * ppm;
-        for (int i = 0; i < WALKERS; i++) {
-            float zx = hordeX - (i + 1) * dp(46f) - (i % 3) * dp(14f);
-            drawFigure(c, zx, groundY, i % 2 == 0 ? BAD : 0xFF9A3B32, hs,
-                    walkStride * 1.7f + i * 1.9f, K_WALKER, false);
-            if (i == bubbleWho) {
-                spkX = zx;
+        walkStride += hs * vdt;
+        bruteStride += bruteSpeed * vdt;
+        float reach = phase == Phase.READY ? 0f : clamp01(1f - (float) threat / 25f);
+        boolean shield = stunned() && phase == Phase.RUNNING;
+        float surgeLean = surging() && phase == Phase.RUNNING ? 0.14f : 0f;
+        if (hs > 0.3f && phase == Phase.RUNNING && hordeX > viewL) {
+            hordeDustAccum += vdt * hs * 3f;
+            while (hordeDustAccum >= 1f) {
+                hordeDustAccum -= 1f;
+                dust.spawn(hordeX - (float) Math.random() * dp(200f), groundY,
+                        -dp(20f) - (float) Math.random() * dp(30f), -dp(14f) - (float) Math.random() * dp(20f),
+                        0.7f, dp(4f), 0x806B5A3A, true);
             }
         }
-        float bruteX = hordeX - dp(10f) + (float) bruteLead * ppm;
-        float bruteShake = bruteState == 1 ? (float) Math.sin(sessionSeconds * 60) * dp(3f) : 0f;
-        if (bruteState == 1 || bruteState == 2) {
-            Fx.glow(c, bruteX, groundY - dp(90f), dp(110f), 0x55FF2A1A);
+        drawMass(c, hordeX, groundY, viewL);
+        for (int row = 1; row >= 0; row--) {
+            if (row == 0 && (bruteState == 0 || bruteState == 3)) {
+                drawBrute(c, youX, hordeX, groundY, hs, bruteSpeed, vdt);
+            }
+            for (int i = 0; i < PACK; i++) {
+                if (PACK_ROW[i] != row) {
+                    continue;
+                }
+                float zx = hordeX - dp(PACK_OFF[i]);
+                if (i == bubbleWho) {
+                    spkX = zx;
+                }
+                if (zx < viewL) {
+                    continue;
+                }
+                figSize = PACK_SIZE[i];
+                figShade = row == 1 ? 0.6f : 1f;
+                figReach = row == 0 ? reach : reach * 0.5f;
+                figShield = shield;
+                figLean = surgeLean;
+                drawFigure(c, zx, row == 1 ? groundY - dp(12f) : groundY, PACK_CLOTH[i], hs,
+                        walkStride * PACK_MUL[i] + PACK_PHASE[i], K_WALKER, false);
+                resetFig();
+            }
         }
-        drawFigure(c, bruteX + bruteShake, groundY, 0xFF4A3A5A, bruteSpeed,
-                bruteStride * 1.25f, K_BRUTE, bruteState == 1);
-        if (bubbleWho == WHO_BRUTE) {
-            spkX = bruteX;
-            spkY = groundY - 46f * FIGURE_SCALE * 1.5f * dp(1f);
+        if (bruteState == 1 || bruteState == 2) {
+            drawBrute(c, youX, hordeX, groundY, hs, bruteSpeed, vdt);
         }
         for (int i = 0; i < RUNNER_SLOTS; i++) {
             if (runState[i] == 0) {
                 continue;
             }
-            float rx = hordeX + (float) runLead[i] * ppm + i * dp(12f);
+            float rx = youX - behind(Math.max(0f, dispGap - (float) runLead[i])) - i * dp(12f);
             float rs = runState[i] == 1 ? hs + (float) runBoost[i] : Math.max(0.5f, hs * 0.75f);
-            runStride[i] += rs * dt;
+            runStride[i] += rs * vdt;
+            if (runState[i] == 1) {
+                drawStreaks(c, rx - dp(10f), groundY - dp(130f), groundY - dp(30f), 0.8f, 0xFFFFD27A);
+            }
+            figReach = runState[i] == 1 ? reach : 0f;
             drawFigure(c, rx, groundY, 0xFFC7A23A, rs, runStride[i] * 2.4f + i * 3f, K_RUNNER, false);
+            resetFig();
             if (bubbleWho == WHO_RUNNER + i) {
                 spkX = rx;
             }
-        }
-        if (bubbleWho >= 0 && bubbleWho < WALKERS) {
-            spkX = Math.max(dp(40f), spkX);
         }
         // Ground fog rolling over everyone's feet, so the horde wades out of it.
         fogPuffs(c, w, groundY + dp(10f), 6, dp(14f), 3.4f, 0.34f, 52, dp(16f), scroll, ppm, 0.9f, 700);
@@ -1512,40 +1755,55 @@ final class ZombieRunGame extends GameView {
         if (sinceFlare >= 0 && sinceFlare < FLARE_FLIGHT + 3.0) {
             if (flareAimPending) {
                 flareAimPending = false;
-                flareFromX = youX;
-                flareToX = Math.max(dp(40f), hordeX - dp(40f));
+                flareFromX = youDrawX;
+                flareToX = Math.max(viewL + dp(120f), hordeX - dp(40f));
             }
             if (sinceFlare < FLARE_FLIGHT) {
                 float k = (float) (sinceFlare / FLARE_FLIGHT);
                 float fx = flareFromX + (flareToX - flareFromX) * k;
-                float fy = groundY - dp(90f) - (float) Math.sin(k * Math.PI) * dp(160f);
+                float fy = groundY - dp(90f) - (float) Math.sin(k * Math.PI) * dp(200f);
                 Fx.glow(c, fx, fy, dp(40f), 0xCCFF6A3A);
                 paint.setColor(0xFFFFE0B0);
-                c.drawCircle(fx, fy, dp(5f), paint);
+                c.drawCircle(fx, fy, dp(6f), paint);
                 sparks.spawn(fx, fy, (float) (Math.random() - 0.5) * dp(60f), dp(20f), 0.5f, dp(2.5f), 0xFFFF9A4A, true);
             } else if (sinceFlare - dt < FLARE_FLIGHT) {
                 sparks.burst(flareToX, burstY, 60, dp(260f), 1.2f, dp(3.5f), 0xFFFF7A3A, true);
                 sparks.burst(flareToX, burstY, 25, dp(160f), 0.9f, dp(2.5f), 0xFFFFF0B0, true);
+                ring(flareToX, groundY, dp(560f), 0.7f, 0xFFFF7A3A, true);
+                ring(flareToX, burstY, dp(240f), 0.45f, 0xFFFFE0B0, false);
                 shake.kick(dp(10f));
+                hitStop = Math.max(hitStop, 0.07f);
+                rollV -= 30f;
             }
         }
         sparks.draw(c);
 
         if (night) {
-            drawNight(c, w, h, youX, groundY, houseVisible ? houseX : -1, survVisible ? survX : -1, sinceFlare, burstY);
+            drawNight(c, w, h, youDrawX, groundY, houseVisible ? houseX : -1, survVisible ? survX : -1, sinceFlare, burstY);
         } else if (sinceFlare >= FLARE_FLIGHT && sinceFlare < FLARE_FLIGHT + 2.0) {
             float a = (float) (1 - (sinceFlare - FLARE_FLIGHT) / 2.0);
             Fx.glow(c, flareToX, burstY, dp(260f), ((int) (150 * a) << 24) | 0xFF4A2A);
         }
-
-        drawBubble(c, spkX, spkY, w);
         if (phase == Phase.CAUGHT && !caughtFx) {
             caughtFx = true;
-            dust.burst(youX, groundY - dp(24f), 40, dp(120f), 0.9f, dp(3.5f), 0xFFB3122E, true);
+            dust.burst(youDrawX, groundY - dp(24f), 40, dp(120f), 0.9f, dp(3.5f), 0xFFB3122E, true);
+            ring(youDrawX, groundY, dp(300f), 0.6f, 0xFFB3122E, true);
             shake.kick(dp(14f));
+            hitStop = Math.max(hitStop, 0.1f);
+            rollV += 60f;
         }
-        c.restore();
-        Fx.speedLines(c, paint, w, h, speed, sessionSeconds, dp(1f));
+        c.restore();   // zoom
+
+        // The fast layer: grass, headstones and posts whipping past between you and the camera.
+        drawForeground(c, w, h, z);
+        if (dropActive && pivot + (dropX - pivot) * z > w - dp(46f)) {
+            drawDropMarker(c, w, groundY);
+        }
+        c.restore();   // shake
+        confetti.draw(c);
+
+        // Speed lines that flare on every drive.
+        Fx.speedLines(c, paint, w, h, speed + 0.9f * drive, sessionSeconds, dp(1f));
         Fx.vignette(c, w, h, 0.35f + danger * 0.65f, danger > 0.2f ? 0x7A0A0A : 0x000000);
         double sinceFlash = sessionSeconds - lightningAt;
         if (sinceFlash >= 0 && sinceFlash < 0.35) {
@@ -1588,13 +1846,26 @@ final class ZombieRunGame extends GameView {
             c.drawRect(0, h - edge, w, h, paint);
             paint.setAlpha(255);
         }
+        // Speech goes over everything in the world - characters, fog, foreground, vignette - so a line
+        // is never cut by an arm or dimmed by an effect. It follows the shake so it stays on its speaker.
+        float bubbleX = Math.max(dp(40f), Math.min(w - dp(40f), pivot + (spkX - pivot) * z + shake.dx));
+        drawBubble(c, bubbleX, groundY + (spkY - groundY) * z + shake.dy, w);
         if (sessionSeconds < popupUntil) {
-            float rise = (float) (2.0 - (popupUntil - sessionSeconds)) * dp(30f);
-            bold(c, popup, w * 0.62f, h * 0.45f - rise, 26f, popupColour, Paint.Align.CENTER);
+            // Popups punch in large and settle (never smaller than their drawn size).
+            double age = 2.0 - (popupUntil - sessionSeconds);
+            float rise = (float) age * dp(30f);
+            float k = (float) Math.min(1.0, age / 0.22);
+            float sc = 1f + 0.55f * (1f - k) * (1f - k) * (1f - k);
+            float py = h * 0.45f - rise;
+            c.save();
+            c.scale(sc, sc, w * 0.62f, py);
+            bold(c, popup, w * 0.62f, py, 26f, popupColour, Paint.Align.CENTER);
+            c.restore();
         }
         if (sessionSeconds - hardStrokeAt < 0.9) {
             float rise = (float) (sessionSeconds - hardStrokeAt) * dp(40f);
-            bold(c, "HARD STROKE", youX, groundY - dp(175f) - rise, 14f, 0xFFFF9A5A, Paint.Align.CENTER);
+            bold(c, "HARD STROKE", pivot + (youDrawX - pivot) * z, groundY - dp(190f) * z - rise, 14f,
+                    0xFFFF9A5A, Paint.Align.CENTER);
         }
 
         drawHud(c, w, h, speed, threat);
@@ -1616,7 +1887,45 @@ final class ZombieRunGame extends GameView {
             big = Math.round(threat) + " m";
             col = threat > 30 ? ACCENT : threat > 12 ? WARN : BAD;
         }
+        // 3.26.0: under 15 m the number beats like a heart, faster the closer they are (never smaller
+        // than its drawn size), and an arrow beside it says which way the gap is going right now.
+        float beat = 1f;
+        if (phase == Phase.RUNNING && threat < 15) {
+            float rate = 3f + 6f * (float) Math.max(0, 1 - threat / 15.0);
+            float b = (float) Math.sin(sessionSeconds * rate);
+            beat = 1f + 0.08f * b * b * b * b;
+        }
+        c.save();
+        c.scale(beat, beat, w / 2f, h * 0.17f - dp(20f));
         bold(c, big, w / 2f, h * 0.17f, phase == Phase.RUNNING ? 54f : 30f, col, Paint.Align.CENTER);
+        c.restore();
+        float trendMag = clamp01(Math.abs(threatRate) / 0.5f);
+        if (phase == Phase.RUNNING && grabbedSeconds <= 0 && trendMag > 0.12f) {
+            // bold() has just set textPaint to the size it drew at, so this measures what is on screen.
+            float tw = textPaint.measureText(big);
+            boolean closingNow = threatRate < 0f;
+            int ac = closingNow ? BAD : ACCENT;
+            float sz = dp(9f + 7f * trendMag);
+            float ax = w / 2f + tw / 2f + dp(18f) + sz;
+            float ay = h * 0.17f - dp(20f);
+            path.rewind();
+            if (closingNow) {
+                path.moveTo(ax - sz, ay - sz * 0.6f);
+                path.lineTo(ax + sz, ay - sz * 0.6f);
+                path.lineTo(ax, ay + sz * 0.8f);
+            } else {
+                path.moveTo(ax - sz, ay + sz * 0.6f);
+                path.lineTo(ax + sz, ay + sz * 0.6f);
+                path.lineTo(ax, ay - sz * 0.8f);
+            }
+            path.close();
+            paint.setColor(ac);
+            paint.setAlpha((int) (120 + 135 * trendMag));
+            c.drawPath(path, paint);
+            paint.setAlpha(255);
+            label(c, closingNow ? "CLOSING" : "PULLING AWAY", ax + sz + dp(8f), ay + dp(5f), 10f, ac,
+                    Paint.Align.LEFT);
+        }
         String cap;
         int capCol = FAINT;
         double toSurvivor = survivorAt - runMeters();
@@ -2552,7 +2861,7 @@ final class ZombieRunGame extends GameView {
         }
         sceneW = w;
         sceneH = h;
-        float groundY = h * 0.70f;
+        float groundY = h * GROUND_K;
         Shader.TileMode clamp = Shader.TileMode.CLAMP;
 
         // Stars, kept clear of the moon's halo.
@@ -3021,7 +3330,8 @@ final class ZombieRunGame extends GameView {
         // The ground, receding into the dark, and the road you run on.
         shade.setColor(0xFFFFFFFF);
         shade.setShader(groundShader);
-        c.drawRect(-dp(20f), groundY, w + dp(20f), h + dp(20f), shade);
+        // Oversized so the camera's roll never shows its edge.
+        c.drawRect(-dp(260f), groundY, w + dp(260f), h + dp(260f), shade);
         shade.setShader(pathShader);
         c.drawRect(-dp(20f), groundY - dp(2f), w + dp(20f), groundY + dp(30f), shade);
         shade.setShader(null);
@@ -3030,76 +3340,89 @@ final class ZombieRunGame extends GameView {
         paint.setColor(0x66000000);
         c.drawRect(-dp(20f), groundY + dp(30f), w + dp(20f), groundY + dp(33f), paint);
 
-        // Pebbles and tufts on the road at your own speed: the one layer that moves exactly with you.
-        float pg = dp(44f);
-        double po = scroll * ppm;
-        float poOff = (float) (po % pg);
-        int p0 = (int) Math.floor(po / pg);
+        // 3.26.0: the road has depth. Pebbles and tufts in three lanes, the far edge (where the
+        // houses stand) slowest and the near edge fastest, so the ground streams under your feet.
         limb.setStrokeWidth(dp(2f));
         limb.setColor(0xFF33452F);
-        for (int j = -1; ; j++) {
-            float x = j * pg - poOff;
-            if (x > w + pg) {
-                break;
-            }
-            int k = p0 + j;
-            float hx = hash(k * 41 + 7);
-            float px = x + hx * pg * 0.8f;
-            float py = groundY + dp(5f) + hash(k * 43 + 1) * dp(22f);
-            if (hx < 0.55f) {
-                float r = dp(2.5f) + hash(k * 47) * dp(4f);
-                paint.setColor(0xFF242522);
-                c.drawOval(px - r * 1.4f, py - r * 0.8f, px + r * 1.4f, py + r * 0.6f, paint);
-                paint.setColor(0xFF575A5C);
-                c.drawOval(px - r * 0.5f, py - r * 0.8f, px + r * 1.1f, py - r * 0.15f, paint);
-            } else {
-                c.drawLine(px, py, px - dp(5f), py - dp(10f), limb);
-                c.drawLine(px, py, px + dp(1f), py - dp(13f), limb);
-                c.drawLine(px, py, px + dp(6f), py - dp(9f), limb);
+        for (int lane = 0; lane < 3; lane++) {
+            float par = 1.4f + 0.8f * lane;
+            float pg = dp(60f + 16f * lane);
+            float laneY = groundY + dp(3f + 9f * lane);
+            float big = 0.85f + 0.3f * lane;
+            double po = scroll * ppm * par;
+            float poOff = (float) (po % pg);
+            int p0 = (int) Math.floor(po / pg);
+            for (int j = -1; ; j++) {
+                float x = j * pg - poOff;
+                if (x > w + pg) {
+                    break;
+                }
+                int k = p0 + j + lane * 7919;
+                float hx = hash(k * 41 + 7);
+                float px = x + hx * pg * 0.8f;
+                float py = laneY + hash(k * 43 + 1) * dp(7f);
+                if (hx < 0.55f) {
+                    float r = (dp(2.5f) + hash(k * 47) * dp(4f)) * big;
+                    paint.setColor(0xFF242522);
+                    c.drawOval(px - r * 1.4f, py - r * 0.8f, px + r * 1.4f, py + r * 0.6f, paint);
+                    paint.setColor(0xFF575A5C);
+                    c.drawOval(px - r * 0.5f, py - r * 0.8f, px + r * 1.1f, py - r * 0.15f, paint);
+                } else {
+                    c.drawLine(px, py, px - dp(5f) * big, py - dp(10f) * big, limb);
+                    c.drawLine(px, py, px + dp(1f), py - dp(13f) * big, limb);
+                    c.drawLine(px, py, px + dp(6f) * big, py - dp(9f) * big, limb);
+                }
             }
         }
 
-        // The field in front of the road, fastest of all: grass clumps, the odd grave, a moonlit puddle.
-        float fg = dp(170f);
-        double fgo = scroll * ppm * 1.5;
-        float fgOff = (float) (fgo % fg);
-        int g0 = (int) Math.floor(fgo / fg);
-        for (int j = -1; ; j++) {
-            float x = j * fg - fgOff;
-            if (x > w + fg) {
-                break;
-            }
-            int k = g0 + j;
-            float hk = hash(k * 53 + 11);
-            float gx = x + hash(k * 59 + 3) * fg * 0.7f;
-            float gy = groundY + dp(62f) + hash(k * 61 + 5) * dp(55f);
-            if (hk < 0.22f) {
-                int type = Math.min(3, (int) (hash(k * 67) * 4));
-                float sc = 1.4f + 0.3f * hash(k * 71);
-                c.save();
-                c.translate(gx, gy);
-                c.rotate((hash(k * 73) - 0.5f) * 16f);
-                c.scale(sc, sc);
-                c.translate(dp(1.6f), -dp(1f));
-                paint.setColor(0xFF1E2A2C);
-                c.drawPath(stoneShape[type], paint);
-                c.translate(-dp(1.6f), dp(1f));
-                paint.setColor(0xFF0A100D);
-                c.drawPath(stoneShape[type], paint);
-                c.restore();
-            } else if (hk < 0.34f) {
-                paint.setColor(0x26A9C1E6);
-                c.drawOval(gx - dp(46f), gy - dp(6f), gx + dp(46f), gy + dp(6f), paint);
-                paint.setColor(0x40DCE6F5);
-                c.drawOval(gx - dp(14f), gy - dp(1.5f), gx + dp(22f), gy + dp(1.5f), paint);
-            } else {
-                float sway = (float) Math.sin(t * 1.2 + k) * dp(4f);
-                limb.setStrokeWidth(dp(3f));
-                limb.setColor(0xFF0C150F);
-                for (int b = 0; b < 6; b++) {
-                    float bxo = (b - 2.5f) * dp(5f);
-                    float len = dp(22f) + hash(k * 7 + b) * dp(24f);
-                    c.drawLine(gx + bxo, gy, gx + bxo * 1.8f + sway, gy - len, limb);
+        // The field in front of the road, in two bands, each faster than the one behind it: grass
+        // clumps, the odd grave, a moonlit puddle.
+        for (int band = 0; band < 2; band++) {
+            float par = band == 0 ? 2.8f : 3.9f;
+            float fg = dp(band == 0 ? 190f : 240f);
+            float y0 = groundY + dp(band == 0 ? 46f : 82f);
+            float ySpan = dp(band == 0 ? 26f : 40f);
+            float big = band == 0 ? 1f : 1.25f;
+            double fgo = scroll * ppm * par;
+            float fgOff = (float) (fgo % fg);
+            int g0 = (int) Math.floor(fgo / fg);
+            for (int j = -1; ; j++) {
+                float x = j * fg - fgOff;
+                if (x > w + fg) {
+                    break;
+                }
+                int k = g0 + j + band * 104729;
+                float hk = hash(k * 53 + 11);
+                float gx = x + hash(k * 59 + 3) * fg * 0.7f;
+                float gy = y0 + hash(k * 61 + 5) * ySpan;
+                if (hk < 0.22f) {
+                    int type = Math.min(3, (int) (hash(k * 67) * 4));
+                    float sc = (1.4f + 0.3f * hash(k * 71)) * big;
+                    c.save();
+                    c.translate(gx, gy);
+                    c.rotate((hash(k * 73) - 0.5f) * 16f);
+                    c.scale(sc, sc);
+                    c.translate(dp(1.6f), -dp(1f));
+                    paint.setColor(0xFF1E2A2C);
+                    c.drawPath(stoneShape[type], paint);
+                    c.translate(-dp(1.6f), dp(1f));
+                    paint.setColor(0xFF0A100D);
+                    c.drawPath(stoneShape[type], paint);
+                    c.restore();
+                } else if (hk < 0.34f) {
+                    paint.setColor(0x26A9C1E6);
+                    c.drawOval(gx - dp(46f) * big, gy - dp(6f), gx + dp(46f) * big, gy + dp(6f), paint);
+                    paint.setColor(0x40DCE6F5);
+                    c.drawOval(gx - dp(14f), gy - dp(1.5f), gx + dp(22f), gy + dp(1.5f), paint);
+                } else if (hk < 0.8f) {
+                    float sway = (float) Math.sin(t * 1.2 + k) * dp(4f);
+                    limb.setStrokeWidth(dp(3f) * big);
+                    limb.setColor(band == 0 ? 0xFF0C150F : 0xFF080E0A);
+                    for (int b = 0; b < 5; b++) {
+                        float bxo = (b - 2f) * dp(5f) * big;
+                        float len = (dp(22f) + hash(k * 7 + b) * dp(24f)) * big;
+                        c.drawLine(gx + bxo, gy, gx + bxo * 1.8f + sway, gy - len, limb);
+                    }
                 }
             }
         }
@@ -3185,6 +3508,436 @@ final class ZombieRunGame extends GameView {
             c.restore();
         }
         shade.setShader(null);
+    }
+
+    /* ---------- 3.26.0 animation: camera, drive and juice ---------- */
+
+    /** Smallest of the three: clamps to 0..1. */
+    private static float clamp01(float v) {
+        return v < 0f ? 0f : v > 1f ? 1f : v;
+    }
+
+    /**
+     * Screen pixels for {@code m} metres of gap. Steep near you (about 30 px a metre, so the last
+     * ten metres are big) and compressed far out, so even the 140 m maximum keeps the pack on screen.
+     * The linear term keeps a far gap still visibly changing as it opens or closes.
+     */
+    private float sepScreen(float m) {
+        float g = Math.max(0f, m);
+        float k = sceneW > 0 ? sceneW / 1896f : 1f;
+        return k * (2.2f * g + 1000f * g / (g + 35f));
+    }
+
+    /** The same distance in pre-zoom pixels, which is what the world is drawn in. */
+    private float behind(float m) {
+        return sepScreen(m) / camZ;
+    }
+
+    /** Pre-zoom x of a point on the route: linear ahead of you, the compressed gap behind. */
+    private float worldX(double worldM, float youX, float ppm) {
+        double d = worldM - runMeters();
+        return d >= 0 ? youX + (float) d * ppm : youX - behind((float) -d);
+    }
+
+    /**
+     * The rower's body, read off {@link #strokePhase()}: {@code drive} snaps to 1 within a tenth of
+     * a second of the paddle starting to accelerate and eases back to 0 through the recovery. The
+     * runner's cadence, lean, stride, bound and place in the frame all follow it, so the figure
+     * pushes off when the rower does.
+     */
+    private void stepDrive(float vdt, float speed) {
+        if (vdt <= 0f) {
+            return;
+        }
+        float sp = strokePhase();
+        boolean rising = sp > prevPhase + 0.0005f;
+        if (rising && !wasRising && sp < 0.4f) {
+            catchPending = true;
+        }
+        wasRising = rising;
+        prevPhase = sp;
+        float target = rising ? 1f : 0f;
+        drive += (target - drive) * (1f - (float) Math.exp(-(rising ? 14f : 3.2f) * vdt));
+        youStride += speed * 3.0f * vdt * (0.8f + 0.5f * drive);
+    }
+
+    /**
+     * Camera: the shown gap follows the real one quickly (so a flare's shove reads as a shove), the
+     * zoom pulls in as the nearest zombie closes and relaxes as you pull away, and the runner's place
+     * keeps the pair centred. The closing rate feeds the chevrons and the HUD arrow.
+     */
+    private void stepCamera(float dt, float vdt, float w, double threat) {
+        float g = (float) gap;
+        if (dispGap < 0f) {
+            dispGap = g;
+        }
+        dispGap += (g - dispGap) * (1f - (float) Math.exp(-7f * vdt));
+        float th = (float) threat;
+        if (dt > 0f) {
+            if (haveLastThreat) {
+                float r = Math.max(-6f, Math.min(6f, (th - lastThreat) / dt));
+                threatRate += (r - threatRate) * (1f - (float) Math.exp(-dt / 0.6f));
+            }
+            lastThreat = th;
+            haveLastThreat = true;
+        }
+        if (phase != Phase.RUNNING) {
+            threatRate *= 0.9f;
+        }
+        float close = clamp01(1f - th / 45f);
+        close = close * close * (3f - 2f * close);
+        float zt = 1.16f + 0.30f * close;
+        if (bruteState == 1) {
+            zt += 0.06f * windK();
+        } else if (bruteState == 2) {
+            zt += 0.04f;
+        }
+        if (grabbedSeconds > 0) {
+            zt += 0.06f;
+        }
+        if (phase == Phase.CAUGHT) {
+            zt = 1.5f;
+        }
+        camZ += (zt - camZ) * (1f - (float) Math.exp(-1.6f * vdt));
+        float sep = sepScreen(dispGap);
+        float rt = Math.max(w * 0.56f, Math.min(w * 0.72f, w * 0.53f + sep * 0.5f));
+        if (camR < 0f) {
+            camR = rt;
+        }
+        camR += (rt - camR) * (1f - (float) Math.exp(-2.2f * vdt));
+        // Roll: a damped spring that the big hits kick.
+        rollV += (-140f * roll - 15f * rollV) * vdt;
+        roll += rollV * vdt;
+        roll = Math.max(-4f, Math.min(4f, roll));
+    }
+
+    /** Watches the brute's state for the moments the animation needs: wind-up start, launch, impact. */
+    private void trackBrute() {
+        if (bruteState != prevBruteState) {
+            if (bruteState == 1) {
+                windStart = sessionSeconds;
+                windDur = Math.max(0.3, bruteUntil - sessionSeconds);
+                bruteHit = false;
+            } else if (bruteState == 2 && prevBruteState == 1) {
+                bruteLaunchPending = true;
+            }
+            prevBruteState = bruteState;
+        }
+        if (bruteState == 2 && !bruteHit && phase == Phase.RUNNING && gap - bruteLead < 0.8) {
+            bruteHit = true;
+            bruteImpactPending = true;
+        }
+    }
+
+    /** 0 at the brute's roar, 1 the instant before it charges. */
+    private float windK() {
+        return bruteState == 1 ? clamp01((float) ((sessionSeconds - windStart) / windDur)) : 0f;
+    }
+
+    private void resetFig() {
+        figSize = 1f;
+        figSX = 1f;
+        figSY = 1f;
+        figRot = 0f;
+        figLean = 0f;
+        figReach = 0f;
+        figDrive = 0f;
+        figShade = 1f;
+        figShield = false;
+    }
+
+    /** Where a point drawn inside the current figure's transform lands outside it. */
+    private float figMapX(float px, float py) {
+        float dx = (px - figX0) * figKX;
+        float dy = (py - figY0) * figKY;
+        return figX0 + dx * figCos - dy * figSin;
+    }
+
+    private float figMapY(float px, float py) {
+        float dx = (px - figX0) * figKX;
+        float dy = (py - figY0) * figKY;
+        return figY0 + dx * figSin + dy * figCos;
+    }
+
+    /** A shock ring: on the ground ({@code flat}) or in the air. Drawn by {@link #drawRings}. */
+    private void ring(float x, float y, float r, float dur, int col, boolean flat) {
+        int i = ringNext;
+        ringNext = (ringNext + 1) % RINGS;
+        ringX[i] = x;
+        ringY[i] = y;
+        ringR[i] = r;
+        ringDur[i] = dur;
+        ringT0[i] = sessionSeconds;
+        ringCol[i] = col;
+        ringFlat[i] = flat;
+    }
+
+    private void drawRings(Canvas c) {
+        paint.setStyle(Paint.Style.STROKE);
+        for (int i = 0; i < RINGS; i++) {
+            double age = sessionSeconds - ringT0[i];
+            if (ringDur[i] <= 0f || age < 0 || age > ringDur[i]) {
+                continue;
+            }
+            float k = (float) (age / ringDur[i]);
+            float e = 1f - (1f - k) * (1f - k) * (1f - k);
+            paint.setStrokeWidth(dp(2f) + dp(7f) * (1f - k));
+            paint.setColor(ringCol[i]);
+            paint.setAlpha((int) (220 * (1f - k)));
+            c.save();
+            c.translate(ringX[i], ringY[i]);
+            if (ringFlat[i]) {
+                c.scale(1f, 0.26f);
+            }
+            c.drawCircle(0, 0, Math.max(1f, ringR[i] * e), paint);
+            c.restore();
+        }
+        paint.setStyle(Paint.Style.FILL);
+        paint.setAlpha(255);
+    }
+
+    /** Horizontal speed streaks trailing off something moving fast; flicker so they read as motion. */
+    private void drawStreaks(Canvas c, float x, float top, float bottom, float k, int col) {
+        int tick = (int) (sessionSeconds * 14);
+        limb.setStrokeWidth(dp(3f));
+        limb.setColor(col);
+        limb.setAlpha((int) (120 * clamp01(k)));
+        for (int i = 0; i < 4; i++) {
+            float yy = top + (bottom - top) * (0.12f + 0.25f * i);
+            float len = dp(40f) + dp(70f) * hash(i * 13 + tick * 7);
+            float off = dp(14f) * hash(i * 29 + tick * 3);
+            c.drawLine(x - off - len, yy, x - off, yy, limb);
+        }
+        limb.setAlpha(255);
+    }
+
+    /**
+     * The gap, painted on the road from the nearest zombie to you. Red chevrons race toward you while
+     * it closes, green ones stream back at them while you pull away, both faster the faster it moves.
+     * This is the one thing the old frame never showed: which way the chase is going right now.
+     */
+    private void drawGapRibbon(Canvas c, float fromX, float toX, float groundY, float vdt) {
+        float sp = dp(38f);
+        chevPhase = (chevPhase - threatRate * vdt * dp(110f)) % (sp * 64f);
+        float l = Math.min(fromX, toX) + dp(24f);
+        float r = Math.max(fromX, toX) - dp(28f);
+        float mag = clamp01(Math.abs(threatRate) / 0.5f);
+        if (r - l < dp(40f) || mag < 0.08f) {
+            return;
+        }
+        boolean closingNow = threatRate < 0f;
+        int col = closingNow ? 0xFFFF4A3A : 0xFF35D0BA;
+        float y = groundY + dp(15f);
+        paint.setColor(col);
+        paint.setAlpha((int) (40 * mag));
+        c.drawRoundRect(l, y - dp(8f), r, y + dp(8f), dp(8f), dp(8f), paint);
+        paint.setAlpha(255);
+        float off = chevPhase % sp;
+        if (off < 0) {
+            off += sp;
+        }
+        float hw = dp(5f);
+        float hh = dp(6f);
+        float dir = closingNow ? 1f : -1f;
+        path.rewind();
+        for (float x = l + off; x < r; x += sp) {
+            path.moveTo(x - hw * dir, y - hh);
+            path.lineTo(x + hw * dir, y);
+            path.lineTo(x - hw * dir, y + hh);
+        }
+        limb.setStrokeWidth(dp(3.5f));
+        limb.setColor(col);
+        limb.setAlpha((int) (90 + 140 * mag));
+        c.drawPath(path, limb);
+        limb.setAlpha(255);
+    }
+
+    /**
+     * The mass of the horde behind the named walkers: shambling silhouettes, bobbing on their own
+     * gait, arms out, one red eye each - so the threat reads as a crowd, not as six people.
+     */
+    private void drawMass(Canvas c, float hordeX, float groundY, float viewL) {
+        int body = 0xFF0B0E17;
+        int rim = 0xFF262C40;
+        limb.setStrokeWidth(dp(8f));
+        for (int i = 0; i < MASS; i++) {
+            float mx = hordeX - dp(270f) - i * dp(46f) - hash(i * 7 + 3) * dp(20f);
+            if (mx < viewL - dp(60f)) {
+                break;
+            }
+            float ph = walkStride * (1.3f + 0.4f * hash(i * 5 + 1)) + i * 2.3f;
+            float bob = Math.abs((float) Math.sin(ph)) * dp(6f);
+            float sc = 0.8f + 0.22f * hash(i * 11 + 2);
+            float base = groundY - dp(26f);
+            float top = base - dp(120f) * sc - bob;
+            float hipY = base - dp(44f) * sc - bob;
+            float stride = (float) Math.sin(ph) * dp(12f) * sc;
+            limb.setColor(body);
+            c.drawLine(mx, hipY, mx + stride, base, limb);
+            c.drawLine(mx, hipY, mx - stride, base, limb);
+            float hx = mx + dp(9f) * sc;
+            float hy = top + dp(12f) * sc;
+            paint.setColor(rim);
+            c.drawRoundRect(mx - dp(14f) * sc, top + dp(22f) * sc, mx + dp(18f) * sc, hipY + dp(4f),
+                    dp(12f) * sc, dp(12f) * sc, paint);
+            c.drawCircle(hx + dp(2f), hy - dp(2f), dp(13f) * sc, paint);
+            paint.setColor(body);
+            c.drawRoundRect(mx - dp(16f) * sc, top + dp(24f) * sc, mx + dp(16f) * sc, hipY + dp(6f),
+                    dp(12f) * sc, dp(12f) * sc, paint);
+            c.drawCircle(hx, hy, dp(13f) * sc, paint);
+            float ay = top + dp(38f) * sc;
+            float sw = (float) Math.sin(ph * 0.5f + i) * dp(6f);
+            c.drawLine(mx + dp(4f) * sc, ay, mx + dp(50f) * sc, ay - dp(6f) + sw, limb);
+            c.drawLine(mx - dp(4f) * sc, ay + dp(6f) * sc, mx + dp(40f) * sc, ay + dp(6f) - sw, limb);
+            float ex = hx + dp(5f) * sc;
+            float ey = hy - dp(2f) * sc;
+            paint.setColor(0xFFB02424);
+            c.drawCircle(ex, ey, dp(2.4f), paint);
+            if (eyeCount < eyeX.length) {
+                eyeX[eyeCount] = ex;
+                eyeY[eyeCount] = ey;
+                eyeCount++;
+            }
+        }
+    }
+
+    /**
+     * The brute, with its two beats played as animation: the wind-up as anticipation (it rears back,
+     * sinks into a crouch, paws the ground, steams and trembles harder as the charge nears) and the
+     * charge as action (stretched forward, every footfall shaking the ground, streaks off its back),
+     * with a launch and an impact that each hold the frame.
+     */
+    private void drawBrute(Canvas c, float youX, float hordeX, float groundY, float hs, float bruteSpeed,
+                           float vdt) {
+        float lead = (float) bruteLead;
+        float bruteX = youX - behind(Math.max(0f, dispGap - lead)) - dp(70f) * (1f - clamp01(lead / 3f));
+        float windK = windK();
+        if (bruteState == 1) {
+            bruteX += (float) Math.sin(sessionSeconds * 55) * dp(4f) * windK;
+            figSX = 1f + 0.10f * windK;
+            figSY = 1f - 0.12f * windK;
+            figLean = -0.32f * windK;
+            bruteFxAccum += vdt;
+            if (bruteFxAccum > 0.4f - 0.2f * windK) {
+                bruteFxAccum = 0f;
+                dust.burst(bruteX + dp(26f), groundY, 7, dp(110f), 0.5f, dp(3.5f), 0xAA6B5A3A, true);
+                smoke.spawn(bruteX + dp(30f), groundY - dp(205f), -dp(20f), -dp(40f), 0.9f, dp(10f),
+                        0x66C8D0DA, false);
+                shake.kick(dp(1.5f + 2.5f * windK));
+            }
+        } else if (bruteState == 2) {
+            float launchK = (float) Math.exp(-(sessionSeconds - launchAt) * 4.0);
+            figSX = 1.05f + 0.12f * launchK;
+            figSY = 0.96f - 0.08f * launchK;
+            figLean = 0.18f;
+            drawStreaks(c, bruteX - dp(20f), groundY - dp(220f), groundY - dp(40f), 1f, 0xFFFF6A4A);
+            float fs = (float) Math.sin(bruteStride * 1.25f);
+            if (vdt > 0f && (fs >= 0f) != (bruteFootPrev >= 0f)) {
+                dust.burst(bruteX, groundY, 8, dp(130f), 0.55f, dp(4f), 0xB06B5A3A, true);
+                shake.kick(dp(3.5f));
+            }
+            bruteFootPrev = fs;
+        }
+        if (bruteLaunchPending) {
+            bruteLaunchPending = false;
+            launchAt = sessionSeconds;
+            dust.burst(bruteX, groundY - dp(10f), 30, dp(260f), 0.8f, dp(5f), 0xC06B5A3A, true);
+            ring(bruteX, groundY, dp(320f), 0.5f, 0xFFFF5A3A, true);
+            shake.kick(dp(9f));
+            hitStop = Math.max(hitStop, 0.05f);
+        }
+        if (bruteImpactPending) {
+            bruteImpactPending = false;
+            sparks.burst(bruteX + dp(40f), groundY - dp(100f), 30, dp(240f), 0.7f, dp(3.5f), 0xFFFFE0B0, true);
+            ring(bruteX + dp(40f), groundY, dp(360f), 0.55f, 0xFFFF3A3A, true);
+            shake.kick(dp(14f));
+            hitStop = Math.max(hitStop, 0.08f);
+            rollV += 70f;
+        }
+        if (bruteState == 1 || bruteState == 2) {
+            // Radius quantised to five steps: Fx.glow caches by radius.
+            float q = Math.round(windK * 4f) / 4f;
+            float pulse = 0.5f + 0.5f * (float) Math.sin(sessionSeconds * (6 + 10 * windK));
+            float r = bruteState == 2 ? dp(150f) : dp(100f) * (1f + 0.6f * q);
+            Fx.glow(c, bruteX, groundY - dp(100f), r, ((int) (60 + 60 * pulse) << 24) | 0xFF2A1A);
+        }
+        drawFigure(c, bruteX, groundY, 0xFF4A3A5A, bruteSpeed, bruteStride * 1.25f, K_BRUTE, bruteState == 1);
+        resetFig();
+        if (bubbleWho == WHO_BRUTE) {
+            spkX = bruteX;
+            spkY = groundY - 46f * FIGURE_SCALE * 1.5f * dp(1f);
+        }
+    }
+
+    /**
+     * The fastest layer, in screen space in front of everything: tall grass combed back by your
+     * speed, big headstones, leaning posts and now and then a dead tree whipping past the lens. At
+     * about five times the road's speed it is what makes the run feel like a run.
+     */
+    private void drawForeground(Canvas c, float w, float h, float z) {
+        if (stoneShape[0] == null) {
+            return;
+        }
+        float gapF = dp(320f);
+        double off = sessionMeters * (w / 90f) * 5.5 * z;
+        float o = (float) (off % gapF);
+        int k0 = (int) Math.floor(off / gapF);
+        float t = (float) sessionSeconds;
+        float bend = Math.min(1f, boat.value() / 4.5f);
+        for (int j = -1; ; j++) {
+            float x = j * gapF - o;
+            if (x > w + gapF) {
+                break;
+            }
+            int k = k0 + j;
+            float hv = hash(k * 83 + 7);
+            if (hv < 0.42f) {
+                continue;
+            }
+            float fx = x + hash(k * 89 + 1) * gapF * 0.6f;
+            if (hv < 0.64f) {
+                limb.setColor(0xFF03060A);
+                limb.setStrokeWidth(dp(7f));
+                float hgt = dp(80f) + hash(k * 97 + 3) * dp(70f);
+                float sway = (float) Math.sin(t * 1.7f + k) * dp(8f) - bend * dp(26f);
+                for (int b = 0; b < 7; b++) {
+                    float bx = fx + (b - 3) * dp(9f);
+                    float bh = hgt * (0.6f + 0.4f * hash(k * 7 + b * 3));
+                    c.drawLine(bx, h + dp(6f), bx + (b - 3) * dp(5f) + sway, h + dp(6f) - bh, limb);
+                }
+            } else if (hv < 0.82f) {
+                int type = Math.min(3, (int) (hash(k * 101) * 4));
+                float sc = 3.0f + hash(k * 103) * 0.8f;
+                c.save();
+                c.translate(fx, h + dp(26f));
+                c.rotate((hash(k * 107) - 0.5f) * 18f);
+                c.scale(sc, sc);
+                c.translate(dp(1.5f), -dp(1f));
+                paint.setColor(0xFF161E2C);
+                c.drawPath(stoneShape[type], paint);
+                c.translate(-dp(1.5f), dp(1f));
+                paint.setColor(0xFF04070B);
+                c.drawPath(stoneShape[type], paint);
+                c.restore();
+            } else if (hv < 0.94f) {
+                c.save();
+                c.translate(fx, h + dp(20f));
+                c.rotate((hash(k * 113) - 0.5f) * 14f);
+                paint.setColor(0xFF04070B);
+                c.drawRect(-dp(10f), -dp(175f), dp(10f), 0, paint);
+                paint.setColor(0xFF1A2232);
+                c.drawRect(dp(5f), -dp(175f), dp(10f), 0, paint);
+                c.restore();
+            } else {
+                c.save();
+                c.translate(fx, h + dp(70f));
+                float sc = 2.1f;
+                c.scale(hash(k * 117) < 0.5f ? -sc : sc, sc);
+                paint.setColor(0xFF03060A);
+                c.drawPath(treeShape[Math.min(2, (int) (hash(k * 109) * 3))], paint);
+                c.restore();
+            }
+        }
     }
 
     /* ---------- 3.25.0 graphics: helpers ---------- */
@@ -3274,6 +4027,28 @@ final class ZombieRunGame extends GameView {
         float t = (float) sessionSeconds;
         float lam = kind == K_YOU ? (float) limp : 0f;
         final float pi = (float) Math.PI;
+        // 3.26.0: the rower's drive, felt only by the runner.
+        float dv = kind == K_YOU ? figDrive : 0f;
+        fistR = 0f;
+
+        // 3.26.0: size, squash-and-stretch and a fall, as one transform about the feet, so every
+        // limb below is drawn exactly as before. The lamp and the eyes are mapped back out of it.
+        float fsx = figSize * figSX;
+        float fsy = figSize * figSY;
+        figX0 = x;
+        figY0 = groundY;
+        figKX = fsx;
+        figKY = fsy;
+        double rotRad = Math.toRadians(figRot);
+        figCos = (float) Math.cos(rotRad);
+        figSin = (float) Math.sin(rotRad);
+        c.save();
+        if (fsx != 1f || fsy != 1f || figRot != 0f) {
+            c.translate(x, groundY);
+            c.rotate(figRot);
+            c.scale(fsx, fsy);
+            c.translate(-x, -groundY);
+        }
 
         // Gait, in figure units; angles in radians from straight down, forward positive.
         float l1;
@@ -3325,22 +4100,34 @@ final class ZombieRunGame extends GameView {
             armA = 0f;
             upper = 10f;
             fore = 10.5f;
-            armW = 5.2f;
+            armW = 6.2f;   // 3.26.0 round 2: arms with mass
             farAmp = 1f;
         } else {
+            // The drive (dv) is the push-off: a longer, bounding stride, a harder arm drive and a
+            // forward lean, all easing back through the recovery.
             float amp = moving ? Math.max(0.35f, Math.min(1f, 0.35f + speed / 5f)) : 0f;
             l1 = 10.5f;
             l2 = 10.5f;
             legW = 4.2f;
-            thighA = moving ? 0.62f * amp : 0.05f;
+            thighA = moving ? 0.62f * amp * (1f + 0.3f * dv) : 0.05f;
             flexBase = 0.12f;
-            flexSwing = 1.5f * amp;
-            lean = 0.05f + 0.26f * amp;
-            armA = 0.85f * amp;
+            flexSwing = 1.5f * amp * (1f + 0.2f * dv);
+            lean = 0.05f + 0.26f * amp + (moving ? 0.24f * dv : 0f);
+            armA = 0.85f * amp * (1f + 0.45f * dv);
             upper = 8f;
             fore = 7.5f;
             armW = 3.3f;
             farAmp = 1f;
+        }
+
+        lean += figLean;
+        if (kind == K_WALKER && figShield) {
+            lean -= 0.32f;   // reeling back from the flare
+        }
+        if (kind == K_WALKER) {
+            // Reaching for you lengthens the arms a touch.
+            upper *= 1f + 0.12f * figReach;
+            fore *= 1f + 0.12f * figReach;
         }
 
         // Legs. The near leg carries the bite: it barely swings, and you drop onto it every step.
@@ -3373,7 +4160,9 @@ final class ZombieRunGame extends GameView {
         // Gated on movement: phaseIn comes from distance, so a stopped rower would freeze mid-drop.
         float hop = lam > 0 && moving ? Math.max(0f, (float) Math.sin(phaseIn)) * 4f * lam : 0f;
         float breathe = moving ? 0f : (float) Math.sin(t * 2.2f + phaseIn) * 0.25f;
-        float hipY = groundY - (Math.max(ftAy, ftBy) - hop - breathe) * s;
+        // On the drive you bound: airborne at mid-stride.
+        float bound = kind == K_YOU && moving ? Math.abs((float) Math.sin(phaseIn)) * 2.6f * dv : 0f;
+        float hipY = groundY - (Math.max(ftAy, ftBy) - hop - breathe + bound) * s;
 
         int cloth;
         int skin;
@@ -3405,6 +4194,13 @@ final class ZombieRunGame extends GameView {
             legCol = 0xFF2A2430;
             hair = 0xFF223322;
         }
+        if (figShade != 1f) {
+            // The back row, further off in the dark.
+            cloth = tone(cloth, figShade);
+            skin = tone(skin, figShade);
+            legCol = tone(legCol, figShade);
+            hair = tone(hair, figShade);
+        }
 
         // Contact shadow.
         float shW = (kind == K_BRUTE ? 9f : 7f) * s;
@@ -3431,19 +4227,53 @@ final class ZombieRunGame extends GameView {
                 uF = 1.2f + 1.3f * (0.5f + 0.5f * (float) Math.sin(t * 9 + phaseIn + 1.6f));
                 fN = uN + 0.35f;
                 fF = uF + 0.35f;
+            } else if (figShield) {
+                // Blinded by the flare: forearms thrown over the eyes.
+                float tw = (float) Math.sin(t * 20 + phaseIn) * 0.06f;
+                uN = 2.45f + tw;
+                fN = 3.8f;
+                uF = 2.3f - tw;
+                fF = 3.65f;
             } else {
-                uN = 1.42f + 0.10f * (float) Math.sin(t * 2f + phaseIn);
-                fN = uN - 0.12f + 0.08f * (float) Math.sin(t * 2.6f + phaseIn);
-                uF = 1.30f + 0.10f * (float) Math.sin(t * 2.2f + phaseIn + 1f);
-                fF = uF - 0.05f;
+                // Arms out in front, rising and clawing harder the closer you are.
+                float rch = figReach;
+                float claw = (float) Math.sin(t * 7f + phaseIn * 1.3f) * 0.24f * rch;
+                uN = 1.42f + 0.25f * rch + 0.10f * (float) Math.sin(t * 2f + phaseIn);
+                fN = uN - 0.12f + claw + 0.08f * (float) Math.sin(t * 2.6f + phaseIn);
+                uF = 1.30f + 0.22f * rch + 0.10f * (float) Math.sin(t * 2.2f + phaseIn + 1f);
+                fF = uF - 0.05f - claw;
             }
         } else if (kind == K_BRUTE) {
             if (wave) {
-                float jolt = (float) Math.sin(t * 30) * 0.08f;
-                uN = pi - 0.3f + jolt;
-                fN = uN + 0.25f;
-                uF = pi - 0.45f - jolt;
-                fF = uF + 0.3f;
+                // 3.26.0 round 2: the wind-up. Upper arms swing up and BACK past the head, elbows
+                // bent, forearms folded forward so both fists are cocked over the skull - a double
+                // hammer about to come down. It coils further as the charge nears.
+                float wk = 0.35f + 0.65f * windK();
+                float jolt = (float) Math.sin(t * 30) * 0.4f * s * (0.5f + wk);
+                armW *= 1.1f;
+                upper *= 0.9f;
+                fore *= 0.85f;
+                // Shoulders hunched up around the neck.
+                shY -= 1.8f * s * wk;
+                topY -= 0.6f * s * wk;
+                // Round 3: where the head will be (same sums as the head code below), so the fists
+                // can be aimed at points clearly ABOVE it with daylight between, rather than left
+                // to fixed angles that, with the lean, parked them on the skull.
+                float bhr = headUnits(K_BRUTE) * s;
+                float btilt = lean * 1.25f + 0.12f;
+                float bneck = (2.4f * s + bhr * 0.55f) * 0.7f;
+                float bhx = topX + (float) Math.sin(btilt) * bneck;
+                float bhy = topY - (float) Math.cos(btilt) * bneck;
+                fistR = Math.min(armW * s * 0.6f, bhr * 0.72f);
+                float clear = bhr + fistR + 1.6f * s + 1.2f * s * wk;   // head top, the gap, the fist
+                ikArm(shX, shY, bhx + bhr * (0.55f - 0.55f * wk) + jolt, bhy - clear,
+                        upper * s, fore * s);
+                uN = ikU;
+                fN = ikF;
+                ikArm(shX, shY, bhx - bhr * (0.7f + 0.4f * wk) - jolt, bhy - clear + 0.8f * s,
+                        upper * s, fore * s);
+                uF = ikU;
+                fF = ikF;
             } else if (charge) {
                 uN = -0.45f;
                 fN = -0.2f;
@@ -3470,7 +4300,11 @@ final class ZombieRunGame extends GameView {
 
         // Far arm, far leg: in shadow.
         int sleeve = kind == K_BRUTE ? skin : cloth;
-        arm(c, shX, shY, uF, fF, upper * s, fore * s, armW * s, tone(sleeve, 0.66f), tone(skin, 0.66f), zombie);
+        arm(c, shX, shY, uF, fF, upper * s, fore * s, armW * s, tone(sleeve, 0.66f), tone(skin, 0.66f),
+                zombie && kind != K_BRUTE);
+        if (kind == K_BRUTE) {
+            bruteFist(c, armW * s, tone(skin, 0.66f));
+        }
         if (kind == K_SURVIVOR && wave) {
             // The lighter they hold up.
             Fx.glow(c, handX, handY - dp(4f), dp(22f), 0xAAFFC45A);
@@ -3536,10 +4370,24 @@ final class ZombieRunGame extends GameView {
             paint.setAlpha(255);
         }
 
+        // Round 3: winding up, both arms go BEHIND the head - the fists are cocked above and behind
+        // it, so the head must read in front of them, not be crossed by a forearm.
+        boolean armsBehind = kind == K_BRUTE && wave;
+        if (armsBehind) {
+            arm(c, shX, shY, uN, fN, upper * s, fore * s, armW * s, sleeve, skin, false);
+            bruteFist(c, armW * s, skin);
+        }
+
         // Neck and head.
         float hr = headUnits(kind) * s;
         float tilt = zombie ? lean * 1.25f + 0.12f : lean * 0.7f;
+        if (kind == K_WALKER) {
+            tilt += 0.16f * (float) Math.sin(t * 1.6f + phaseIn * 0.7f);   // the head lolls
+        }
         float neck = (kind == K_BRUTE ? 2.4f : 3.4f) * s + hr * 0.55f;
+        if (kind == K_BRUTE && wave) {
+            neck *= 0.7f;   // head sunk between the raised shoulders
+        }
         float hcx = topX + (float) Math.sin(tilt) * neck;
         float hcy = topY - (float) Math.cos(tilt) * neck;
         limb.setStrokeWidth((kind == K_BRUTE ? 4.4f : 2.6f) * s);
@@ -3572,20 +4420,45 @@ final class ZombieRunGame extends GameView {
                 limb.setColor(hair);
                 c.drawLine(0.05f * hr, -0.48f * hr, 0.95f * hr, -0.32f * hr, limb);
             }
+            boolean roar = kind == K_BRUTE && wave;
+            if (kind == K_BRUTE) {
+                // A dark rim, so the head reads as its own shape against the arms and fists.
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(Math.max(dp(2f), 0.1f * hr));
+                paint.setColor(0xFF14200F);
+                c.drawCircle(0, 0, hr, paint);
+                paint.setStyle(Paint.Style.FILL);
+            }
             // A sunken socket with the eye a hot red point in it, the far eye dimmer.
             paint.setColor(0xD0141A12);
             c.drawOval(0.2f * hr, -0.4f * hr, 0.88f * hr, 0.1f * hr, paint);
             paint.setColor(0xFFFF3B3B);
-            c.drawCircle(0.56f * hr, -0.15f * hr, 0.17f * hr, paint);
-            paint.setColor(0xAAB02020);
-            c.drawCircle(0.04f * hr, -0.17f * hr, 0.1f * hr, paint);
+            c.drawCircle(0.56f * hr, -0.15f * hr, (roar ? 0.2f : 0.17f) * hr, paint);
+            if (roar) {
+                // Both eyes blazing under one furious brow.
+                paint.setColor(0xD0141A12);
+                c.drawOval(-0.24f * hr, -0.38f * hr, 0.26f * hr, 0.06f * hr, paint);
+                paint.setColor(0xFFFF3B3B);
+                c.drawCircle(0.02f * hr, -0.15f * hr, 0.16f * hr, paint);
+                limb.setStrokeWidth(0.16f * hr);
+                limb.setColor(0xFF1A2416);
+                c.drawLine(-0.3f * hr, -0.52f * hr, 0.3f * hr, -0.3f * hr, limb);
+                c.drawLine(0.3f * hr, -0.3f * hr, 0.92f * hr, -0.5f * hr, limb);
+            } else {
+                paint.setColor(0xAAB02020);
+                c.drawCircle(0.04f * hr, -0.17f * hr, 0.1f * hr, paint);
+            }
             // The jaw hanging open.
             paint.setColor(0xFF2A1414);
-            c.drawOval(0.34f * hr, 0.3f * hr, 0.98f * hr, 0.74f * hr, paint);
+            c.drawOval(0.34f * hr, 0.3f * hr, 0.98f * hr, (kind == K_BRUTE && wave ? 1.05f : 0.74f) * hr, paint);
             paint.setColor(0xFFEDE6C8);
             c.drawRect(0.46f * hr, 0.3f * hr, 0.6f * hr, 0.44f * hr, paint);
             if (kind == K_BRUTE) {
                 c.drawRect(0.72f * hr, 0.3f * hr, 0.86f * hr, 0.44f * hr, paint);
+            }
+            if (figShade != 1f) {
+                paint.setColor(((int) ((1f - figShade) * 220)) << 24);
+                c.drawCircle(0, 0, hr * 1.04f, paint);
             }
         } else {
             paint.setColor(hair);
@@ -3617,23 +4490,86 @@ final class ZombieRunGame extends GameView {
         }
         c.restore();
         if (kind == K_YOU) {
-            lampX = hcx + 0.98f * hr;
-            lampY = hcy - 0.44f * hr;
-            Fx.glow(c, lampX, lampY, dp(18f), 0xC0FFF0C0);
+            float lx = hcx + 0.98f * hr;
+            float ly = hcy - 0.44f * hr;
+            Fx.glow(c, lx, ly, dp(18f), 0xC0FFF0C0);
+            lampX = figMapX(lx, ly);
+            lampY = figMapY(lx, ly);
         }
         if (zombie) {
             float ex = hcx + 0.56f * hr;
             float ey = hcy - 0.15f * hr;
             Fx.glow(c, ex, ey, dp(12f), 0x70FF2A2A);
             if (eyeCount < eyeX.length) {
-                eyeX[eyeCount] = ex;
-                eyeY[eyeCount] = ey;
+                eyeX[eyeCount] = figMapX(ex, ey);
+                eyeY[eyeCount] = figMapY(ex, ey);
                 eyeCount++;
             }
         }
 
         // Near arm last, over everything.
-        arm(c, shX, shY, uN, fN, upper * s, fore * s, armW * s, sleeve, skin, zombie);
+        if (!armsBehind) {
+            arm(c, shX, shY, uN, fN, upper * s, fore * s, armW * s, sleeve, skin, zombie && kind != K_BRUTE);
+            if (kind == K_BRUTE) {
+                bruteFist(c, armW * s, skin);
+            }
+        }
+        c.restore();
+    }
+
+    /* Where the last arm() put its elbow. */
+    private float elbowX;
+    private float elbowY;
+
+    /** Fist radius for the brute; set by the wind-up pose, otherwise from the arm width. */
+    private float fistR;
+    private float ikU;
+    private float ikF;
+
+    /**
+     * Two-bone reach from a shoulder to a target, elbow bent backward. Angles are in drawFigure's
+     * convention (from straight down, forward positive), written to {@link #ikU} and {@link #ikF}.
+     */
+    private void ikArm(float sx, float sy, float tx, float ty, float l1, float l2) {
+        float dx = tx - sx;
+        float dy = ty - sy;
+        float d = (float) Math.sqrt(dx * dx + dy * dy);
+        d = Math.max(Math.abs(l1 - l2) + 0.01f, Math.min(l1 + l2 - 0.01f, d));
+        float base = (float) Math.atan2(dx, dy);
+        float cosA = (l1 * l1 + d * d - l2 * l2) / (2f * l1 * d);
+        ikU = base + (float) Math.acos(Math.max(-1f, Math.min(1f, cosA)));
+        float ex = sx + (float) Math.sin(ikU) * l1;
+        float ey = sy + (float) Math.cos(ikU) * l1;
+        ikF = (float) Math.atan2(tx - ex, ty - ey);
+    }
+
+    /**
+     * The brute's hands are fists, not claws: a knuckled ball with a dark rim so it never merges with
+     * the head, smaller than the head, and a bulge of muscle at the elbow.
+     */
+    private void bruteFist(Canvas c, float w, int skin) {
+        float r = fistR > 0f ? fistR : w * 0.6f;
+        paint.setColor(skin);
+        c.drawCircle(elbowX, elbowY, w * 0.6f, paint);
+        paint.setColor(tone(skin, 0.6f));
+        c.drawCircle(handX + r * 0.1f, handY + r * 0.12f, r * 1.06f, paint);
+        paint.setColor(skin);
+        c.drawCircle(handX, handY, r, paint);
+        paint.setColor(tone(skin, 1.25f));
+        c.drawCircle(handX - r * 0.3f, handY - r * 0.35f, r * 0.3f, paint);
+        limb.setStrokeWidth(Math.max(dp(2f), r * 0.16f));
+        limb.setColor(0xFF14200F);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(Math.max(dp(2f), r * 0.16f));
+        paint.setColor(0xFF14200F);
+        c.drawCircle(handX, handY, r, paint);
+        paint.setStyle(Paint.Style.FILL);
+        // Knuckles: three short creases across the front of the fist.
+        limb.setStrokeWidth(Math.max(dp(1.5f), r * 0.1f));
+        for (int i = -1; i <= 1; i++) {
+            float kx = handX + i * r * 0.42f;
+            c.drawLine(kx, handY - r * 0.1f, kx, handY + r * 0.35f, limb);
+        }
     }
 
     /* Where the last arm() put its hand. */
@@ -3647,6 +4583,8 @@ final class ZombieRunGame extends GameView {
         float ey = sy + (float) Math.cos(u) * upper;
         float hx = ex + (float) Math.sin(f) * fore;
         float hy = ey + (float) Math.cos(f) * fore;
+        elbowX = ex;
+        elbowY = ey;
         limb.setStrokeWidth(w * 0.9f);
         limb.setColor(skin);
         c.drawLine(ex, ey, hx, hy, limb);

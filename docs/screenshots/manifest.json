@@ -12,28 +12,8 @@
     "caption": "Zone Row - the piece as one instrument"
   },
   {
-    "file": "river-explorer-a-river-that-forks-where-you-steer.png",
-    "caption": "River Explorer - a river that forks where you steer"
-  },
-  {
-    "file": "stroke-coach-the-shape-of-your-drive-scored.png",
-    "caption": "Stroke Coach - the shape of your drive, scored"
-  },
-  {
-    "file": "zombie-run-the-horde-is-right-behind-you.png",
-    "caption": "Zombie Run - the horde is right behind you"
-  },
-  {
-    "file": "row-runner-rowing-sets-the-pace-the-runner-jumps-itself.png",
-    "caption": "Row Runner - rowing sets the pace, the runner jumps itself"
-  },
-  {
     "file": "coast-flight-the-california-coast-on-a-real-globe.png",
     "caption": "Coast Flight - the California coast on a real globe"
-  },
-  {
-    "file": "skyline-every-strong-stroke-drops-another-floor.png",
-    "caption": "Skyline - every strong stroke drops another floor"
   },
   {
     "file": "wave-rider-hold-the-pocket-not-the-throttle.png",
@@ -86,5 +66,25 @@
   {
     "file": "collector-change-lanes-by-changing-pace.png",
     "caption": "Collector - change lanes by changing pace"
+  },
+  {
+    "file": "zombie-run-the-horde-is-right-behind-you.png",
+    "caption": "Zombie Run - the horde is right behind you"
+  },
+  {
+    "file": "row-runner-rowing-sets-the-pace-the-runner-jumps-itself.png",
+    "caption": "Row Runner - rowing sets the pace, the runner jumps itself"
+  },
+  {
+    "file": "river-explorer-a-river-that-forks-where-you-steer.png",
+    "caption": "River Explorer - a river that forks where you steer"
+  },
+  {
+    "file": "skyline-every-strong-stroke-drops-another-floor.png",
+    "caption": "Skyline - every strong stroke drops another floor"
+  },
+  {
+    "file": "stroke-coach-the-shape-of-your-drive-scored.png",
+    "caption": "Stroke Coach - the shape of your drive, scored"
   }
 ]

@@ -65,6 +65,17 @@ import java.util.Locale;
  *   and drawn as a third curve on the latest panel, with a live TODAY vs BEST SESSION strip.</li>
  * </ul>
  * The bottom band pages between the consistency map, the skill tree and the report card.
+ *
+ * <p>3.26 animation pass: <b>the stroke is the hero</b>. The stick rower grew from a corner panel
+ * into a full figure on a WaterRower-style erg - ankle, knee, hip, shoulder, elbow, handle, strap -
+ * taking the top left of the screen, with a hollow IDEAL ghost caught at the same instant, driving
+ * for the same time with an even handle speed and recovering at 1:2. Early or late swing and a
+ * rushed or sat-on slide show as the two figures coming apart. The working segment lights up,
+ * brighter the harder the paddle is accelerating; the handle leaves a trail as wide as the effort;
+ * the strap goes taut on the drive and sags on the recovery; the paddle turns in the tank at the
+ * measured rate. The live cue is pinned to the body part it is about and lights when its moment
+ * comes round. Each stroke's score flies from the handle to its card. Every figure, chart, drill,
+ * badge and tab is still drawn and tappable around it; no measurement, score or threshold changed.
  */
 final class StrokeCoachGame extends GameView {
 
@@ -373,6 +384,14 @@ final class StrokeCoachGame extends GameView {
         Arrays.fill(reportShown, 0f);
         page = PAGE_MAP;
         pageAnim = 0f;
+        flyT = -1f;
+        scoreShown = false;
+        scorePop = 0f;
+        captionsDirty = true;
+        metricStroke = null;
+        metricStrokes = -1;
+        celebratedFixes = 0;
+        trailCount = 0;
         Arrays.fill(mapPixels, 0);
         mapDirty = true;
         String saved = bests.getString("coach.best.power");
@@ -498,6 +517,16 @@ final class StrokeCoachGame extends GameView {
         similarity = clamp100(similarity);
         consistency = clamp100(consistency);
         lastScore = 0.4f * similarity + 0.3f * ratioScore + 0.3f * consistency;
+        // Display only: the score leaves the handle and lands on its card.
+        flyText = String.valueOf(Math.round(lastScore));
+        captionsDirty = true;
+        if (!Float.isNaN(heroHandleX) && scoreCardX > 0f) {
+            flyX0 = heroHandleX;
+            flyY0 = heroHandleY;
+            flyT = 0f;
+        } else {
+            landScore();
+        }
 
         scores[scoreHead] = lastScore;
         scoreHead = (scoreHead + 1) % SCORES;
@@ -1236,7 +1265,7 @@ final class StrokeCoachGame extends GameView {
         return (a << 24) | (r << 16) | (g << 8) | b;
     }
 
-    /* ---------- the stick rower ---------- */
+    /* ---------- the hero: your stroke on an erg, against an ideal ghost (3.26 animation pass) ---------- */
 
     private final float[] trace = new float[300];
     private int traceHead;
@@ -1250,16 +1279,140 @@ final class StrokeCoachGame extends GameView {
     private float legs;
     private float back;
     private float arms;
-    private int workingPart;       // 0 legs, 1 back, 2 arms, 3 recovery
+    private int workingPart = 3;   // 0 legs, 1 back, 2 arms, 3 recovery
     // Joint solver output.
     private float jx;
     private float jy;
 
+    // The IDEAL ghost: caught at the same instant as you, driven for as long as your own last drive
+    // took, with a textbook even handle speed (peak in the middle of the drive, inside the 30-55%
+    // band), legs-back-arms, and the 1:2 recovery the coach aims at. Nothing about it is measured;
+    // everything about the figure in front of it is.
+    private boolean ghostInDrive;
+    private float ghostClock;
+    private float gLegs;
+    private float gBack;
+    private float gArms;
+    private float ghostLift;
+
+    /** Live drive effort 0..1: how far the paddle is accelerating above its own recent pace. */
+    private float effort;
+    private float catchFlash;
+    private float finishFlash;
+    private float phasePop;
+    private int shownPart = 3;
+    /** Eased highlight per segment (legs, back, arms), so the light travels along the body. */
+    private final float[] segHi = new float[3];
+    private float slack = 1f;
+    private float lift;
+    private float idle = 1f;
+    private double paddleAngle;
+    private float rateShown;
+    private float wavePhase;
+
+    // Machine and body, in units of about a centimetre: floor at y = 0, y up, ankle at x = 0.
+    // The rower faces the tank (to the left); the seat runs away from it along the rail.
+    private static final float VIEW_L = -120f;
+    private static final float VIEW_R = 140f;
     /**
-     * Places a joint between two points with two equal segments of {@code len}, bending toward the
-     * side given by {@code up} (true: above the line in screen terms). Writes {@link #jx}/{@link #jy}.
+     * Top of the framed view. The head tops out near 130 and the ghost's IDEAL tag sits above its
+     * head, so 142 leaves headroom under the title row (round 2: at 131 the head and the tag
+     * reached the header at the catch and finish). The figure draws at about 92% of before.
      */
-    private void joint(float ax, float ay, float bx, float by, float len, boolean up) {
+    private static final float VIEW_T = 142f;
+    private static final float VIEW_B = -4f;
+    private static final float ANKLE_X = 0f;
+    private static final float ANKLE_Y = 44f;
+    private static final float HIP_Y = 52f;
+    private static final float THIGH = 43f;
+    private static final float TORSO = 52f;
+    private static final float ARM = 31f;
+    private static final float REACH = 61.7f;
+    private static final float CATCH_HIP_X = 30f;
+    private static final float FINISH_HIP_X = 84f;
+    private static final float HANDLE_CATCH_Y = 50f;
+    private static final float HANDLE_FINISH_Y = 66f;
+    private static final float RAIL_TOP = 40f;
+    private static final float PULLEY_X = -50f;
+    private static final float PULLEY_Y = 53f;
+    private static final float TANK_L = -112f;
+    private static final float TANK_R = -56f;
+    private static final float TANK_AXIS = -84f;
+
+    // Pose slots.
+    private static final int HIP_X = 0;
+    private static final int HIP_Yi = 1;
+    private static final int KNEE_X = 2;
+    private static final int KNEE_Y = 3;
+    private static final int SH_X = 4;
+    private static final int SH_Y = 5;
+    private static final int EL_X = 6;
+    private static final int EL_Y = 7;
+    private static final int HD_X = 8;
+    private static final int HD_Y = 9;
+    private static final int HEAD_X = 10;
+    private static final int HEAD_Y = 11;
+    private final float[] you = new float[12];
+    private final float[] ideal = new float[12];
+
+    // The handle's path through the last two and a half seconds, its width the effort at the time.
+    private static final int TRAIL = 80;
+    private final float[] trailX = new float[TRAIL];
+    private final float[] trailY = new float[TRAIL];
+    private final float[] trailE = new float[TRAIL];
+    private final boolean[] trailDrive = new boolean[TRAIL];
+    private int trailHead;
+    private int trailCount;
+    private float trailClock;
+
+    // Bubbles churned round the tank by the paddle.
+    private static final int BUBBLES = 14;
+    private final float[] bubX = new float[BUBBLES];
+    private final float[] bubY = new float[BUBBLES];
+    private final float[] bubR = new float[BUBBLES];
+
+    // Screen mapping of the hero, set every frame.
+    private float hOx;
+    private float hOy;
+    private float hU = 1f;
+    private float heroHandleX = Float.NaN;
+    private float heroHandleY;
+    private final Path ghostPath = new Path();
+    private int celebratedFixes;
+
+    // The score flies from the handle to its card when a stroke is scored.
+    private float flyT = -1f;
+    private float flyX0;
+    private float flyY0;
+    private float scoreCardX;
+    private float scoreCardY;
+    private float shownScore;
+    private boolean scoreShown;
+    private String shownScoreText = "--";
+    private String flyText = "";
+    private float scorePop;
+
+    // Cached text, rebuilt only when what it shows changes.
+    private float pacedDrive = -1f;
+    private float pacedRec = -1f;
+    private String pacedText = "";
+    private String youRatioText = "";
+    private int reachShownPct = -1;
+    private String reachText = "";
+
+    private float sx(float x) {
+        return hOx + x * hU;
+    }
+
+    private float sy(float y) {
+        return hOy - y * hU;
+    }
+
+    /**
+     * Places a joint between two points with two equal segments of {@code len}, in y-up machine
+     * units, bending to the upper side of the line when {@code upward}. Writes {@link #jx}/{@link #jy}.
+     */
+    private void bend(float ax, float ay, float bx, float by, float len, boolean upward) {
         float dx = bx - ax;
         float dy = by - ay;
         float d = (float) Math.sqrt(dx * dx + dy * dy);
@@ -1273,7 +1426,7 @@ final class StrokeCoachGame extends GameView {
         float h = (float) Math.sqrt(len * len - d * d / 4f);
         float nx = -dy / d;
         float ny = dx / d;
-        if ((ny < 0) != up) {
+        if ((ny > 0) != upward) {
             nx = -nx;
             ny = -ny;
         }
@@ -1282,9 +1435,46 @@ final class StrokeCoachGame extends GameView {
     }
 
     /**
-     * Updates legs/back/arms from the live paddle, paced by the rower's own last stroke: the drive
-     * lasts as long as their last drive did and the handle travels as their paddle actually turned;
-     * the recovery unwinds arms, then body, then slide, over their real recovery time.
+     * One pose from the three phase values. Legs slide the seat, the back swings the torso from
+     * 28 degrees forward to 22 back, the arms draw the handle from straight to the lower ribs.
+     * {@code reachFrac} below 1 keeps the seat from coming all the way up the slide at the catch.
+     */
+    private void pose(float lg, float bk, float am, float reachFrac, float handleLift, float breathe, float[] o) {
+        float legE = (1f - reachFrac) * 0.6f + reachFrac * lg;
+        float hipX = CATCH_HIP_X + (FINISH_HIP_X - CATCH_HIP_X) * legE;
+        o[HIP_X] = hipX;
+        o[HIP_Yi] = HIP_Y;
+        bend(hipX, HIP_Y, ANKLE_X, ANKLE_Y, THIGH, true);
+        o[KNEE_X] = jx;
+        o[KNEE_Y] = jy;
+        double lean = Math.toRadians(-28 + 50 * bk + breathe);
+        float sl = (float) Math.sin(lean);
+        float cl = (float) Math.cos(lean);
+        float shX = hipX + sl * TORSO;
+        float shY = HIP_Y + cl * TORSO;
+        o[SH_X] = shX;
+        o[SH_Y] = shY;
+        float hy = HANDLE_CATCH_Y + (HANDLE_FINISH_Y - HANDLE_CATCH_Y) * smooth(0.3f * bk + 0.7f * am) + handleLift;
+        float dy = hy - shY;
+        float straightX = shX - (float) Math.sqrt(Math.max(0f, REACH * REACH - dy * dy));
+        float frontX = hipX + (hy - HIP_Y) / Math.max(1f, shY - HIP_Y) * (shX - hipX) - 10f;
+        float hx = straightX + (frontX - straightX) * am;
+        o[HD_X] = hx;
+        o[HD_Y] = hy;
+        bend(shX, shY, hx, hy, ARM, false);
+        o[EL_X] = jx;
+        o[EL_Y] = jy;
+        // Head on the neck, carried a little forward of the torso line.
+        o[HEAD_X] = shX + sl * 16f - cl * 2.5f;
+        o[HEAD_Y] = shY + cl * 16f + sl * 2.5f;
+    }
+
+    /**
+     * Steps both figures. Yours: legs/back/arms from the live paddle, paced by your own last stroke -
+     * the drive lasts as long as your last drive did, and the handle travels as your paddle actually
+     * turned; the recovery unwinds arms, body, slide over your real recovery time. The ghost is
+     * caught at the same moment and runs the same drive time with an even handle speed and a 1:2
+     * recovery, so any difference between the two is your timing.
      */
     private void stepFigure(float dt) {
         double rate = status != null ? status.meter.paddleRate : 0;
@@ -1295,11 +1485,18 @@ final class StrokeCoachGame extends GameView {
         if (driveNow != inDrive) {
             inDrive = driveNow;
             phaseClock = 0f;
+            if (inDrive) {
+                catchFlash = 1f;
+                ghostInDrive = true;
+                ghostClock = 0f;
+            } else {
+                finishFlash = 1f;
+            }
         }
         phaseClock += dt;
+        float driveDur = lastDriveSec > 0 ? Math.max(0.4f, Math.min(1.6f, lastDriveSec)) : 0.8f;
         if (inDrive) {
-            float dur = lastDriveSec > 0 ? Math.max(0.4f, Math.min(1.6f, lastDriveSec)) : 0.8f;
-            float p = clamp01(phaseClock / dur);
+            float p = clamp01(phaseClock / driveDur);
             float t = hasTravel ? sample(travel, p) : smooth(p);
             legs = Math.max(legs, smooth(t / 0.55f));
             back = Math.max(back, smooth((t - 0.3f) / 0.4f));
@@ -1313,211 +1510,863 @@ final class StrokeCoachGame extends GameView {
             legs = Math.min(legs, 1f - smooth((q - 0.4f) / 0.6f));
             workingPart = 3;
         }
+
+        // The ghost, on the ideal clock.
+        ghostClock += dt;
+        if (ghostInDrive && ghostClock >= driveDur) {
+            ghostInDrive = false;
+            ghostClock -= driveDur;
+        }
+        if (ghostInDrive) {
+            float t = smooth(clamp01(ghostClock / driveDur));
+            gLegs = Math.max(gLegs, smooth(t / 0.55f));
+            gBack = Math.max(gBack, smooth((t - 0.3f) / 0.4f));
+            gArms = Math.max(gArms, smooth((t - 0.62f) / 0.38f));
+        } else {
+            float q = clamp01(ghostClock / (2f * driveDur));
+            gArms = Math.min(gArms, 1f - smooth(q / 0.25f));
+            gBack = Math.min(gBack, 1f - smooth((q - 0.15f) / 0.3f));
+            gLegs = Math.min(gLegs, 1f - smooth((q - 0.4f) / 0.6f));
+        }
+
+        // Effort: the paddle accelerating above its own 0.6 s average is the hand pulling. Fast
+        // attack so a hard drive lights the body inside ~100 ms; slower release.
+        float eTarget = inDrive && coachSlowRate > 1 ? clamp01((float) ((rate / coachSlowRate - 1.0) / 0.2)) : 0f;
+        effort += (eTarget - effort) * Math.min(1f, dt * (eTarget > effort ? 22f : 6f));
+        // The strap is taut while you pull and sags as the recovery feeds it back in.
+        float slackTarget = inDrive ? 0f : 1f;
+        slack += (slackTarget - slack) * Math.min(1f, dt * (inDrive ? 16f : 3f));
+        // The hands rise to clear the knees on the way back up the slide.
+        float liftTarget = inDrive ? 0f : 4f * (float) Math.sin(Math.PI * clamp01(legs));
+        lift += (liftTarget - lift) * Math.min(1f, dt * 10f);
+        float gLiftTarget = ghostInDrive ? 0f : 4f * (float) Math.sin(Math.PI * clamp01(gLegs));
+        ghostLift += (gLiftTarget - ghostLift) * Math.min(1f, dt * 10f);
+        // At rest the figure breathes rather than freezing.
+        float idleTarget = rate < 40 && coachDrive < 0.1f ? 1f : 0f;
+        idle += (idleTarget - idle) * Math.min(1f, dt * 1.5f);
+
+        for (int k = 0; k < 3; k++) {
+            float on = workingPart == k ? 1f : 0f;
+            segHi[k] += (on - segHi[k]) * Math.min(1f, dt * (on > segHi[k] ? 16f : 5f));
+        }
+        if (workingPart != shownPart) {
+            shownPart = workingPart;
+            phasePop = 1f;
+        }
+        phasePop = Math.max(0f, phasePop - dt * 3.5f);
+        catchFlash = Math.max(0f, catchFlash - dt * 2.4f);
+        finishFlash = Math.max(0f, finishFlash - dt * 2.4f);
+
+        // The paddle turns at the measured rate; integrated, so a change of pace never jumps it.
+        rateShown += ((float) rate - rateShown) * Math.min(1f, dt * 8f);
+        paddleAngle = (paddleAngle + dt * rateShown * 0.04) % (Math.PI * 2);
+        float rn = clamp01(rateShown / Math.max(1f, traceMax));
+        wavePhase = (wavePhase + dt * (1.5f + 9f * rn)) % 6283.2f;
+        for (int i = 0; i < BUBBLES; i++) {
+            if (bubR[i] <= 0f) {
+                bubX[i] = TANK_L + 4f + (TANK_R - TANK_L - 8f) * ((i * 37) % 100) / 100f;
+                bubY[i] = 6f + (i * 53) % 17;
+                bubR[i] = 0.7f + (i % 3) * 0.35f;
+            }
+            // Front of the tank sweeps right, so the bubbles stream with it and rise.
+            bubX[i] += dt * rn * (18f + i % 4 * 6f);
+            bubY[i] += dt * (1.5f + rn * 9f);
+            if (bubX[i] > TANK_R - 3f) {
+                bubX[i] = TANK_L + 3f;
+            }
+            if (bubY[i] > 24f) {
+                bubY[i] = 6f;
+            }
+        }
     }
 
-    private void drawRower(Canvas c, float l, float t, float r, float b, float dt) {
+    private void drawHero(Canvas c, float l, float t, float r, float b, float dt) {
         stepFigure(dt);
-        glass(c, l, t, r, b, dp(14f));
-        label(c, "YOUR STROKE, PHASE BY PHASE", l + dp(14f), t + dp(20f), 10f, FAINT, Paint.Align.LEFT);
-        String phase = workingPart == 0 ? "LEGS" : workingPart == 1 ? "BACK" : workingPart == 2 ? "ARMS" : "RECOVERY";
-        bold(c, phase, r - dp(14f), t + dp(24f), 16f, workingPart == 3 ? BLUE : ACCENT, Paint.Align.RIGHT);
+        glass(c, l, t, r, b, dp(16f));
 
-        float u = Math.min((r - l) / 300f, (b - t - dp(34f)) / 120f);
-        float cx = (l + r) / 2f;
-        float railY = b - 16 * u;
-        float originX = cx - 90 * u;
-        float footX = originX + 44 * u;
-        float footY = railY - 6 * u;
-        // Reach: a short last stroke keeps the figure from compressing fully at the catch.
         float reach = reachTarget();
         float reachFrac = !Float.isNaN(lastLength) && !Float.isNaN(reach) && reach > 0
                 ? Math.max(0.55f, Math.min(1f, lastLength / reach)) : 1f;
-        float legE = (1f - reachFrac) * 0.6f + reachFrac * legs;
-        if (reachFrac < 1f) {
-            legE = Math.max(legE, (1f - reachFrac) * 0.6f);
+        float breathe = idle * 1.3f * (float) Math.sin(sessionSeconds * 1.7);
+        pose(legs, back, arms, reachFrac, lift, breathe, you);
+        pose(gLegs, gBack, gArms, 1f, ghostLift, breathe, ideal);
+
+        // Header: what this is, the ghost's legend, and the phase you are in right now.
+        bold(c, "YOUR STROKE", l + dp(18f), t + dp(30f), 15f, TEXT, Paint.Align.LEFT);
+        float lx = l + dp(18f) + boldWidth("YOUR STROKE", 15f) + dp(22f);
+        ghostSwatch(c, lx + dp(8f), t + dp(24f), dp(7f));
+        label(c, "IDEAL  ·  legs, back, arms  ·  1:2", lx + dp(22f), t + dp(29f), 10f, DIM, Paint.Align.LEFT);
+        String phase = workingPart == 0 ? "LEGS" : workingPart == 1 ? "BACK" : workingPart == 2 ? "ARMS" : "RECOVERY";
+        int phaseColor = workingPart == 3 ? BLUE : ACCENT;
+        float pop = 1f + 0.28f * phasePop * phasePop;
+        c.save();
+        c.scale(pop, pop, r - dp(18f), t + dp(22f));
+        bold(c, phase, r - dp(18f), t + dp(34f), 26f, phaseColor, Paint.Align.RIGHT);
+        c.restore();
+
+        // Figure area and the machine-unit mapping.
+        float figT = t + dp(46f);
+        float figB = b - dp(90f);
+        float figL = l + dp(12f);
+        float figR = r - dp(12f);
+        float u = Math.min((figR - figL) / (VIEW_R - VIEW_L), (figB - figT) / (VIEW_T - VIEW_B));
+        hU = u;
+        hOx = (figL + figR) / 2f - (VIEW_L + VIEW_R) / 2f * u;
+        hOy = figB + VIEW_B * u;
+
+        // Trail samples, in machine units so they survive any re-layout.
+        trailClock += dt;
+        if (trailClock >= 1f / 32f) {
+            trailClock = 0f;
+            trailX[trailHead] = you[HD_X];
+            trailY[trailHead] = you[HD_Y];
+            trailE[trailHead] = effort;
+            trailDrive[trailHead] = inDrive;
+            trailHead = (trailHead + 1) % TRAIL;
+            trailCount = Math.min(TRAIL, trailCount + 1);
         }
 
-        // Floor: a soft contact shadow under the whole machine, two ovals deep.
+        drawStage(c, l, r, figT, b);
+        drawMachine(c, u);
+        // Your catch against the ideal one, on the rail: a short slide shows as a gap.
+        drawCatchMarks(c, u, reachFrac);
+        drawGhost(c, u);
+        drawYou(c, u);
+        drawTrail(c, u);
+        drawFlashes(c, u);
+        heroHandleX = sx(you[HD_X]);
+        heroHandleY = sy(you[HD_Y]);
+        drawHeroCue(c, l, figT, u);
+        drawHeroStrip(c, l, b - dp(84f), r, b - dp(10f), reachFrac);
+    }
+
+    /** The ghost's legend mark: a hollow ring in its rim colour. */
+    private void ghostSwatch(Canvas c, float x, float y, float rad) {
         paint.setShader(null);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0x26000000);
-        ovalRect.set(originX - 16 * u, railY - 2 * u, originX + 236 * u, railY + 15 * u);
-        c.drawOval(ovalRect, paint);
-        paint.setColor(0x38000000);
-        ovalRect.set(originX - 4 * u, railY + 1 * u, originX + 224 * u, railY + 11 * u);
-        c.drawOval(ovalRect, paint);
+        paint.setColor(GHOST_RIM);
+        c.drawCircle(x, y, rad, paint);
+        paint.setColor(GHOST_FILL);
+        c.drawCircle(x, y, rad - dp(2f), paint);
+    }
 
-        // Rail: a lit metal beam with a highlight on its top face, on two small feet.
-        float railL = footX - 6 * u;
-        float railR = originX + 220 * u;
-        paint.setColor(0xFF1A2332);
-        c.drawRoundRect(railR - 8 * u, railY + 3 * u, railR - 2 * u, railY + 10 * u, u, u, paint);
-        c.drawRoundRect(railL + 30 * u, railY + 3 * u, railL + 36 * u, railY + 10 * u, u, u, paint);
-        c.drawRoundRect(railL, railY, railR, railY + 5 * u, 2 * u, 2 * u,
-                shaded(gradient(GRAD_TWO, 0, railY, 0, railY + 5 * u, 0xFF55657D, 0xFF1F2939, 0)));
-        unshade();
-        paint.setColor(0x55FFFFFF);
-        c.drawRect(railL + 2 * u, railY + 0.5f * u, railR - 2 * u, railY + 1.3f * u, paint);
+    private static final int GHOST_RIM = 0xFF4F6DB8;
+    private static final int GHOST_FILL = 0xFF111B2E;
 
-        // Tank housing and the water tank, lit from the upper left, with the paddle turning in it.
-        float wheelX = originX + 15 * u;
-        float wheelY = railY - 16 * u;
-        c.drawRoundRect(originX, railY - 34 * u, originX + 30 * u, railY + 5 * u, 6 * u, 6 * u,
-                shaded(gradient(GRAD_TWO, originX, 0, originX + 30 * u, 0, 0xFF3D4B62, 0xFF1C2534, 0)));
+    /** Floor, spotlight and the contact shadows that move with the seat. */
+    private void drawStage(Canvas c, float l, float r, float figT, float b) {
+        float floorY = sy(0f);
+        Fx.glow(c, sx(30f), sy(70f), hU * 120f, 0x1435D0BA);
+        // Floor: a lit strip fading away from the machine.
+        c.drawRect(l + dp(8f), floorY, r - dp(8f), floorY + hU * 7f,
+                shaded(gradient(GRAD_TWO, 0, floorY, 0, floorY + hU * 7f, 0x22FFFFFF, 0x00FFFFFF, 0)));
         unshade();
-        c.drawCircle(wheelX, wheelY, 12.5f * u, shaded(gradient(GRAD_RADIAL, wheelX - 4 * u, wheelY - 5 * u,
-                16 * u, 0, 0xFF3FD8C4, 0xFF0C3A40, 0)));
+        c.drawRect(l + dp(8f), floorY - dp(1f), r - dp(8f), floorY,
+                shaded(gradient(GRAD_BAND, l + dp(8f), 0, r - dp(8f), 0, 0x00FFFFFF, 0x30FFFFFF, 0)));
         unshade();
-        double spin = (sessionSeconds * (status != null ? status.meter.paddleRate : 0) * 0.05) % (Math.PI * 2);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeCap(Paint.Cap.ROUND);
-        paint.setStrokeWidth(2 * u);
-        paint.setColor(0xCCE6FFFA);
-        for (int k = 0; k < 2; k++) {
-            double ang = spin + k * Math.PI / 2;
-            float bx = (float) Math.cos(ang) * 9.5f * u;
-            float by = (float) Math.sin(ang) * 9.5f * u;
-            c.drawLine(wheelX - bx, wheelY - by, wheelX + bx, wheelY + by, paint);
-        }
-        paint.setStrokeWidth(2.2f * u);
-        paint.setColor(0xFF6A7A92);
-        c.drawCircle(wheelX, wheelY, 12.5f * u, paint);
-        paint.setStrokeWidth(1.4f * u);
-        paint.setColor(0x80FFFFFF);
-        arcRect.set(wheelX - 10 * u, wheelY - 10 * u, wheelX + 10 * u, wheelY + 10 * u);
-        c.drawArc(arcRect, 200f, 60f, false, paint);
-        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setShader(null);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0xFFE6FFFA);
-        c.drawCircle(wheelX, wheelY, 2 * u, paint);
-        // Foot stretcher.
-        paint.setColor(0xFF3A475C);
-        c.drawRoundRect(footX - 4 * u, railY - 18 * u, footX + 2 * u, railY, u, u, paint);
+        paint.setColor(0x30000000);
+        ovalRect.set(sx(-120f), floorY - hU * 1.5f, sx(138f), floorY + hU * 4f);
+        c.drawOval(ovalRect, paint);
+        // The seat's shadow slides with it.
+        paint.setColor(0x40000000);
+        float hx = you[HIP_X];
+        ovalRect.set(sx(hx - 22f), floorY - hU * 1.2f, sx(hx + 22f), floorY + hU * 3f);
+        c.drawOval(ovalRect, paint);
+    }
+
+    /** The rower: wooden tank frame with the paddle turning in the water, the post, the rail. */
+    private void drawMachine(Canvas c, float u) {
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        // Base board and rail legs, in the machine's wood.
+        c.drawRoundRect(sx(-118f), sy(5f), sx(-44f), sy(0f), u * 1.5f, u * 1.5f,
+                shaded(gradient(GRAD_TWO, 0, sy(5f), 0, sy(0f), 0xFF8A6240, 0xFF4A321F, 0)));
+        unshade();
+        paint.setColor(0xFF3E2A1B);
+        c.drawRect(sx(124f), sy(36f), sx(131f), sy(0f), paint);
+        c.drawRect(sx(120f), sy(3f), sx(135f), sy(0f), paint);
+
+        // Tank: a clear drum, water churned by the paddle.
+        float tl = sx(TANK_L);
+        float tr = sx(TANK_R);
+        float tt = sy(30f);
+        float tb = sy(5f);
+        c.drawRoundRect(tl, tt, tr, tb, u * 4f, u * 4f,
+                shaded(gradient(GRAD_TWO, 0, tt, 0, tb, 0xFF12303A, 0xFF0A1D24, 0)));
+        unshade();
+        float rn = clamp01(rateShown / Math.max(1f, traceMax));
+        Fx.glow(c, sx(TANK_AXIS), sy(15f), u * 34f,
+                (ACCENT & 0x00FFFFFF) | ((int) (0x10 + 0x60 * effort) << 24));
+        // Water, its surface sloshing harder as the paddle speeds up.
+        float amp = 0.4f + 2.2f * rn;
+        path.rewind();
+        path.moveTo(sx(TANK_L + 1f), sy(6f));
+        for (int i = 0; i <= 14; i++) {
+            float x = TANK_L + 1f + (TANK_R - TANK_L - 2f) * i / 14f;
+            float y = 24f + amp * (float) Math.sin(x * 0.22f + wavePhase)
+                    + amp * 0.45f * (float) Math.sin(x * 0.53f - wavePhase * 1.3f);
+            path.lineTo(sx(x), sy(y));
+        }
+        path.lineTo(sx(TANK_R - 1f), sy(6f));
+        path.close();
+        c.drawPath(path, shaded(gradient(GRAD_TWO, 0, sy(26f), 0, tb, 0xFF2A9A9C, 0xFF0D4048, 0)));
+        unshade();
+        // Paddle: radial blades round a vertical shaft. Seen from the side a blade sweeps from the
+        // shaft out to its tip, edge-on as it points at you and full-face as it crosses.
+        paint.setStyle(Paint.Style.FILL);
+        for (int k = 0; k < 4; k++) {
+            double a = paddleAngle + k * Math.PI / 2;
+            float ca = (float) Math.cos(a);
+            float front = (float) Math.sin(a);
+            float x0 = sx(TANK_AXIS + 6f * ca);
+            float x1 = sx(TANK_AXIS + 25f * ca);
+            paint.setColor(front > 0 ? 0xC0D8F4F0 : 0x50A8C8C8);
+            c.drawRect(Math.min(x0, x1), sy(25f), Math.max(x0, x1) + dp(1f), sy(8f), paint);
+        }
+        paint.setColor(0xFF8FA3B5);
+        c.drawRect(sx(TANK_AXIS) - u * 1.2f, sy(31f), sx(TANK_AXIS) + u * 1.2f, sy(5f), paint);
+        // Bubbles.
+        paint.setColor(0x70E6FFFA);
+        for (int i = 0; i < BUBBLES; i++) {
+            c.drawCircle(sx(bubX[i]), sy(bubY[i]), bubR[i] * u, paint);
+        }
+        // Glass: a rim and a long highlight.
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(Math.max(dp(1.5f), u * 0.8f));
+        paint.setColor(0x55BFE3FF);
+        c.drawRoundRect(tl, tt, tr, tb, u * 4f, u * 4f, paint);
+        paint.setColor(0x30FFFFFF);
+        c.drawLine(tl + u * 4f, tt + u * 2f, tr - u * 8f, tt + u * 2f, paint);
+        paint.setStyle(Paint.Style.FILL);
+
+        // Post up to the pulley, and the rail running back from it.
+        c.drawRect(sx(-56f), sy(58f), sx(-45f), sy(4f),
+                shaded(gradient(GRAD_TWO, sx(-56f), 0, sx(-45f), 0, 0xFF9A6E48, 0xFF5A3D26, 0)));
+        unshade();
+        c.drawRoundRect(sx(-46f), sy(RAIL_TOP), sx(134f), sy(34f), u * 1.5f, u * 1.5f,
+                shaded(gradient(GRAD_TWO, 0, sy(RAIL_TOP), 0, sy(34f), 0xFF9A6E48, 0xFF4E3521, 0)));
+        unshade();
         paint.setColor(0x40FFFFFF);
-        c.drawRect(footX - 4 * u, railY - 18 * u, footX - 3 * u, railY, paint);
-
-        // Seat: near the feet at the catch, far back at the finish.
-        float seatX = footX + (46 + 74 * legE) * u;   // legs straighten exactly at the finish
-        float seatY = railY - 12 * u;
-        paint.setColor(0xFF2A3446);
-        c.drawRoundRect(seatX - 8 * u, seatY + 6 * u, seatX + 8 * u, railY, u, u, paint);
-        c.drawRoundRect(seatX - 14 * u, seatY + 2 * u, seatX + 14 * u, seatY + 8 * u, 2 * u, 2 * u,
-                shaded(gradient(GRAD_TWO, 0, seatY + 2 * u, 0, seatY + 8 * u, 0xFFC4CDD8, 0xFF66717F, 0)));
-        unshade();
-        float hipX = seatX;
-        float hipY = seatY - 2 * u;
-        // Body: forward at the catch (toward the feet), past vertical at the finish.
-        double lean = Math.toRadians(-32 + 56 * back);
-        float torso = 54 * u;
-        float shX = hipX + (float) Math.sin(lean) * torso;
-        float shY = hipY - (float) Math.cos(lean) * torso;
-        // Knee from the hip and foot, bent upward.
-        joint(hipX, hipY, footX, footY, 60 * u, true);
-        float kneeX = jx;
-        float kneeY = jy;
-        // Handle stays on the chain line; arms straight until the arms phase draws it in.
-        float handleY = wheelY - 14 * u;
-        float armLen = 50 * u;
-        float dy = handleY - shY;
-        float straightX = shX - (float) Math.sqrt(Math.max(0f, armLen * armLen - dy * dy)) * 0.98f;
-        float chestX = shX - 12 * u;
-        float handleX = straightX + (chestX - straightX) * arms;
-        joint(shX, shY, handleX, handleY, armLen / 2f + 1 * u, false);
-        float elbowX = jx;
-        float elbowY = jy;
-
-        int legColor = workingPart == 0 ? ACCENT : 0xFF4A5670;
-        int torsoColor = workingPart == 1 ? ACCENT : workingPart == 3 ? 0xFF6F8CFF : 0xFF4A5670;
-        int armColor = workingPart == 2 ? ACCENT : 0xFFF1C27D;
-
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeCap(Paint.Cap.ROUND);
-        // Chain, with a bright core.
-        paint.setStrokeWidth(3 * u);
-        paint.setColor(0x30BFE3FF);
-        c.drawLine(wheelX, wheelY, handleX, handleY, paint);
-        paint.setStrokeWidth(1.4f * u);
-        paint.setColor(0xAABFE3FF);
-        c.drawLine(wheelX, wheelY, handleX, handleY, paint);
-        // The working part glows: a wide faint stroke of the accent under the limb.
-        paint.setColor(ACCENT);
-        paint.setAlpha(46);
-        if (workingPart == 0) {
-            paint.setStrokeWidth(20 * u);
-            c.drawLine(hipX, hipY, kneeX, kneeY, paint);
-            c.drawLine(kneeX, kneeY, footX, footY, paint);
-        } else if (workingPart == 1) {
-            paint.setStrokeWidth(24 * u);
-            c.drawLine(hipX, hipY, shX, shY, paint);
-        } else if (workingPart == 2) {
-            paint.setStrokeWidth(16 * u);
-            c.drawLine(shX, shY, elbowX, elbowY, paint);
-            c.drawLine(elbowX, elbowY, handleX, handleY, paint);
+        c.drawRect(sx(-44f), sy(RAIL_TOP) + dp(1f), sx(132f), sy(RAIL_TOP) + dp(2f), paint);
+        // Slide ruler: a tick every 10 cm along the rail top.
+        paint.setColor(0x26000000);
+        for (int k = 0; k <= 12; k++) {
+            float x = sx(k * 10f);
+            c.drawRect(x, sy(RAIL_TOP) + dp(2f), x + dp(1.5f), sy(RAIL_TOP - (k % 5 == 0 ? 4f : 2f)), paint);
         }
-        paint.setAlpha(255);
-        // Legs: a dark outline, the colour, and a highlight along the lit upper edge.
-        limb(c, hipX, hipY, kneeX, kneeY, 8 * u, legColor, u);
-        limb(c, kneeX, kneeY, footX, footY, 7 * u, legColor, u);
-        // Shoe on the stretcher.
+        // Pulley: it turns as the strap pays out, so its spoke follows the handle exactly.
+        float px = sx(PULLEY_X);
+        float py = sy(PULLEY_Y);
+        paint.setColor(0xFF1A222E);
+        c.drawCircle(px, py, u * 4.5f, paint);
+        paint.setColor(0xFF6A7A92);
+        c.drawCircle(px, py, u * 3.2f, paint);
+        float strap = you[HD_X] - PULLEY_X;
+        double spoke = strap / 3.2;
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(u * 1.1f);
+        paint.setColor(0xFFE6EDF7);
+        c.drawLine(px, py, px + (float) Math.cos(spoke) * u * 3f, py + (float) Math.sin(spoke) * u * 3f, paint);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0xFF1A2230);
-        c.drawRoundRect(footX - 3 * u, footY - 4 * u, footX + 7 * u, footY + 3 * u, 2 * u, 2 * u, paint);
-        // Torso.
-        limb(c, hipX, hipY, shX, shY, 11 * u, torsoColor, u);
-        // Arms.
-        limb(c, shX, shY, elbowX, elbowY, 6 * u, armColor, u);
-        limb(c, elbowX, elbowY, handleX, handleY, 5.5f * u, armColor, u);
-        // Handle: a bright grip with a little glow, the hand closed over it.
+        // Foot stretcher on the rail.
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
-        paint.setStrokeWidth(4 * u);
-        paint.setColor(0xFFE6EDF7);
-        c.drawLine(handleX, handleY - 5 * u, handleX, handleY + 5 * u, paint);
+        paint.setStrokeWidth(u * 3f);
+        paint.setColor(0xFF2A3444);
+        c.drawLine(sx(9f), sy(RAIL_TOP), sx(-7f), sy(64f), paint);
+        paint.setStrokeWidth(u * 1f);
+        paint.setColor(0x50FFFFFF);
+        c.drawLine(sx(8f), sy(RAIL_TOP + 1f), sx(-7.5f), sy(63f), paint);
         paint.setStrokeCap(Paint.Cap.BUTT);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(armColor);
-        c.drawCircle(handleX + 1.5f * u, handleY, 3.2f * u, paint);
-        // Head, tipped with the body: hair at the back, a lit face, a highlight on the crown.
-        float sinL = (float) Math.sin(lean);
-        float cosL = (float) Math.cos(lean);
-        float headX = shX + sinL * 13 * u;
-        float headY = shY - cosL * 13 * u;
-        paint.setColor(0xFF1E2430);
-        c.drawCircle(headX + 0.5f * u, headY + 1.2f * u, 10.5f * u, paint);
-        paint.setColor(0xFF4A2F22);
-        c.drawCircle(headX + 2.2f * u, headY - 1.4f * u, 10 * u, paint);
-        paint.setColor(0xFFF1C27D);
-        c.drawCircle(headX - 1.2f * u, headY + 0.8f * u, 9 * u, paint);
-        paint.setColor(0x55FFFFFF);
-        c.drawCircle(headX - 3.4f * u, headY - 2.4f * u, 2.6f * u, paint);
+    }
 
-        // Phase legend: the three parts light up in order through the drive.
-        float lx = l + dp(14f);
-        float ly = t + dp(44f);
-        phaseBar(c, lx, ly, "LEGS", legs, workingPart == 0);
-        phaseBar(c, lx, ly + dp(20f), "BACK", back, workingPart == 1);
-        phaseBar(c, lx, ly + dp(40f), "ARMS", arms, workingPart == 2);
-        // Two short lines, kept left of the figure so they never cross the leaning torso.
+    /** Ideal and actual catch on the rail: where the ghost's seat arrives and where yours did. */
+    private void drawCatchMarks(Canvas c, float u, float reachFrac) {
+        float rail = sy(RAIL_TOP);
+        float gx = sx(CATCH_HIP_X);
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(GHOST_RIM);
+        c.drawRect(gx - dp(1.5f), rail - u * 5f, gx + dp(1.5f), rail + u * 2f, paint);
         if (reachFrac < 0.97f) {
-            label(c, "short at the catch", lx, ly + dp(62f), 9f, WARN, Paint.Align.LEFT);
-            label(c, Math.round(reachFrac * 100) + "% of your reach", lx, ly + dp(76f), 9f, WARN, Paint.Align.LEFT);
-        } else if (lastDriveSec > 0) {
-            label(c, "paced by your last stroke", lx, ly + dp(62f), 9f, FAINT, Paint.Align.LEFT);
-            label(c, String.format(Locale.US, "%.1f s drive  %.1f s rec", lastDriveSec, lastRecoverySec),
-                    lx, ly + dp(76f), 9f, FAINT, Paint.Align.LEFT);
+            float yourCatch = CATCH_HIP_X + (FINISH_HIP_X - CATCH_HIP_X) * (1f - reachFrac) * 0.6f;
+            float yx = sx(yourCatch);
+            paint.setColor((WARN & 0x00FFFFFF) | 0x40000000);
+            c.drawRect(gx, rail - u * 1.5f, yx, rail + u * 0.5f, paint);
+            paint.setColor(WARN);
+            c.drawRect(yx - dp(1.5f), rail - u * 5f, yx + dp(1.5f), rail + u * 2f, paint);
         }
     }
 
-    private void phaseBar(Canvas c, float x, float y, String name, float value, boolean active) {
-        label(c, name, x, y, 9f, active ? ACCENT : FAINT, Paint.Align.LEFT);
-        float bx = x + dp(40f);
-        float bw = dp(90f);
-        track(c, bx, y - dp(9f), bx + bw, y);
-        float end = bx + bw * clamp01(value);
-        gloss(c, bx, y - dp(9f), end, y, active ? ACCENT : 0xFF4A5670);
-        if (active && end - bx > dp(6f)) {
-            Fx.glow(c, end - dp(3f), y - dp(4.5f), dp(14f), 0x7035D0BA);
+    /**
+     * The ideal figure as a hollow blue outline: every rim first, then every fill, so its joints
+     * read as one body. Opaque on purpose - translucent strokes would bloom at every joint.
+     */
+    private void drawGhost(Canvas c, float u) {
+        float[] g = ideal;
+        paint.setShader(null);
+        // Its seat, as an outline.
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(Math.max(dp(1.5f), u * 0.7f));
+        paint.setColor(GHOST_RIM);
+        c.drawRoundRect(sx(g[HIP_X] - 12f), sy(48f), sx(g[HIP_X] + 12f), sy(RAIL_TOP + 1f), u * 2f, u * 2f, paint);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeJoin(Paint.Join.ROUND);
+        for (int pass = 0; pass < 2; pass++) {
+            float extra = pass == 0 ? u * 3f : 0f;
+            paint.setColor(pass == 0 ? GHOST_RIM : GHOST_FILL);
+            paint.setStyle(Paint.Style.STROKE);
+            ghostPath.rewind();
+            ghostPath.moveTo(sx(g[HIP_X]), sy(g[HIP_Yi]));
+            ghostPath.lineTo(sx(g[KNEE_X]), sy(g[KNEE_Y]));
+            ghostPath.lineTo(sx(ANKLE_X), sy(ANKLE_Y));
+            paint.setStrokeWidth(u * 9f + extra);
+            c.drawPath(ghostPath, paint);
+            paint.setStrokeWidth(u * 14f + extra);
+            c.drawLine(sx(g[HIP_X]), sy(g[HIP_Yi]), sx(g[SH_X]), sy(g[SH_Y]), paint);
+            ghostPath.rewind();
+            ghostPath.moveTo(sx(g[SH_X]), sy(g[SH_Y]));
+            ghostPath.lineTo(sx(g[EL_X]), sy(g[EL_Y]));
+            ghostPath.lineTo(sx(g[HD_X]), sy(g[HD_Y]));
+            paint.setStrokeWidth(u * 6f + extra);
+            c.drawPath(ghostPath, paint);
+            paint.setStyle(Paint.Style.FILL);
+            c.drawCircle(sx(g[HEAD_X]), sy(g[HEAD_Y]), u * 10f + extra / 2f, paint);
         }
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setStrokeJoin(Paint.Join.MITER);
+        paint.setStyle(Paint.Style.FILL);
+        // When you and the ideal come apart, the ghost names itself.
+        float sep = Math.abs(g[HIP_X] - you[HIP_X]) + Math.abs(g[SH_X] - you[SH_X]) + Math.abs(g[HD_X] - you[HD_X]);
+        float a = clamp01((sep - 6f) / 14f);
+        if (a > 0.05f) {
+            int col = (GHOST_RIM & 0x00FFFFFF) | ((int) (255 * a) << 24);
+            bold(c, "IDEAL", sx(g[HEAD_X]), sy(g[HEAD_Y] + 14f), 11f, col, Paint.Align.CENTER);
+        }
+    }
+
+    /** Your figure: the working segment lit, its glow growing with how hard you are pulling. */
+    private void drawYou(Canvas c, float u) {
+        float[] p = you;
+        float hipX = sx(p[HIP_X]);
+        float hipY = sy(p[HIP_Yi]);
+        float kneeX = sx(p[KNEE_X]);
+        float kneeY = sy(p[KNEE_Y]);
+        float ankX = sx(ANKLE_X);
+        float ankY = sy(ANKLE_Y);
+        float shX = sx(p[SH_X]);
+        float shY = sy(p[SH_Y]);
+        float elX = sx(p[EL_X]);
+        float elY = sy(p[EL_Y]);
+        float hdX = sx(p[HD_X]);
+        float hdY = sy(p[HD_Y]);
+        float headX = sx(p[HEAD_X]);
+        float headY = sy(p[HEAD_Y]);
+
+        // Seat and carriage.
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xFF1E2633);
+        c.drawRoundRect(sx(p[HIP_X] - 8f), sy(43f), sx(p[HIP_X] + 8f), sy(RAIL_TOP), u, u, paint);
+        c.drawRoundRect(sx(p[HIP_X] - 13f), sy(48.5f), sx(p[HIP_X] + 13f), sy(43f), u * 2f, u * 2f,
+                shaded(gradient(GRAD_TWO, 0, sy(48.5f), 0, sy(43f), 0xFFC4CDD8, 0xFF5C6776, 0)));
+        unshade();
+
+        float lit = 0.35f + 0.65f * effort;
+        int legColor = mix(0xFF3A4760, ACCENT, segHi[0]);
+        int torsoColor = mix(workingPart == 3 ? 0xFF46598A : 0xFF46597A, ACCENT, segHi[1]);
+        int armColor = mix(0xFFE7B886, ACCENT, segHi[2] * 0.85f);
+
+        // The working segment's halo, wide and bright in proportion to the live effort.
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setColor(ACCENT);
+        if (segHi[0] > 0.02f) {
+            paint.setAlpha((int) (120 * segHi[0] * lit));
+            paint.setStrokeWidth(u * (13f + 8f * effort));
+            c.drawLine(hipX, hipY, kneeX, kneeY, paint);
+            c.drawLine(kneeX, kneeY, ankX, ankY, paint);
+        }
+        if (segHi[1] > 0.02f) {
+            paint.setAlpha((int) (120 * segHi[1] * lit));
+            paint.setStrokeWidth(u * (19f + 8f * effort));
+            c.drawLine(hipX, hipY, shX, shY, paint);
+        }
+        if (segHi[2] > 0.02f) {
+            paint.setAlpha((int) (120 * segHi[2] * lit));
+            paint.setStrokeWidth(u * (10f + 6f * effort));
+            c.drawLine(shX, shY, elX, elY, paint);
+            c.drawLine(elX, elY, hdX, hdY, paint);
+        }
+        paint.setAlpha(255);
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setStyle(Paint.Style.FILL);
+        // A hot spot on the joint doing the work.
+        int glowA = (int) (0x30 + 0xA0 * effort);
+        if (workingPart == 0) {
+            Fx.glow(c, kneeX, kneeY, u * 18f, (ACCENT & 0x00FFFFFF) | (glowA << 24));
+        } else if (workingPart == 1) {
+            Fx.glow(c, hipX, hipY, u * 18f, (ACCENT & 0x00FFFFFF) | (glowA << 24));
+        } else if (workingPart == 2) {
+            Fx.glow(c, elX, elY, u * 18f, (ACCENT & 0x00FFFFFF) | (glowA << 24));
+        }
+
+        // Legs, shoe.
+        limb(c, hipX, hipY, kneeX, kneeY, u * 10f, legColor, u);
+        limb(c, kneeX, kneeY, ankX, ankY, u * 8f, legColor, u);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(u * 5.5f);
+        paint.setColor(0xFF0A0F18);
+        c.drawLine(sx(5f), sy(42f), sx(-6f), sy(56f), paint);
+        paint.setStrokeWidth(u * 4f);
+        paint.setColor(0xFFE6EDF7);
+        c.drawLine(sx(5f), sy(42f), sx(-6f), sy(56f), paint);
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setStyle(Paint.Style.FILL);
+        // Torso and head.
+        limb(c, hipX, hipY, shX, shY, u * 15f, torsoColor, u);
+        paint.setColor(0xFF0A0F18);
+        c.drawCircle(headX, headY, u * 11.2f, paint);
+        paint.setColor(0xFF4A2F22);
+        c.drawCircle(headX + u * 1.5f, headY - u * 1.2f, u * 10f, paint);
+        paint.setColor(0xFFF1C27D);
+        c.drawCircle(headX - u * 1.2f, headY + u * 0.8f, u * 8.8f, paint);
+        paint.setColor(0x55FFFFFF);
+        c.drawCircle(headX - u * 3.4f, headY - u * 2.4f, u * 2.4f, paint);
+
+        // Strap: taut and lit while you pull, sagging as the recovery feeds it back.
+        float pxS = sx(PULLEY_X);
+        float pyS = sy(PULLEY_Y);
+        float midX = (pxS + hdX) / 2f;
+        float midY = (pyS + hdY) / 2f + slack * u * Math.min(7f, Math.abs(hdX - pxS) / u * 0.06f);
+        path.rewind();
+        path.moveTo(pxS, pyS);
+        path.quadTo(midX, midY, hdX, hdY);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(u * 2.6f);
+        paint.setColor(0xFF0A0F18);
+        c.drawPath(path, paint);
+        paint.setStrokeWidth(u * 1.5f);
+        paint.setColor(mix(0xFF7F8FA6, ACCENT, effort));
+        c.drawPath(path, paint);
+        if (effort > 0.05f) {
+            paint.setColor(ACCENT);
+            paint.setAlpha((int) (70 * effort));
+            paint.setStrokeWidth(u * 5f);
+            c.drawPath(path, paint);
+            paint.setAlpha(255);
+        }
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setStyle(Paint.Style.FILL);
+
+        // Arm, then the handle in the hand.
+        limb(c, shX, shY, elX, elY, u * 7f, armColor, u);
+        limb(c, elX, elY, hdX, hdY, u * 6f, armColor, u);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(u * 3.4f);
+        paint.setColor(0xFFE6EDF7);
+        c.drawLine(hdX, hdY - u * 4.5f, hdX, hdY + u * 4.5f, paint);
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(armColor);
+        c.drawCircle(hdX + u * 1.2f, hdY, u * 3f, paint);
+    }
+
+    /** The handle's path: the drive in teal, wider where you pulled harder; the recovery in blue. */
+    private void drawTrail(Canvas c, float u) {
+        if (trailCount < 2) {
+            return;
+        }
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        int start = (trailHead - trailCount + TRAIL) % TRAIL;
+        for (int i = 1; i < trailCount; i++) {
+            int a = (start + i - 1) % TRAIL;
+            int bIdx = (start + i) % TRAIL;
+            if (Math.abs(trailX[bIdx] - trailX[a]) > 40f) {
+                continue;
+            }
+            float age = i / (float) trailCount;
+            float e = trailE[bIdx];
+            paint.setColor(trailDrive[bIdx] ? mix(ACCENT, WARN, e * 0.6f) : BLUE);
+            paint.setAlpha((int) (20 + 200 * age * age));
+            paint.setStrokeWidth(dp(2f) + u * (trailDrive[bIdx] ? 0.6f + 2.6f * e : 0.5f));
+            c.drawLine(sx(trailX[a]), sy(trailY[a]), sx(trailX[bIdx]), sy(trailY[bIdx]), paint);
+        }
+        paint.setAlpha(255);
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setStyle(Paint.Style.FILL);
+    }
+
+    /** A ring off the foot stretcher at the catch, another off the handle at the finish. */
+    private void drawFlashes(Canvas c, float u) {
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.STROKE);
+        if (catchFlash > 0f) {
+            float k = 1f - catchFlash;
+            paint.setColor(ACCENT);
+            paint.setAlpha((int) (220 * catchFlash));
+            paint.setStrokeWidth(u * (0.5f + 2.5f * catchFlash));
+            c.drawCircle(sx(1f), sy(52f), u * (6f + 26f * k), paint);
+        }
+        if (finishFlash > 0f) {
+            float k = 1f - finishFlash;
+            paint.setColor(TEXT);
+            paint.setAlpha((int) (180 * finishFlash));
+            paint.setStrokeWidth(u * (0.5f + 2f * finishFlash));
+            c.drawCircle(sx(you[HD_X]), sy(you[HD_Y]), u * (4f + 18f * k), paint);
+        }
+        paint.setAlpha(255);
+        paint.setStyle(Paint.Style.FILL);
+    }
+
+    /**
+     * The live cue, pinned to the part of the body it is about: a callout above the tank with a
+     * leader to that part, lit when the cue's moment in the stroke comes round, and a motion hint
+     * drawn on the body showing which way to put it right.
+     */
+    private void drawHeroCue(Canvas c, float heroL, float figT, float u) {
+        boolean fixed = cueFixedTimer > 0f && cueFixedIndex >= 0;
+        int k = fixed ? cueFixedIndex : cue;
+        float boxL = heroL + dp(16f);
+        float boxT = figT + dp(6f);
+        if (k == CUE_NONE) {
+            if (strokes == 0) {
+                calloutBox(c, boxL, boxT, "COACH", "ROW A FEW STROKES", ACCENT, 0f, 0.4f);
+            }
+            return;
+        }
+        // Where on the body, when in the stroke, and which way to move.
+        float ax;
+        float ay;
+        float dx = 0f;
+        float dy = 0f;
+        boolean active;
+        switch (k) {
+            case CUE_LATE:
+                ax = you[KNEE_X];
+                ay = you[KNEE_Y];
+                dy = -1f;
+                active = workingPart == 0;
+                break;
+            case CUE_EARLY:
+                ax = you[HD_X];
+                ay = you[HD_Y];
+                dx = 1f;
+                active = workingPart == 2 || (inDrive && workingPart == 1);
+                break;
+            case CUE_RUSH:
+                ax = you[HIP_X];
+                ay = 46f;
+                active = workingPart == 3;
+                break;
+            case CUE_SHORT:
+                ax = you[HIP_X];
+                ay = 46f;
+                dx = -1f;
+                active = workingPart == 3 && legs < 0.4f;
+                break;
+            case CUE_PAUSE:
+                ax = you[HIP_X];
+                ay = 46f;
+                active = !inDrive && legs < 0.06f;
+                break;
+            case CUE_FADE:
+                ax = (PULLEY_X + you[HD_X]) / 2f;
+                ay = (PULLEY_Y + you[HD_Y]) / 2f;
+                dx = 1f;
+                active = inDrive;
+                break;
+            default:   // CUE_VARY
+                ax = you[HD_X];
+                ay = you[HD_Y];
+                active = true;
+                break;
+        }
+        int color = fixed ? ACCENT : WARN;
+        float pulse = 0.5f + 0.5f * (float) Math.sin(sessionSeconds * 7);
+        float heat = fixed ? 1f : active ? 0.65f + 0.35f * pulse : 0.3f;
+        float axS = sx(ax);
+        float ayS = sy(ay);
+
+        // A fixed cue bursts off the body part it was about.
+        if (cuesFixed != celebratedFixes) {
+            celebratedFixes = cuesFixed;
+            if (fixed) {
+                confetti.burst(axS, ayS, 26, dp(260f), 1.1f, dp(3.5f), ACCENT, true);
+                confetti.burst(axS, ayS, 10, dp(180f), 0.9f, dp(3f), WARN, true);
+            }
+        }
+
+        // The slide fault shows itself: a bracket between your seat and the ideal one.
+        if (k == CUE_RUSH && !fixed) {
+            float gx = sx(ideal[HIP_X]);
+            float yx = sx(you[HIP_X]);
+            if (Math.abs(gx - yx) > u * 2f) {
+                float by = sy(RAIL_TOP) + u * 5f;
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(u * 1.2f);
+                paint.setColor(WARN);
+                paint.setAlpha((int) (255 * heat));
+                c.drawLine(gx, by, yx, by, paint);
+                c.drawLine(gx, by - u * 2.5f, gx, by + u * 2.5f, paint);
+                c.drawLine(yx, by - u * 2.5f, yx, by + u * 2.5f, paint);
+                paint.setAlpha(255);
+                paint.setStyle(Paint.Style.FILL);
+            }
+        }
+        if (k == CUE_PAUSE && !fixed && active) {
+            // Sitting at the catch: a pause mark over the seat, blinking until you go.
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(WARN);
+            paint.setAlpha((int) (255 * heat));
+            float px = sx(you[HIP_X]);
+            float py = sy(66f);
+            c.drawRoundRect(px - u * 4f, py - u * 5f, px - u * 1.5f, py + u * 5f, u, u, paint);
+            c.drawRoundRect(px + u * 1.5f, py - u * 5f, px + u * 4f, py + u * 5f, u, u, paint);
+            paint.setAlpha(255);
+        }
+        if (k == CUE_VARY && !fixed) {
+            // Same stroke: a target ring round the handle, breathing.
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(u * 1f);
+            paint.setColor(WARN);
+            paint.setAlpha((int) (200 * heat));
+            c.drawCircle(axS, ayS, u * (9f + 3f * pulse), paint);
+            paint.setAlpha(255);
+            paint.setStyle(Paint.Style.FILL);
+        }
+        if ((dx != 0f || dy != 0f) && !fixed && active) {
+            chevrons(c, axS, ayS, dx, dy, color, heat, u);
+        }
+
+        // Leader from the callout to the body, with a ring that pulses on the part.
+        String head = fixed ? "FIXED" : "WORK ON THIS";
+        String title = fixed ? CUE_DONE[k] : CUE_TITLE[k];
+        float boxR = calloutBox(c, boxL, boxT, head, title, color, fixed ? 1f : cueArrive, heat);
+        float lx0 = Math.min(boxR - dp(24f), Math.max(boxL + dp(24f), axS));
+        float ly0 = boxT + dp(66f);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(2f));
+        paint.setColor(color);
+        paint.setAlpha((int) (90 + 150 * heat));
+        path.rewind();
+        path.moveTo(lx0, ly0);
+        path.quadTo(lx0, (ly0 + ayS) / 2f, axS, ayS);
+        c.drawPath(path, paint);
+        paint.setStrokeWidth(u * 1.1f);
+        c.drawCircle(axS, ayS, u * (4f + 3f * (active ? pulse : 0f)), paint);
+        paint.setAlpha(255);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(color);
+        c.drawCircle(axS, ayS, u * 1.6f, paint);
+    }
+
+    /**
+     * The callout card: small heading, big title. Slides and pops in as a new cue arrives.
+     * Returns its right edge.
+     */
+    private float calloutBox(Canvas c, float l, float t, String head, String title, int color, float arrive, float heat) {
+        float w = Math.max(boldWidth(title, 20f), labelWidth(head, 10f)) + dp(36f);
+        float h = dp(66f);
+        float in = smooth(clamp01(arrive));
+        c.save();
+        c.translate(-in * dp(30f), 0f);
+        c.scale(1f + 0.2f * in, 1f + 0.2f * in, l, t + h / 2f);
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xE0081019);
+        c.drawRoundRect(l, t, l + w, t + h, dp(12f), dp(12f), paint);
+        c.drawRoundRect(l, t, l + w, t + h, dp(12f), dp(12f), shaded(gradient(GRAD_TWO, l, 0, l + w, 0,
+                (color & 0x00FFFFFF) | 0x30000000, color & 0x00FFFFFF, 0)));
+        unshade();
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(2f));
+        paint.setColor(color);
+        paint.setAlpha((int) (80 + 175 * heat));
+        c.drawRoundRect(l, t, l + w, t + h, dp(12f), dp(12f), paint);
+        paint.setAlpha(255);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(color);
+        c.drawRoundRect(l + dp(4f), t + dp(10f), l + dp(9f), t + h - dp(10f), dp(2.5f), dp(2.5f), paint);
+        label(c, head, l + dp(20f), t + dp(22f), 10f, FAINT, Paint.Align.LEFT);
+        bold(c, title, l + dp(20f), t + dp(53f), 20f, color, Paint.Align.LEFT);
+        c.restore();
+        return l + w;
+    }
+
+    /** Three chevrons streaming in the direction to move, so a cue shows motion, not just words. */
+    private void chevrons(Canvas c, float x, float y, float dx, float dy, int color, float heat, float u) {
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(u * 1.6f);
+        float spacing = u * 6f;
+        float drift = (float) ((sessionSeconds * 2.2) % 1.0);
+        float px = -dy;
+        float py = dx;
+        for (int i = 0; i < 3; i++) {
+            float d = u * 9f + (i + drift) * spacing;
+            float cx = x + dx * d;
+            float cy = y - dy * d;   // dy is in machine units, y up
+            float fade = 1f - (i + drift) / 3f;
+            paint.setColor(color);
+            paint.setAlpha((int) (255 * heat * clamp01(fade)));
+            float s = u * 3.2f;
+            c.drawLine(cx - dx * s + px * s, cy + dy * s - py * s, cx, cy, paint);
+            c.drawLine(cx - dx * s - px * s, cy + dy * s + py * s, cx, cy, paint);
+        }
+        paint.setAlpha(255);
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setStyle(Paint.Style.FILL);
+    }
+
+    /** The hero's bottom strip: legs/back/arms meters on the left, your rhythm against 1:2 on the right. */
+    private void drawHeroStrip(Canvas c, float l, float t, float r, float b, float reachFrac) {
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0x0CFFFFFF);
+        c.drawRect(l + dp(16f), t - dp(4f), r - dp(16f), t - dp(3f), paint);
+        float x = l + dp(18f);
+        float split = l + (r - l) * 0.47f;
+        float mw = (split - x - dp(24f)) / 3f;
+        phaseMeter(c, x, t, mw, "LEGS", legs, workingPart == 0);
+        phaseMeter(c, x + mw + dp(12f), t, mw, "BACK", back, workingPart == 1);
+        phaseMeter(c, x + 2 * (mw + dp(12f)), t, mw, "ARMS", arms, workingPart == 2);
+        if (reachFrac < 0.97f) {
+            int pct = Math.round(reachFrac * 100);
+            if (pct != reachShownPct) {
+                reachShownPct = pct;
+                reachText = pct + "% of your reach";
+            }
+            label(c, "short at the catch", x, t + dp(58f), 10f, WARN, Paint.Align.LEFT);
+            label(c, reachText, x, t + dp(74f), 10f, WARN, Paint.Align.LEFT);
+        } else if (lastDriveSec > 0) {
+            refreshPaced();
+            label(c, "paced by your last stroke", x, t + dp(58f), 10f, FAINT, Paint.Align.LEFT);
+            label(c, pacedText, x, t + dp(74f), 10f, FAINT, Paint.Align.LEFT);
+        }
+
+        // Rhythm: your drive and recovery against the same drive at 1:2, with both playheads.
+        float rx0 = split + dp(70f);
+        float rx1 = r - dp(70f);
+        label(c, "RHYTHM", split + dp(8f), t + dp(14f), 9f, FAINT, Paint.Align.LEFT);
+        if (lastDriveSec <= 0) {
+            label(c, "row a stroke to see your drive against your recovery", split + dp(8f), t + dp(42f), 10f,
+                    FAINT, Paint.Align.LEFT);
+            return;
+        }
+        refreshPaced();
+        float d = lastDriveSec;
+        float rec = Math.max(0f, lastRecoverySec);
+        float total = Math.max(d + rec, 3f * d) * 1.04f;
+        float yYou = t + dp(26f);
+        float yIdeal = t + dp(54f);
+        float bh = dp(13f);
+        label(c, "YOU", split + dp(8f), yYou + dp(11f), 10f, TEXT, Paint.Align.LEFT);
+        label(c, "IDEAL", split + dp(8f), yIdeal + dp(11f), 10f, GHOST_RIM, Paint.Align.LEFT);
+        rhythmBar(c, rx0, rx1, yYou, bh, d / total, rec / total, ACCENT, BLUE);
+        rhythmBar(c, rx0, rx1, yIdeal, bh, d / total, 2f * d / total, mix(ACCENT, PANEL_MID, 0.55f),
+                mix(BLUE, PANEL_MID, 0.55f));
+        float youT = inDrive ? Math.min(phaseClock, d) : d + Math.min(phaseClock, rec);
+        float ghostT = ghostInDrive ? Math.min(ghostClock, d) : d + Math.min(ghostClock, 2f * d);
+        playhead(c, rx0 + (rx1 - rx0) * clamp01(youT / total), yYou, bh, TEXT);
+        playhead(c, rx0 + (rx1 - rx0) * clamp01(ghostT / total), yIdeal, bh, GHOST_RIM);
+        float ratio = d > 0 ? rec / d : 0f;
+        int rc = ratio >= 1.5f && ratio <= 3.2f ? ACCENT : WARN;
+        bold(c, youRatioText, r - dp(18f), yYou + dp(12f), 14f, rc, Paint.Align.RIGHT);
+        bold(c, "1:2.0", r - dp(18f), yIdeal + dp(12f), 14f, GHOST_RIM, Paint.Align.RIGHT);
+    }
+
+    private void refreshPaced() {
+        if (lastDriveSec != pacedDrive || lastRecoverySec != pacedRec) {
+            pacedDrive = lastDriveSec;
+            pacedRec = lastRecoverySec;
+            pacedText = String.format(Locale.US, "%.1f s drive  %.1f s rec", lastDriveSec, lastRecoverySec);
+            youRatioText = String.format(Locale.US, "1:%.1f", lastDriveSec > 0 ? lastRecoverySec / lastDriveSec : 0f);
+        }
+    }
+
+    private void rhythmBar(Canvas c, float x0, float x1, float y, float h, float driveFrac, float recFrac,
+                           int driveColor, int recColor) {
+        track(c, x0, y, x1, y + h);
+        float xd = x0 + (x1 - x0) * clamp01(driveFrac);
+        float xr = x0 + (x1 - x0) * clamp01(driveFrac + recFrac);
+        gloss(c, x0, y, xd, y + h, driveColor);
+        gloss(c, xd + dp(2f), y, xr, y + h, recColor);
+    }
+
+    private void playhead(Canvas c, float x, float y, float h, int color) {
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xC0000000);
+        c.drawRoundRect(x - dp(3f), y - dp(5f), x + dp(3f), y + h + dp(5f), dp(2f), dp(2f), paint);
+        paint.setColor(color);
+        c.drawRoundRect(x - dp(1.5f), y - dp(4f), x + dp(1.5f), y + h + dp(4f), dp(1.5f), dp(1.5f), paint);
+    }
+
+    private void phaseMeter(Canvas c, float x, float t, float w, String name, float value, boolean active) {
+        label(c, name, x, t + dp(16f), 10f, active ? ACCENT : FAINT, Paint.Align.LEFT);
+        float by = t + dp(24f);
+        track(c, x, by, x + w, by + dp(12f));
+        float end = x + w * clamp01(value);
+        gloss(c, x, by, end, by + dp(12f), active ? ACCENT : 0xFF4A5670);
+        if (active && end - x > dp(6f)) {
+            Fx.glow(c, end - dp(3f), by + dp(6f), dp(18f), (ACCENT & 0x00FFFFFF) | ((int) (0x50 + 0x8F * effort) << 24));
+        }
+    }
+
+    /** The score, flying from the handle to its card as the stroke is scored. */
+    private void drawScoreFlight(Canvas c, float dt) {
+        scorePop = Math.max(0f, scorePop - dt * 1.5f);
+        if (flyT < 0f) {
+            return;
+        }
+        flyT += dt / 0.6f;
+        if (flyT >= 1f) {
+            flyT = -1f;
+            landScore();
+            return;
+        }
+        // Routed, not lobbed: a quadratic whose control point sits level with the handle under the
+        // card, so the score runs out to the right low across the figure and only climbs once it
+        // is past the hero's edge - clear of the phase word (top right of the hero) and the cue
+        // callout (top left). The old upward arc landed on top of the phase word.
+        float e = flyT * flyT * (3f - 2f * flyT);
+        float ie = 1f - e;
+        float x = ie * ie * flyX0 + 2f * e * ie * scoreCardX + e * e * scoreCardX;
+        float y = ie * ie * flyY0 + 2f * e * ie * flyY0 + e * e * scoreCardY;
+        int color = lastScore >= 80 ? ACCENT : lastScore >= 60 ? WARN : BAD;
+        float s = 1f + 0.4f * (float) Math.sin(Math.PI * flyT);
+        Fx.glow(c, x, y, dp(46f), (color & 0x00FFFFFF) | 0x70000000);
+        c.save();
+        c.scale(s, s, x, y);
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xE0081019);
+        c.drawRoundRect(x - dp(34f), y - dp(20f), x + dp(34f), y + dp(20f), dp(20f), dp(20f), paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(2.5f));
+        paint.setColor(color);
+        c.drawRoundRect(x - dp(34f), y - dp(20f), x + dp(34f), y + dp(20f), dp(20f), dp(20f), paint);
+        paint.setStyle(Paint.Style.FILL);
+        bold(c, flyText, x, y + dp(9f), 22f, color, Paint.Align.CENTER);
+        c.restore();
+    }
+
+    /** Puts the latest score on the card, with the card's landing flourish. */
+    private void landScore() {
+        shownScore = lastScore;
+        shownScoreText = String.valueOf(Math.round(lastScore));
+        scoreShown = true;
+        scorePop = 1f;
     }
 
     /**
@@ -1765,29 +2614,31 @@ final class StrokeCoachGame extends GameView {
 
         float pad = dp(20f);
         float gapX = dp(14f);
-        float rowA = h * 0.47f;
-        float rowB0 = rowA + dp(12f);
-        float rowB1 = h * 0.74f;
-        float rowC0 = rowB1 + dp(12f);
-        float leftEnd = w * 0.55f;
+        // 3.26 layout: the stroke is the hero. Your figure on the erg against the ideal ghost takes
+        // the top left; the best and latest drive curves replay under it; the scoring, cue, drills,
+        // drive length, paddle trace and the map / skills / report band fill the right column.
+        float split = w * 0.47f;
+        float heroB = h * 0.66f;
+        drawHero(c, pad, pad * 0.5f, split, heroB, dt);
 
-        // Row A: best and latest, replayed side by side.
+        // Under the hero: best and latest, replayed side by side.
         replayClock += dt;
         float longest = Math.max(0.5f, Math.max(bestDriveSec, lastDriveSec));
         if (replayClock > longest + 1.4f) {
             replayClock = 0f;
         }
         latestFlash = Math.max(0f, latestFlash - dt * 1.5f);
-        float mid = (pad + leftEnd) / 2f;
-        drawReplay(c, pad, pad * 0.5f, mid - gapX / 2f, rowA, true);
-        drawReplay(c, mid + gapX / 2f, pad * 0.5f, leftEnd, rowA, false);
+        float mid = (pad + split) / 2f;
+        drawReplay(c, pad, heroB + dp(12f), mid - gapX / 2f, h - dp(10f), true);
+        drawReplay(c, mid + gapX / 2f, heroB + dp(12f), split, h - dp(10f), false);
 
-        // Row A right: score, tip, metrics.
-        float rx = leftEnd + dp(24f);
+        // Right column: score, cue, metrics.
+        float rx = split + dp(24f);
         float right = w - pad;
         drawScore(c, rx, dt);
         drawCue(c, rx + dp(140f), dp(10f), right, dp(124f), dt);
         PulseMeter.Stroke s = status == null ? null : status.meter.lastStroke;
+        refreshMetrics(s);
         float col = (right - rx) / 4f;
         float gy = dp(150f);
         // Hairline dividers between the metric columns, fading out top and bottom.
@@ -1797,31 +2648,38 @@ final class StrokeCoachGame extends GameView {
             c.drawRect(dx, gy - dp(22f), dx + dp(1f), gy + dp(74f), shaded(divider));
         }
         unshade();
-        metric(c, rx, gy, strokes > 0 ? Math.round(similarity) + "%" : "--", "SHAPE MATCH");
-        metric(c, rx + col, gy, strokes > 0 ? Math.round(consistency) + "%" : "--", "CONSISTENCY");
-        metric(c, rx + 2 * col, gy, s != null ? String.format(Locale.US, "1:%.1f", s.driveSeconds > 0 ? s.recoverySeconds / s.driveSeconds : 0) : "--", "RATIO (AIM 1:2)");
-        metric(c, rx + 3 * col, gy, strokes > 0 ? Math.round(peakPos * 100) + "%" : "--", "PEAK AT (AIM 30-55%)");
-        metric(c, rx, gy + dp(60f), s != null ? String.format(Locale.US, "%.2f s", s.driveSeconds) : "--", "DRIVE");
-        metric(c, rx + col, gy + dp(60f), s != null && !Double.isNaN(s.averagePowerW) ? Math.round(s.averagePowerW) + " W" : "--", "POWER");
-        metric(c, rx + 2 * col, gy + dp(60f), s != null && !Double.isNaN(s.peakForceN) ? Math.round(s.peakForceN / 9.80665) + " kg" : "--", "PEAK FORCE");
+        metric(c, rx, gy, metricText[0], "SHAPE MATCH");
+        metric(c, rx + col, gy, metricText[1], "CONSISTENCY");
+        metric(c, rx + 2 * col, gy, metricText[2], "RATIO (AIM 1:2)");
+        metric(c, rx + 3 * col, gy, metricText[3], "PEAK AT (AIM 30-55%)");
+        metric(c, rx, gy + dp(60f), metricText[4], "DRIVE");
+        metric(c, rx + col, gy + dp(60f), metricText[5], "POWER");
+        metric(c, rx + 2 * col, gy + dp(60f), metricText[6], "PEAK FORCE");
         if (hasSteering()) {
             float roll = steering() * 35f;
-            metric(c, rx + 3 * col, gy + dp(60f), String.format(Locale.US, "%+.0f°", roll),
+            int deg = Math.round(roll);
+            if (deg != steerShown) {
+                steerShown = deg;
+                steerText = String.format(Locale.US, "%+d°", deg);
+            }
+            metric(c, rx + 3 * col, gy + dp(60f), steerText,
                     Math.abs(roll) > 6 ? "HANDLE NOT LEVEL" : "HANDLE LEVEL");
         } else {
-            metric(c, rx + 3 * col, gy + dp(60f), strokes > 0 ? String.valueOf(strokes) : "--", "STROKES COACHED");
+            metric(c, rx + 3 * col, gy + dp(60f), metricText[7], "STROKES COACHED");
         }
         drawCompare(c, rx - dp(8f), gy + dp(80f), right, gy + dp(142f), dt);
-        drawTraining(c, rx - dp(8f), gy + dp(150f), right, rowA, dt);
+        float trainB = gy + dp(150f) + dp(104f);
+        drawTraining(c, rx - dp(8f), gy + dp(150f), right, trainB, dt);
 
-        // Row B: the stick rower, drive length, live paddle trace.
-        float bMid = w * 0.36f;
-        drawRower(c, pad, rowB0, bMid - gapX / 2f, rowB1, dt);
-        drawLength(c, bMid + gapX / 2f, rowB0, leftEnd, rowB1, dt);
-        drawLiveTrace(c, leftEnd + gapX, rowB0, right, rowB1, dt);
+        // Drive length and the live paddle trace.
+        float midT = trainB + dp(12f);
+        float midB = Math.min(midT + dp(150f), h * 0.70f);
+        float lenR = rx - dp(8f) + (right - rx + dp(8f)) * 0.40f;
+        drawLength(c, rx - dp(8f), midT, lenR - gapX / 2f, midB, dt);
+        drawLiveTrace(c, lenR + gapX / 2f, midT, right, midB, dt);
 
-        // Row C: the consistency map, the skill tree or the report card.
-        drawBottom(c, pad, rowC0, right, h - dp(10f), dt);
+        // The consistency map, the skill tree or the report card.
+        drawBottom(c, rx - dp(8f), midB + dp(12f), right, h - dp(10f), dt);
 
         // Drill verdict stamp, over everything.
         if (stampTimer > 0f) {
@@ -1854,6 +2712,7 @@ final class StrokeCoachGame extends GameView {
         // Celebration confetti, then the badge banner above everything.
         confetti.step(dt, dp(520f));
         confetti.draw(c);
+        drawScoreFlight(c, dt);
         drawBadgeBanner(c, w, h, dt);
     }
 
@@ -1867,26 +2726,29 @@ final class StrokeCoachGame extends GameView {
         float r = rx + dp(130f);
         float b = dp(124f);
         glass(c, l, t, r, b, dp(14f));
-        int color = strokes == 0 ? FAINT : lastScore >= 80 ? ACCENT : lastScore >= 60 ? WARN : BAD;
+        // The card shows the score once it has flown here from the handle (drawScoreFlight).
+        scoreCardX = (l + r) / 2f;
+        scoreCardY = dp(50f);
+        boolean shown = strokes > 0 && scoreShown;
+        int color = !shown ? FAINT : shownScore >= 80 ? ACCENT : shownScore >= 60 ? WARN : BAD;
         float cx = (l + r) / 2f;
-        float f = strokes > 0 ? latestFlash : 0f;
-        if (strokes > 0) {
+        float f = shown ? scorePop : 0f;
+        if (shown) {
             // A steady low halo always, flaring as the score lands.
             Fx.glow(c, cx, dp(46f), dp(62f), (color & 0x00FFFFFF) | ((int) (0x28 + 0x70 * f) << 24));
         }
         float pop = 1f + 0.22f * f * f;
         c.save();
         c.scale(pop, pop, cx, dp(44f));
-        bold(c, strokes > 0 ? String.valueOf(Math.round(lastScore)) : "--", cx, dp(66f), 60f, color,
-                Paint.Align.CENTER);
+        bold(c, shown ? shownScoreText : "--", cx, dp(66f), 60f, color, Paint.Align.CENTER);
         c.restore();
         label(c, "STROKE SCORE", cx, dp(88f), 10f, FAINT, Paint.Align.CENTER);
-        float target = strokes > 0 ? clamp01(lastScore / 100f) : 0f;
+        float target = shown ? clamp01(shownScore / 100f) : 0f;
         scoreBarShown += (target - scoreBarShown) * Math.min(1f, dt * 5f);
         float bx0 = l + dp(12f);
         float bx1 = r - dp(12f);
         track(c, bx0, dp(100f), bx1, dp(110f));
-        if (strokes > 0) {
+        if (shown) {
             float end = bx0 + (bx1 - bx0) * scoreBarShown;
             gloss(c, bx0, dp(100f), end, dp(110f), color);
             if (f > 0f) {
@@ -2130,16 +2992,15 @@ final class StrokeCoachGame extends GameView {
         float drive = isBest ? bestDriveSec : lastDriveSec;
         label(c, isBest ? "YOUR BEST STROKE" : "LATEST STROKE", l + dp(14f), t + dp(22f), 11f, color, Paint.Align.LEFT);
         if (have) {
-            String caption;
-            if (isBest) {
-                caption = String.format(Locale.US, "%d W  ·  %.2f s", Math.round(bestPower), bestDriveSec)
+            if (captionsDirty) {
+                captionsDirty = false;
+                captionBest = String.format(Locale.US, "%d W  ·  %.2f s", Math.round(bestPower), bestDriveSec)
                         + (!Float.isNaN(bestLength) ? "  ·  " + Math.round(bestLength * 100) + " cm" : "");
-            } else {
-                caption = (Float.isNaN(lastPower) ? "" : Math.round(lastPower) + " W  ·  ")
+                captionLatest = (Float.isNaN(lastPower) ? "" : Math.round(lastPower) + " W  ·  ")
                         + String.format(Locale.US, "%.2f s", lastDriveSec)
                         + (!Float.isNaN(lastLength) ? "  ·  " + Math.round(lastLength * 100) + " cm" : "");
             }
-            label(c, caption, r - dp(14f), t + dp(22f), 10f, DIM, Paint.Align.RIGHT);
+            label(c, isBest ? captionBest : captionLatest, r - dp(14f), t + dp(22f), 10f, DIM, Paint.Align.RIGHT);
         }
         float cl = l + dp(16f);
         float cr = r - dp(16f);
@@ -2264,8 +3125,22 @@ final class StrokeCoachGame extends GameView {
         c.drawCircle(px, py, dp(4f), paint);
         paint.setColor(0xFFFFFFFF);
         c.drawCircle(px - dp(1.2f), py - dp(1.2f), dp(1.6f), paint);
-        bold(c, String.format(Locale.US, "%.2f s", Math.min(replayClock, drive)), cr, ct + dp(20f), 16f,
+        bold(c, centis(Math.min(replayClock, drive)), cr, ct + dp(20f), 16f,
                 f >= 1f ? color : TEXT, Paint.Align.RIGHT);
+    }
+
+    private boolean captionsDirty = true;
+    private String captionBest = "";
+    private String captionLatest = "";
+    /** "0.00 s" to "4.00 s", built once each as the playhead first reaches them. */
+    private final String[] centiText = new String[401];
+
+    private String centis(float seconds) {
+        int i = Math.max(0, Math.min(400, Math.round(seconds * 100f)));
+        if (centiText[i] == null) {
+            centiText[i] = String.format(Locale.US, "%.2f s", i / 100f);
+        }
+        return centiText[i];
     }
 
     /** Builds {@link #path} along a curve from the catch to fraction {@code upTo} of the drive. */
@@ -2751,8 +3626,43 @@ final class StrokeCoachGame extends GameView {
             bold(c, BADGE_NAME[i], cx, cy + rad + dp(12f), 10f, earned ? ACCENT : open ? TEXT : FAINT,
                     Paint.Align.CENTER);
             if (!earned) {
-                label(c, BADGE_NEED[i], cx, cy + rad + dp(23f), 8f, open ? DIM : FAINT, Paint.Align.CENTER);
+                needLines(i, colW - dp(10f));
+                int nc = open ? DIM : FAINT;
+                label(c, needA[i], cx, cy + rad + dp(23f), 8f, nc, Paint.Align.CENTER);
+                if (needB[i] != null) {
+                    label(c, needB[i], cx, cy + rad + dp(34f), 8f, nc, Paint.Align.CENTER);
+                }
             }
+        }
+    }
+
+    // A badge's requirement, split onto two lines when it is wider than its column.
+    private final String[] needA = new String[BADGES];
+    private final String[] needB = new String[BADGES];
+    private final int[] needW = new int[BADGES];
+
+    private void needLines(int i, float maxW) {
+        int w = Math.round(maxW);
+        if (needA[i] != null && needW[i] == w) {
+            return;
+        }
+        needW[i] = w;
+        String s = BADGE_NEED[i];
+        needA[i] = s;
+        needB[i] = null;
+        if (labelWidth(s, 8f) <= maxW) {
+            return;
+        }
+        // Break at the space nearest the middle.
+        int best = -1;
+        for (int k = 0; k < s.length(); k++) {
+            if (s.charAt(k) == ' ' && (best < 0 || Math.abs(k - s.length() / 2) < Math.abs(best - s.length() / 2))) {
+                best = k;
+            }
+        }
+        if (best > 0) {
+            needA[i] = s.substring(0, best);
+            needB[i] = s.substring(best + 1);
         }
     }
 
@@ -2936,28 +3846,39 @@ final class StrokeCoachGame extends GameView {
         label(c, "0", x0, ry + rh + dp(18f), 9f, FAINT, Paint.Align.LEFT);
     }
 
+    private int mapSummaryCount = -1;
+    private String mapSummary = "";
+    private float mapBestShown = Float.NaN;
+    private String mapBestText = "";
+
     private void drawMap(Canvas c, float l, float t, float r, float b, float ct) {
         paint.setShader(null);
         paint.setStyle(Paint.Style.FILL);
-        String head = "SESSION CONSISTENCY MAP  ·  one column per stroke, catch at top, bright = power";
+        // 3.26: the band now sits in the right column, too narrow for the header, the summary and
+        // the tabs on one line. Title and summary on the first line, the key and the session record
+        // on the second; the map starts below both.
+        String head = "SESSION CONSISTENCY MAP";
         label(c, head, l + dp(14f), t + dp(18f), 9f, FAINT, Paint.Align.LEFT);
-        String summary = Float.isNaN(sessionConsistency) ? "row 3 strokes"
-                : Math.round(sessionConsistency) + "% consistent over " + mapCount + " strokes";
-        // The tabs own the top right of this band, so the summary sits left of them. Placed after
-        // the header's measured width: at the 3.24 text size the old fixed offset put it on top of
-        // the end of the header line.
-        float band = r - l;
-        float headEnd = l + dp(14f) + labelWidth(head, 9f) + dp(18f);
-        float sx = Math.max(headEnd, l + dp(14f) + Math.min(dp(416f), band * 0.30f));
+        if (Float.isNaN(sessionConsistency) || mapCount != mapSummaryCount) {
+            mapSummaryCount = mapCount;
+            mapSummary = Float.isNaN(sessionConsistency) ? "row 3 strokes"
+                    : Math.round(sessionConsistency) + "% consistent over " + mapCount + " strokes";
+        }
+        String summary = mapSummary;
+        float sx = l + dp(14f) + labelWidth(head, 9f) + dp(16f);
         bold(c, summary, sx, t + dp(19f), 12f,
                 Float.isNaN(sessionConsistency) ? FAINT : sessionConsistency >= 75 ? ACCENT : sessionConsistency >= 60 ? WARN : BAD,
                 Paint.Align.LEFT);
+        label(c, "one column per stroke, catch at top, bright = power", l + dp(14f), t + dp(38f), 9f,
+                FAINT, Paint.Align.LEFT);
         if (!Float.isNaN(bestSessionScore)) {
-            float bx = Math.max(sx + boldWidth(summary, 12f) + dp(24f),
-                    l + dp(14f) + Math.min(dp(686f), band * 0.50f));
-            label(c, "best session score " + Math.round(bestSessionScore), bx, t + dp(18f), 9f,
-                    FAINT, Paint.Align.LEFT);
+            if (bestSessionScore != mapBestShown) {
+                mapBestShown = bestSessionScore;
+                mapBestText = "best session score " + Math.round(bestSessionScore);
+            }
+            label(c, mapBestText, r - dp(14f), t + dp(38f), 9f, FAINT, Paint.Align.RIGHT);
         }
+        ct = t + dp(48f);
         float ml = l + dp(14f);
         float mr = r - dp(14f);
         float mt = ct;
@@ -3078,6 +3999,29 @@ final class StrokeCoachGame extends GameView {
         unshade();
         // The pen: where the paddle is right now.
         litDot(c, headX, headY, dp(5f), ACCENT);
+    }
+
+    // Metric text, rebuilt when a stroke lands rather than formatted every frame.
+    private PulseMeter.Stroke metricStroke;
+    private int metricStrokes = -1;
+    private final String[] metricText = {"--", "--", "--", "--", "--", "--", "--", "--"};
+    private int steerShown = Integer.MIN_VALUE;
+    private String steerText = "";
+
+    private void refreshMetrics(PulseMeter.Stroke s) {
+        if (s == metricStroke && strokes == metricStrokes) {
+            return;
+        }
+        metricStroke = s;
+        metricStrokes = strokes;
+        metricText[0] = strokes > 0 ? Math.round(similarity) + "%" : "--";
+        metricText[1] = strokes > 0 ? Math.round(consistency) + "%" : "--";
+        metricText[2] = s != null ? String.format(Locale.US, "1:%.1f", s.driveSeconds > 0 ? s.recoverySeconds / s.driveSeconds : 0) : "--";
+        metricText[3] = strokes > 0 ? Math.round(peakPos * 100) + "%" : "--";
+        metricText[4] = s != null ? String.format(Locale.US, "%.2f s", s.driveSeconds) : "--";
+        metricText[5] = s != null && !Double.isNaN(s.averagePowerW) ? Math.round(s.averagePowerW) + " W" : "--";
+        metricText[6] = s != null && !Double.isNaN(s.peakForceN) ? Math.round(s.peakForceN / 9.80665) + " kg" : "--";
+        metricText[7] = strokes > 0 ? String.valueOf(strokes) : "--";
     }
 
     private void metric(Canvas c, float x, float y, String value, String caption) {

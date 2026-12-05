@@ -61,6 +61,18 @@ import android.view.MotionEvent;
  *   behind, difficulty climbing with distance, and one tap anywhere to run again the instant you
  *   die.</li>
  * </ul>
+ *
+ * <p>3.26.0 animation pass: a camera, and platformer game feel. The runner is drawn about a fifth
+ * of the screen tall (was ~66 px), the camera leads by speed, frames each jump's arc and the King
+ * Crab stand-off, and the far scenery and tree row sit at smaller zooms of their own for depth.
+ * Anticipation crouch, stretch off the ground, squash and dust on landing, a run cycle at the
+ * cadence the feet would really plant at, hit-stop and flattening on stomps, coins that fly to the
+ * counter. The rower's drive ({@link #strokePhase()}) is the push: the runner surges, leans and
+ * lengthens its stride with the handle. <b>All of it is a canvas transform over the unchanged base
+ * frame</b> - update() is given exactly the numbers it always was, so jump lengths, gap widths,
+ * enemy timing and the pet's pixel-measured coin reach are untouched. If the tablet stutters, cut
+ * in this order: footfall dust ({@code footfall}), the backdrop's separate zoom (draw it at the
+ * foreground's), the coin flyers.
  */
 final class RowRunnerGame extends GameView {
 
@@ -190,8 +202,10 @@ final class RowRunnerGame extends GameView {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final java.util.List<Thing> things = new java.util.ArrayList<>();
-    private final Fx.Shake shake = new Fx.Shake();
-    private final Fx.Particles fx = new Fx.Particles();
+    /* 3.26.0: a sharper shake than Fx.Shake (impacts snap, they do not wobble for half a second) and
+     * square, grid-snapped particles so the debris is pixel art like everything else. Same API. */
+    private final Jolt shake = new Jolt();
+    private final Bits fx = new Bits();
     private final float[] hsv = new float[3];
     private final RectF continueRect = new RectF();
     private final RectF restartRect = new RectF();
@@ -216,6 +230,72 @@ final class RowRunnerGame extends GameView {
     private int peakWatts;
     private float legPhase;
     private boolean wasAirborne;
+
+    /* ---------- 3.26.0 animation pass: camera and game feel. All of it is visual. ----------
+     *
+     * The game's logic still runs in the same base frame it always has - youX = 0.30 w,
+     * groundY = 0.72 h, ppm = w / 40, a metre of height = 28 dp - and update() is handed exactly
+     * those numbers. The camera is a canvas transform laid over that frame, so a zoom cannot move
+     * a jump, a gap, an enemy or the pet's coin reach (the one rule that is measured in pixels). */
+    /** Camera: lead ahead of the runner in metres, its velocity, zoom, and lift in base pixels. */
+    private float camOff = 3.5f;
+    private float camOffV;
+    private float camZ;
+    private float zoomPunch;
+    private float camLift;
+    private float camDip;
+    private double lastX;
+    /** The world drawn this frame: x held back by a hit-stop, then let go. */
+    private float xr;
+    private float visLag;
+    private float hitStop;
+    /** The base-to-screen map of the foreground, kept so events can find their place on screen. */
+    private float fgZ = 1f;
+    /** The tree row's and the far scenery's zooms: fixed per screen, snapped to whole pixels. */
+    private float midZ = 1f;
+    private float bgZ = 1f;
+    private float fgAx;
+    private float fgAy;
+    private float fgFx;
+    private float fgGround;
+    private float visL;
+    private float visR;
+    /** Squash and stretch, recoil, the stroke beat. */
+    private double landAt = -10;
+    private double stompAt = -10;
+    private double hurtAt = -10;
+    private double catchAt = -10;
+    private double fallAt = -10;
+    private float fallX;
+    private boolean fallPuffed = true;
+    private float lastSp;
+    private boolean spRising;
+    private float lastApex;
+    /** Coins in the air on their way to the counter; the counter only counts them as they land. */
+    private static final int FLY = 32;
+    private final float[] flyX = new float[FLY];
+    private final float[] flyY = new float[FLY];
+    private final double[] flyT = new double[FLY];
+    private final int[] flyV = new int[FLY];
+    private int flyNext;
+    private int inFlight;
+    private float counterPulse;
+    /** "+N" numbers that rise from where they were earned. */
+    private static final int POPS = 8;
+    private final float[] popX = new float[POPS];
+    private final float[] popY = new float[POPS];
+    private final double[] popT = new double[POPS];
+    private final String[] popS = new String[POPS];
+    private final int[] popC = new int[POPS];
+    private int popNext;
+    /** Enemies after the event: flattened by a stomp, or knocked spinning by a hit. */
+    private static final int CORPSES = 8;
+    private final Kind[] corpseKind = new Kind[CORPSES];
+    private final float[] corpseAt = new float[CORPSES];
+    private final int[] corpseWorld = new int[CORPSES];
+    private final double[] corpseT = new double[CORPSES];
+    private final boolean[] corpseKnocked = new boolean[CORPSES];
+    private int corpseNext;
     private String flash = "";
     private double flashUntil;
 
@@ -424,6 +504,41 @@ final class RowRunnerGame extends GameView {
         resetCourse(true);
         loadGhost();
         shownWorld = worldAt(0);
+        resetFeel();
+    }
+
+    /** Visual state only. start() puts sessionSeconds back to 0, so every timestamp goes too. */
+    private void resetFeel() {
+        camOff = 3.5f;
+        camOffV = 0f;
+        camZ = 0f;
+        zoomPunch = 0f;
+        camLift = 0f;
+        camDip = 0f;
+        lastX = x;
+        xr = (float) x;
+        visLag = 0f;
+        hitStop = 0f;
+        landAt = -10;
+        stompAt = -10;
+        hurtAt = -10;
+        catchAt = -10;
+        fallAt = -10;
+        fallPuffed = true;
+        lastSp = 0f;
+        spRising = false;
+        inFlight = 0;
+        counterPulse = 0f;
+        for (int i = 0; i < FLY; i++) {
+            flyV[i] = 0;
+        }
+        for (int i = 0; i < POPS; i++) {
+            popS[i] = null;
+        }
+        for (int i = 0; i < CORPSES; i++) {
+            corpseKind[i] = null;
+        }
+        fx.clear();
     }
 
     @Override
@@ -950,62 +1065,108 @@ final class RowRunnerGame extends GameView {
         }
         whiteFlash = Math.max(0f, whiteFlash - dt * 1.4f);
 
-        shake.step(dt);
-        fx.step(dt, dp(300f));
+        // ---- Everything below is drawing. update() above saw the same base frame as always. ----
+        float vdt = Math.min(dt, 0.05f);
         boolean airNow = airborne();
+        stepFeel(vdt, w, h, speed, groundY, youX, ppm, metre, airNow, world);
+        shake.step(vdt);
+        fx.cell = dp(PIX);
+        if (hitStop <= 0f) {
+            fx.step(vdt, dp(300f));
+        }
         if (wasAirborne && !airNow && started && !over) {
-            fx.burst(youX, groundY, 12, dp(80f), 0.4f, dp(2.5f), world == 2 ? 0xCCFFFFFF : 0xCC8B5A2B, true);
+            land(youX, groundY, world);
         }
         wasAirborne = airNow;
 
+        // Three depths, back to front, each its own zoom so the pixels stay square within a layer:
+        // the far scenery barely zoomed, the tree row between, then the ground, the course and the
+        // runner at full zoom. The shake is felt most up front.
         c.save();
-        c.translate(shake.dx, shake.dy);
-        drawWorld(c, w, h, groundY, ppm, youX, metre, world);
-        drawGhost(c, w, groundY, ppm, youX, dt);
-        legPhase += speed * dt * 10f;
-        float jy = height() * metre;
+        c.translate(shake.dx * 0.3f, shake.dy * 0.3f);
+        drawBackdrop(c, w, h, groundY, ppm, world);
+        c.restore();
+        c.save();
+        float zm = midZ;
+        c.translate(fgAx + shake.dx * 0.6f, h * GROUND_ON_SCREEN + camLift * fgZ * 0.62f + camDip * 0.6f
+                + shake.dy * 0.6f);
+        c.scale(zm, zm);
+        c.translate(-fgFx, -groundY);
+        drawProps(c, w, groundY, ppm, xr, world);
+        c.restore();
+
+        float sp = started && !over && !finished ? strokePhase() : 0f;
         boolean hurt = sessionSeconds < hurtUntil;
         boolean starNow = star();
+        c.save();
+        c.translate(fgAx + shake.dx, fgAy + shake.dy);
+        c.scale(fgZ, fgZ);
+        c.translate(-fgFx, -groundY);
+        drawForeground(c, w, h, groundY, ppm, youX, metre, world);
+        drawCorpses(c, groundY, ppm, youX);
+        drawFall(c, groundY, ppm, youX);
+        drawGhost(c, w, groundY, ppm, youX, dt);
+
+        float jy = height() * metre;
         float lunge = 0f;
         double lp = (sessionSeconds - heroLungeAt) / 0.35;
         if (lp >= 0 && lp < 1) {
             // A dash at the crab: nearly the whole stand-off distance, then back.
             lunge = (float) Math.sin(Math.PI * lp) * Math.max(dp(60f), BOSS_STAND * ppm - dp(130f));
         }
+        // The drive is the push: as the handle comes in the runner surges ahead of the camera, leans
+        // into it and lengthens the stride; through the recovery it settles back.
+        float push = sp * 0.42f * ppm;
+        double ra = sessionSeconds - hurtAt;
+        float recoil = ra >= 0 && ra < 0.6 ? (float) Math.exp(-ra * 7) * 0.8f * ppm : 0f;
+        float recoilUp = ra >= 0 && ra < 0.3 ? (float) Math.sin(ra / 0.3 * Math.PI) * dp(16f) : 0f;
+        double sa = sessionSeconds - stompAt;
+        float bounce = sa >= 0 && sa < 0.34 ? (float) Math.sin(sa / 0.34 * Math.PI) * dp(24f) : 0f;
+        float heroX = youX + lunge + push - recoil;
+        float feetY = groundY - jy - bounce - recoilUp;
         if (starNow) {
-            Fx.glow(c, youX + lunge, groundY - jy - dp(26f), dp(70f), 0x88FFE28A);
+            Fx.glow(c, heroX, feetY - dp(30f), dp(70f), 0x88FFE28A);
             if (started && !over && Math.random() < 0.6) {
-                fx.spawn(youX + lunge - dp(6f), groundY - jy - (float) Math.random() * dp(50f),
+                fx.spawn(heroX - dp(6f), feetY - (float) Math.random() * dp(56f),
                         -dp(120f), (float) (Math.random() - 0.5) * dp(60f), 0.5f, dp(3f),
                         rainbow(sessionSeconds * 3 + Math.random()), false);
             }
-        } else {
-            Fx.glow(c, youX, groundY - jy - dp(24f), dp(40f), 0x33FFFFFF);
         }
         if (!overPit()) {
             // Contact shadow: a stepped oval that shrinks as the runner rises.
-            float shW = dp(17f) * Math.max(0.35f, 1f - jy / dp(120f));
-            float hx = Math.round(youX + lunge);
+            float up = groundY - feetY;
+            float shW = dp(17f) * Math.max(0.35f, 1f - up / dp(120f));
+            float hx = Math.round(heroX);
             blk.setColor(0x38000000);
             c.drawRect(hx - shW, groundY - dp(1.5f), hx + shW, groundY + dp(3f), blk);
             c.drawRect(hx - shW * 0.65f, groundY - dp(3f), hx + shW * 0.65f, groundY + dp(4.5f), blk);
         }
-        if (!hurt || starNow || ((int) (sessionSeconds * 10) % 2 == 0)) {
-            drawHero(c, youX + lunge, groundY - jy, speed, airNow, 0xFF, starNow);
+        boolean hidden = sessionSeconds - fallAt < FALL_HIDE;
+        if (!hidden && (!hurt || starNow || ((int) (sessionSeconds * 10) % 2 == 0))) {
+            squash(airNow, speed);
+            float lean = airNow ? 0.07f
+                    : started && speed > 0.3f ? 0.03f + 0.02f * Math.min(4.5f, speed) + 0.15f * sp : 0f;
+            poseDrive = sp;
+            drawRunner(c, heroX, feetY, speed * (1f + 0.25f * sp), airNow, starNow, sqX, sqY, lean);
+            poseDrive = 0f;
         }
         drawPet(c);
-        drawCombo(c, youX, groundY - jy);
         fx.draw(c);
         c.restore();
+
+        drawWeather(c, w, scrY(groundY), world);
         if (whiteFlash > 0f) {
             paint.setColor(Color.argb((int) (whiteFlash * 200), 255, 255, 255));
             c.drawRect(0, 0, w, h, paint);
         }
-        Fx.speedLines(c, paint, w, h, starNow ? Math.max(speed, 4.5f) : speed, sessionSeconds, dp(1f));
+        Fx.speedLines(c, paint, w, h, starNow ? Math.max(speed, 4.5f) : speed + sp * 1.2f, sessionSeconds, dp(1f));
         if (hurt && !starNow) {
             Fx.vignette(c, w, h, 0.7f, 0x8A1010);
         }
+        drawCombo(c, scrX(heroX), scrY(feetY - dp(70f)));
         drawHud(c, w, h, speed, groundY, youX, world);
+        drawPops(c);
+        drawFlyers(c, w);
         if (shopOpen) {
             drawShop(c, w, h);
         }
@@ -1020,6 +1181,557 @@ final class RowRunnerGame extends GameView {
             }
         }
         return false;
+    }
+
+    /* ---------- 3.26.0: the camera and the game feel. Nothing here is read by the game's rules. ---------- */
+
+    /** Where the ground line sits on screen: low, so the sky gives the jumps room. */
+    private static final float GROUND_ON_SCREEN = 0.80f;
+    /** After a fall the runner is gone this long - down the hole - before popping up past it. */
+    private static final double FALL_HIDE = 0.42;
+
+    private float scrX(float baseX) {
+        return fgAx + (baseX - fgFx) * fgZ;
+    }
+
+    private float scrY(float baseY) {
+        return fgAy + (baseY - fgGround) * fgZ;
+    }
+
+    /** Camera, hit-stop, the stroke beat and the run cycle, once a frame, before anything is drawn. */
+    private void stepFeel(float dt, float w, float h, float speed, float groundY, float youX, float ppm,
+                          float metre, boolean airNow, int world) {
+        // A teleport (a fall, a continue, the boss stand-off) is not motion: the camera stays where it
+        // was and glides after the runner instead of cutting.
+        float moved = (float) (x - lastX);
+        lastX = x;
+        if (Math.abs(moved) > 1.2f) {
+            camOff -= moved;
+            visLag = 0f;
+            moved = 0f;
+        }
+        // Hit-stop: the drawn world holds for a few frames while the run carries on underneath, then
+        // catches up in about a tenth of a second.
+        if (hitStop > 0f) {
+            hitStop -= dt;
+            visLag = Math.min(0.8f, visLag + moved);
+        } else {
+            visLag -= visLag * Math.min(1f, dt * 16f);
+        }
+        xr = (float) x - visLag;
+
+        if (!fallPuffed && sessionSeconds - fallAt >= FALL_HIDE) {
+            fallPuffed = true;
+            fx.burst(youX, groundY - dp(24f), 22, dp(150f), 0.45f, dp(3.5f), 0xEEFFFFFF, false);
+            landAt = sessionSeconds;
+        }
+
+        // The stroke beat. strokePhase climbs through the drive, so the catch is where it turns up.
+        float sp = started && !over && !finished ? strokePhase() : 0f;
+        boolean rising = sp > lastSp + 0.0005f;
+        if (rising && !spRising && sp < 0.4f && sessionSeconds - catchAt > 0.6) {
+            onCatch(youX, groundY, world, airNow, ppm);
+        }
+        if (rising) {
+            spRising = true;
+        } else if (sp < lastSp - 0.0005f || sp <= 0f) {
+            spRising = false;
+        }
+        lastSp = sp;
+
+        // Run cycle: cadence from speed (about the rate the feet would really plant at), quickened by
+        // the drive, with a kick of dust at every footfall - more of it while you pull.
+        if (hitStop <= 0f) {
+            float before = legPhase;
+            legPhase += speed * dt * 5.6f * (1f + 0.35f * sp);
+            if (!airNow && started && speed > 0.4f
+                    && (int) (legPhase / Math.PI) != (int) (before / Math.PI)) {
+                footfall(youX + sp * 0.42f * ppm, groundY, world, sp);
+            }
+        }
+
+        // Lead: further ahead the faster you run; out over the middle of a jump so the whole arc is in
+        // frame; a little further when the next obstacle comes on; halfway to the King Crab.
+        float look = 2.5f + 0.4f * speed;
+        if (airNow && jumpFrom >= 0) {
+            look = Math.max(look, (float) (jumpFrom - x) + jumpLen * 0.5f + 1.4f);
+        }
+        if (fighting && boss != null) {
+            look = (boss.at - (float) x) * 0.5f + 0.5f;
+        } else {
+            Thing next = nextObstacle(16f);
+            if (next != null) {
+                float ahead = next.at - (float) x;
+                look = next.kind == Kind.BOSS ? Math.max(look, ahead * 0.5f + 0.5f)
+                        : Math.max(look, Math.min(5.4f, ahead - 6.4f));
+            }
+        }
+        float k = 3.4f;
+        camOffV += (k * k * (look - camOff) - 2f * k * camOffV) * dt;
+        camOff += camOffV * dt;
+        // Never lead so far either way that the view runs off the baked ground tile.
+        float halfView = w * 0.5f / Math.max(1f, camZ > 0f ? camZ : 2f);
+        float lo = Math.max(-2f, (halfView - youX - dp(OVERSCAN) * 0.5f) / ppm);
+        float hi = Math.min(8f, (w - dp(OVERSCAN) * 0.5f - halfView - youX) / ppm);
+        if (camOff < lo || camOff > hi) {
+            camOff = Math.max(lo, Math.min(hi, camOff));
+            camOffV = 0f;
+        }
+
+        // Zoom: the runner about a fifth of the screen tall. Out a touch for the crab, in as its claw
+        // winds up; punches in on impacts (zoomPunch).
+        // Each target is snapped so one art pixel is a whole number of screen pixels: the foreground
+        // at 7, the tree row at 5, the far scenery at 4 on the tablet. Only transients are fractional.
+        float unit = dp(PIX);
+        float z0 = snapZoom(Math.max(1.5f, Math.min(2.6f, h * 0.19f / dp(66f))), unit);
+        bgZ = snapZoom(1f + (z0 - 1f) * 0.22f, unit);
+        midZ = snapZoom(1f + (z0 - 1f) * 0.62f, unit);
+        float zt = z0;
+        if (fighting) {
+            zt = snapZoom(z0 * 0.9f, unit);
+            if (windupStart > 0) {
+                zt += z0 * 0.1f * (float) Math.min(1.0, (sessionSeconds - windupStart) / WINDUP);
+            }
+        } else if (over || finished) {
+            zt = snapZoom(z0 * 0.94f, unit);
+        }
+        camZ = camZ <= 0f ? zt : camZ + (zt - camZ) * Math.min(1f, dt * 3f);
+        zoomPunch = Math.min(zoomPunch, camZ * 0.22f);
+        zoomPunch -= zoomPunch * Math.min(1f, dt * 9f);
+        // Rise a little with each jump, lagging it, so the arc reads against the ground.
+        camLift += (height() * metre * 0.38f - camLift) * Math.min(1f, dt * 7f);
+        camDip -= camDip * Math.min(1f, dt * 10f);
+        counterPulse = Math.max(0f, counterPulse - dt * 4f);
+
+        fgZ = camZ + zoomPunch;
+        fgAx = w * 0.5f;
+        fgAy = h * GROUND_ON_SCREEN + camLift * fgZ + camDip;
+        fgFx = youX + camOff * ppm;
+        fgGround = groundY;
+        visL = fgFx - fgAx / fgZ - dp(40f);
+        visR = fgFx + (w - fgAx) / fgZ + dp(40f);
+    }
+
+    private static float snapZoom(float z, float unit) {
+        return Math.max(1f, Math.round(z * unit)) / unit;
+    }
+
+    /** The nearest thing ahead the runner must deal with, for the camera to lead toward. */
+    private Thing nextObstacle(float range) {
+        Thing best = null;
+        for (int i = 0, n = things.size(); i < n; i++) {
+            Thing t = things.get(i);
+            if (t.done || !(t.needsJump() || t.kind == Kind.WALL || t.kind == Kind.BOSS)) {
+                continue;
+            }
+            if (t.at < x || t.at > x + range) {
+                continue;
+            }
+            if (best == null || t.at < best.at) {
+                best = t;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Seconds until update() will launch the next jump, or -1: the same first-match search and the
+     * same trigger distance it uses, read only, so the anticipation crouch lands on the take-off.
+     */
+    private float timeToJump(float speed) {
+        if (!started || over || finished || fighting || shopOpen || airborne() || sessionSeconds < bonkUntil) {
+            return -1f;
+        }
+        for (int i = 0, n = things.size(); i < n; i++) {
+            Thing t = things.get(i);
+            if (t.done || !t.needsJump() || t.at < x - 0.2f) {
+                continue;
+            }
+            float trigger = 0.8f + speed * 0.18f + (t.isEnemy() ? 0.6f : 0f);
+            float closing = speed + (t.isEnemy() ? (t.kind == Kind.SPIKY ? ENEMY_SPEED * 1.4f : ENEMY_SPEED) : 0f);
+            return Math.max(0f, (t.at - (float) x - trigger) / Math.max(0.3f, closing));
+        }
+        return -1f;
+    }
+
+    private static int dustColour(int world) {
+        return world == 0 ? 0xDDC9A577 : world == 1 ? 0xDDF2D59A : world == 2 ? 0xEEFFFFFF : 0xCC9A98A8;
+    }
+
+    /** The catch: the rower's drive begins. Dust kicks back off the feet and streaks pull past. */
+    private void onCatch(float youX, float groundY, int world, boolean airNow, float ppm) {
+        catchAt = sessionSeconds;
+        if (airNow) {
+            return;
+        }
+        int dust = dustColour(world);
+        for (int i = 0; i < 7; i++) {
+            fx.spawn(youX - dp(4f), groundY - dp(2f),
+                    -dp(90f + 120f * (float) Math.random()), -dp(20f + 70f * (float) Math.random()),
+                    0.35f + 0.2f * (float) Math.random(), dp(1.8f + (float) Math.random() * 1.6f), dust, true);
+        }
+        for (int i = 0; i < 4; i++) {
+            fx.spawn(youX - dp(10f), groundY - dp(14f + 44f * (float) Math.random()),
+                    -dp(260f + 120f * (float) Math.random()), 0f, 0.22f, dp(1.6f), 0x99FFFFFF, false);
+        }
+    }
+
+    private void footfall(float footX, float groundY, int world, float drive) {
+        int dust = dustColour(world);
+        int n = 1 + Math.round(drive * 3f);
+        for (int i = 0; i < n; i++) {
+            fx.spawn(footX - dp(4f), groundY - dp(1f),
+                    -dp(30f + 70f * (float) Math.random()) - drive * dp(60f),
+                    -dp(15f + 40f * (float) Math.random()),
+                    0.26f + 0.14f * (float) Math.random(), dp(1.5f + (float) Math.random()), dust, true);
+        }
+    }
+
+    /** Touch-down: squash (see squash()), a dip of the camera with the weight, dust out both sides. */
+    private void land(float youX, float groundY, int world) {
+        landAt = sessionSeconds;
+        camDip = dp(3f + 2.2f * Math.min(3.5f, jumpApex));
+        int dust = dustColour(world);
+        for (int i = 0; i < 12; i++) {
+            float dir = (i & 1) == 0 ? 1f : -1f;
+            fx.spawn(youX + dir * dp(8f), groundY - dp(1f),
+                    dir * dp(50f + 110f * (float) Math.random()), -dp(20f + 60f * (float) Math.random()),
+                    0.32f + 0.16f * (float) Math.random(), dp(1.8f + (float) Math.random() * 1.4f), dust, true);
+        }
+    }
+
+    /* The runner's squash and stretch this frame, volume roughly kept: wide when short, thin when tall. */
+    private float sqX = 1f;
+    private float sqY = 1f;
+    /** The stroke's drive, handed to the pose for a longer stride and harder arms; 0 for ghost and shop. */
+    private float poseDrive;
+
+    private void squash(boolean airNow, float speed) {
+        float sx = 1f;
+        float sy = 1f;
+        if (airNow && jumpFrom >= 0 && jumpLen > 0f) {
+            // Stretched off the ground, round at the apex, stretched a little less coming down.
+            float f = (float) ((x - jumpFrom) / jumpLen);
+            float v = 1f - 2f * f;
+            float st = v > 0 ? 0.24f * v * v : 0.10f * v * v;
+            sy = 1f + st;
+            sx = 1f / (1f + st * 0.85f);
+        } else if (!airNow) {
+            double a = sessionSeconds - landAt;
+            if (a >= 0 && a < 0.4) {
+                // Squash on landing, overshoot into a small stretch, settle.
+                float s = 0.32f * (float) (Math.exp(-a * 11) * Math.cos(a * 24));
+                sy = 1f - s;
+                sx = 1f + s * 0.9f;
+            }
+            float tt = timeToJump(speed);
+            if (tt >= 0f && tt < 0.14f) {
+                // Anticipation: crouch into the take-off the frames before it comes.
+                float k = 1f - tt / 0.14f;
+                sy *= 1f - 0.22f * k;
+                sx *= 1f + 0.16f * k;
+            }
+            if (speed < 0.3f) {
+                sy *= 1f + 0.022f * (float) Math.sin(sessionSeconds * 2.6);   // breathing, standing still
+            }
+        }
+        sqX = sx;
+        sqY = sy;
+    }
+
+    /** The live runner, squashed about its feet and leaned by a skew (which keeps pixel rows level). */
+    private void drawRunner(Canvas c, float bx, float feetY, float poseSpeed, boolean inAir, boolean star,
+                            float sx, float sy, float lean) {
+        c.save();
+        c.translate(Math.round(bx), Math.round(feetY));
+        c.scale(sx, sy);
+        if (lean != 0f) {
+            c.skew(-lean, 0f);
+        }
+        drawHero(c, 0f, 0f, poseSpeed, inAir, 0xFF, star);
+        c.restore();
+    }
+
+    /* ---------- coins that fly to the counter, numbers that rise ---------- */
+
+    private static final String[] PLUS = plusStrings();
+
+    private static String[] plusStrings() {
+        String[] s = new String[100];
+        for (int i = 0; i < s.length; i++) {
+            s[i] = "+" + i;
+        }
+        return s;
+    }
+
+    private static String plus(int n) {
+        return n >= 0 && n < PLUS.length ? PLUS[n] : "+" + n;
+    }
+
+    /** Coins earned at a point in the base frame: they pop, then fly to the counter, which ticks as they land. */
+    private void flyCoin(float bx, float by, int value) {
+        if (value <= 0) {
+            return;
+        }
+        int pieces = Math.min(4, value);
+        float sx = scrX(bx);
+        float sy = scrY(by);
+        for (int p = 0; p < pieces; p++) {
+            int i = flyNext;
+            flyNext = (flyNext + 1) % FLY;
+            if (flyV[i] > 0) {
+                inFlight -= flyV[i];   // the ring wrapped: count the old one as landed
+            }
+            flyX[i] = sx + (p - (pieces - 1) * 0.5f) * dp(16f);
+            flyY[i] = sy;
+            flyT[i] = sessionSeconds + p * 0.05;
+            flyV[i] = value / pieces + (p == 0 ? value % pieces : 0);
+            inFlight += flyV[i];
+        }
+    }
+
+    private void clearFlyers() {
+        for (int i = 0; i < FLY; i++) {
+            flyV[i] = 0;
+        }
+        inFlight = 0;
+    }
+
+    private void drawFlyers(Canvas c, float w) {
+        float tx = w - dp(100f);
+        float ty = dp(24f);
+        for (int i = 0; i < FLY; i++) {
+            if (flyV[i] <= 0) {
+                continue;
+            }
+            float a = (float) (sessionSeconds - flyT[i]);
+            if (a < 0f) {
+                continue;
+            }
+            float px;
+            float py;
+            float s;
+            float popH = dp(48f);
+            if (a < 0.14f) {
+                float u = a / 0.14f;
+                float e = 1f - (1f - u) * (1f - u);
+                px = flyX[i];
+                py = flyY[i] - popH * e;
+                s = 1f + 0.6f * e;
+            } else {
+                float u = (a - 0.14f) / 0.42f;
+                if (u >= 1f) {
+                    inFlight = Math.max(0, inFlight - flyV[i]);
+                    flyV[i] = 0;
+                    counterPulse = 1f;
+                    continue;
+                }
+                float e = u * u;
+                float x0 = flyX[i];
+                float y0 = flyY[i] - popH;
+                float cx = x0 + (tx - x0) * 0.2f;
+                float cy = Math.min(y0, ty) - dp(60f);
+                float m = 1f - e;
+                px = m * m * x0 + 2f * m * e * cx + e * e * tx;
+                py = m * m * y0 + 2f * m * e * cy + e * e * ty;
+                s = 1.6f - 0.9f * e;
+            }
+            c.save();
+            c.translate(px, py);
+            float z = s * fgZ * 0.85f;
+            c.scale(z, z);
+            drawCoin(c, 0f, 0f, 3, sessionSeconds * 14 + i);
+            c.restore();
+        }
+    }
+
+    private void pop(float bx, float by, String text, int colour) {
+        int i = popNext;
+        popNext = (popNext + 1) % POPS;
+        popX[i] = scrX(bx);
+        popY[i] = scrY(by);
+        popT[i] = sessionSeconds;
+        popS[i] = text;
+        popC[i] = colour;
+    }
+
+    private void drawPops(Canvas c) {
+        for (int i = 0; i < POPS; i++) {
+            if (popS[i] == null) {
+                continue;
+            }
+            float a = (float) (sessionSeconds - popT[i]);
+            if (a > 0.85f || a < 0f) {
+                popS[i] = null;
+                continue;
+            }
+            float u = a / 0.85f;
+            float rise = dp(80f) * (1f - (1f - u) * (1f - u));
+            int alpha = a < 0.6f ? 255 : (int) (255 * (0.85f - a) / 0.25f);
+            float size = 22f * (a < 0.1f ? 1f + (0.1f - a) / 0.1f * 0.5f : 1f);
+            bold(c, popS[i], popX[i], popY[i] - rise, size, withAlpha(popC[i], Math.max(0, alpha)), Paint.Align.CENTER);
+        }
+    }
+
+    /* ---------- enemies after the event ---------- */
+
+    private void corpse(Thing t, boolean knocked) {
+        int i = corpseNext;
+        corpseNext = (corpseNext + 1) % CORPSES;
+        corpseKind[i] = t.kind;
+        corpseAt[i] = t.at;
+        corpseWorld[i] = worldAt(t.at);
+        corpseT[i] = sessionSeconds;
+        corpseKnocked[i] = knocked;
+    }
+
+    /** A stomped enemy is flattened on the spot and blinks out; one that hit you spins away. */
+    private void drawCorpses(Canvas c, float groundY, float ppm, float youX) {
+        for (int i = 0; i < CORPSES; i++) {
+            Kind k = corpseKind[i];
+            if (k == null) {
+                continue;
+            }
+            double a = sessionSeconds - corpseT[i];
+            if (a < 0 || a > 0.7) {
+                corpseKind[i] = null;
+                continue;
+            }
+            float sx = youX + (corpseAt[i] - xr) * ppm;
+            c.save();
+            if (corpseKnocked[i]) {
+                float t = (float) a;
+                c.translate(t * dp(240f), -t * dp(260f) + t * t * dp(900f));
+                c.rotate(t * 760f, sx, groundY - dp(15f));
+                drawEnemyAt(c, k, 0f, sx, groundY, corpseWorld[i], true);
+            } else {
+                if (a > 0.32 && ((int) (a * 24)) % 2 == 0) {
+                    c.restore();
+                    continue;
+                }
+                float flat = a < 0.06 ? 0.25f : 0.25f + 0.08f * (float) Math.sin((a - 0.06) * 30) * (float) Math.exp(-(a - 0.06) * 8);
+                c.scale(1.5f, flat, sx, groundY);
+                drawEnemyAt(c, k, 0f, sx, groundY, corpseWorld[i], true);
+            }
+            c.restore();
+        }
+    }
+
+    /** After a fall the runner tumbles into the gap, while the real one waits to pop up past it. */
+    private void drawFall(Canvas c, float groundY, float ppm, float youX) {
+        double a = sessionSeconds - fallAt;
+        if (a < 0 || a > 0.9) {
+            return;
+        }
+        float t = (float) a;
+        float bx = youX + (fallX - xr) * ppm + t * dp(50f);
+        float by = groundY - dp(70f) * t + dp(1400f) * t * t;
+        c.save();
+        c.rotate(t * 300f, bx, by - dp(30f));
+        drawHero(c, bx, by, 0f, true, 0xFF, false);
+        c.restore();
+    }
+
+    /** Impact shake: kicks hard and dies in about a fifth of a second, rather than wobbling. */
+    private static final class Jolt {
+        private float amount;
+        private float t;
+        float dx;
+        float dy;
+
+        void kick(float px) {
+            amount = Math.max(amount, px);
+        }
+
+        void step(float dt) {
+            amount = Math.max(0f, amount * (float) Math.exp(-dt * 13f) - dt * 2f);
+            t += dt;
+            dx = (float) Math.sin(t * 97.0) * amount;
+            dy = (float) Math.cos(t * 73.0) * amount;
+        }
+    }
+
+    /**
+     * Square particles snapped to the art-pixel grid, so dust and debris are pixel art too. The same
+     * calls as Fx.Particles, in the base frame, drawn under the camera.
+     */
+    private static final class Bits {
+        private static final int MAX = 280;
+        private final float[] x = new float[MAX];
+        private final float[] y = new float[MAX];
+        private final float[] vx = new float[MAX];
+        private final float[] vy = new float[MAX];
+        private final float[] life = new float[MAX];
+        private final float[] maxLife = new float[MAX];
+        private final float[] size = new float[MAX];
+        private final int[] color = new int[MAX];
+        private final boolean[] gravity = new boolean[MAX];
+        private final Paint paint = new Paint();
+        private int next;
+        /** One art pixel, set each frame. */
+        float cell = 3f;
+
+        void clear() {
+            for (int i = 0; i < MAX; i++) {
+                life[i] = 0f;
+            }
+        }
+
+        void spawn(float px, float py, float pvx, float pvy, float seconds, float radius, int argb, boolean falls) {
+            int i = next;
+            next = (next + 1) % MAX;
+            x[i] = px;
+            y[i] = py;
+            vx[i] = pvx;
+            vy[i] = pvy;
+            life[i] = seconds;
+            maxLife[i] = seconds;
+            size[i] = radius;
+            color[i] = argb;
+            gravity[i] = falls;
+        }
+
+        void burst(float px, float py, int n, float speed, float seconds, float radius, int argb, boolean falls) {
+            for (int k = 0; k < n; k++) {
+                double a = Math.random() * Math.PI * 2;
+                float s = speed * (0.4f + (float) Math.random() * 0.6f);
+                spawn(px, py, (float) Math.cos(a) * s, (float) Math.sin(a) * s,
+                        seconds * (0.6f + (float) Math.random() * 0.4f), radius, argb, falls);
+            }
+        }
+
+        void step(float dt, float gravityPx) {
+            for (int i = 0; i < MAX; i++) {
+                if (life[i] <= 0) {
+                    continue;
+                }
+                life[i] -= dt;
+                x[i] += vx[i] * dt;
+                y[i] += vy[i] * dt;
+                if (gravity[i]) {
+                    vy[i] += gravityPx * dt;
+                }
+                vx[i] *= 0.98f;
+            }
+        }
+
+        void draw(Canvas c) {
+            float q = cell;
+            for (int i = 0; i < MAX; i++) {
+                if (life[i] <= 0) {
+                    continue;
+                }
+                float f = life[i] / maxLife[i];
+                // Shrinks in whole art pixels, fades only at the very end.
+                float side = Math.max(1, Math.round(size[i] * 2f * (0.45f + 0.55f * f) / q)) * q;
+                float px = Math.round(x[i] / q) * q;
+                float py = Math.round(y[i] / q) * q;
+                paint.setColor(color[i]);
+                paint.setAlpha((int) (((color[i] >>> 24) & 0xFF) * Math.min(1f, f / 0.3f)));
+                float hs = side * 0.5f;
+                c.drawRect(px - hs, py - hs, px + hs, py + hs, paint);
+            }
+        }
     }
 
     private void update(float dt, float speed, float w, float groundY, float youX, float metre) {
@@ -1039,6 +1751,7 @@ final class RowRunnerGame extends GameView {
                 starNow = true;
                 shake.kick(dp(6f));
                 fx.burst(youX, groundY - dp(30f), 40, dp(220f), 0.8f, dp(4f), 0xFFFFE28A, false);
+                zoomPunch += camZ * 0.08f;
                 say("INVINCIBLE!");
             }
         }
@@ -1092,12 +1805,18 @@ final class RowRunnerGame extends GameView {
                     if (x >= t.at + 1f) {
                         t.done = true;
                         coins++;
+                        flyCoin(youX, groundY - t.size * metre - dp(12f), 1);
                     } else if (x >= t.at - 0.3f && hNow < t.size) {
                         t.done = true;
                         fx.burst(youX + dp(10f), groundY - t.size * metre / 2f, 24, dp(150f), 0.6f, dp(4f),
                                 CRATE[worldAt(t.at)], true);
+                        fx.burst(youX + dp(10f), groundY - t.size * metre / 2f, 8, dp(190f), 0.8f, dp(6f),
+                                CRATE_LINE[worldAt(t.at)], true);
+                        hitStop = Math.max(hitStop, 0.05f);
+                        shake.kick(dp(5f));
                         if (starNow) {
                             coins++;
+                            flyCoin(youX + dp(10f), groundY - t.size * metre / 2f, 1);
                             say("SMASH!");
                         } else {
                             hit("CRATE!");
@@ -1109,7 +1828,10 @@ final class RowRunnerGame extends GameView {
                         if (peakWatts >= t.size || starNow) {
                             t.done = true;
                             fx.burst(youX + dp(10f), groundY - dp(40f), 30, dp(160f), 0.8f, dp(4f), 0xFFB33A3A, true);
+                            fx.burst(youX + dp(10f), groundY - dp(40f), 10, dp(220f), 0.9f, dp(6f), 0xFF6A1C1C, true);
                             shake.kick(dp(8f));
+                            hitStop = Math.max(hitStop, 0.07f);
+                            zoomPunch += camZ * 0.06f;
                             say("SMASH!");
                         } else if (sessionSeconds > hurtUntil) {
                             t.done = true;
@@ -1124,6 +1846,7 @@ final class RowRunnerGame extends GameView {
                         if (hNow < 1.2f) {
                             coins++;
                             fx.burst(youX, groundY - dp(24f), 8, dp(80f), 0.4f, dp(3f), 0xFFF5C518, true);
+                            flyCoin(youX, groundY - dp(20f), 1);
                         }
                     }
                     break;
@@ -1133,6 +1856,7 @@ final class RowRunnerGame extends GameView {
                         if (Math.abs(hNow - t.height) < 0.9f) {
                             coins++;
                             fx.burst(youX, groundY - hNow * metre - dp(20f), 8, dp(80f), 0.4f, dp(3f), 0xFFF5C518, true);
+                            flyCoin(youX, groundY - t.height * metre - dp(20f), 1);
                         }
                     }
                     break;
@@ -1142,6 +1866,8 @@ final class RowRunnerGame extends GameView {
                         if (speed >= highCoinSpeed()) {
                             coins += 5;
                             fx.burst(youX, groundY - dp(90f), 24, dp(140f), 0.7f, dp(3.5f), 0xFFF5C518, true);
+                            flyCoin(youX, groundY - dp(90f), 5);
+                            pop(youX, groundY - dp(104f), plus(5), 0xFFFFE28A);
                             say("+5");
                         }
                     }
@@ -1181,6 +1907,15 @@ final class RowRunnerGame extends GameView {
                             stomps++;
                             fx.burst(youX, groundY - dp(20f), 18 + combo * 3, dp(130f), 0.5f, dp(3.5f),
                                     enemyColour(t.kind, worldAt(t.at)), true);
+                            // The stomp lands: the world holds for a beat, the enemy flattens, the
+                            // runner springs off it and its coins fly to the counter.
+                            corpse(t, false);
+                            hitStop = Math.max(hitStop, 0.07f);
+                            zoomPunch += camZ * 0.06f;
+                            shake.kick(dp(4f));
+                            stompAt = sessionSeconds;
+                            flyCoin(youX, groundY - dp(24f), 2 * mult);
+                            pop(youX, groundY - dp(40f), plus(2 * mult), combo >= 2 ? rainbow(combo * 0.35) : 0xFFFFE28A);
                             if (combo >= 2) {
                                 fx.burst(youX, groundY - dp(46f), 10, dp(110f), 0.5f, dp(3f),
                                         rainbow(combo * 0.4), false);
@@ -1189,6 +1924,7 @@ final class RowRunnerGame extends GameView {
                                 say(stomps % 5 == 0 ? stomps + " STOMPS!" : starNow ? "BOP!" : "STOMP");
                             }
                         } else {
+                            corpse(t, true);
                             hit("OUCH!");
                         }
                     }
@@ -1235,6 +1971,9 @@ final class RowRunnerGame extends GameView {
             bossHitAt = now;
             heroLungeAt = now;
             shake.kick(dp(counter ? 14f : 8f));
+            hitStop = Math.max(hitStop, counter ? 0.12f : 0.07f);
+            zoomPunch += camZ * (counter ? 0.1f : 0.05f);
+            pop(bossX - dp(40f), groundY - dp(150f), plus(dmg).replace('+', '-'), counter ? BAD : 0xFFFFE28A);
             fx.burst(bossX - dp(40f), groundY - dp(70f), counter ? 40 : 22, dp(200f), 0.6f, dp(4f),
                     BOSS_BODY[bossWorld(boss.at)], true);
             fx.burst(bossX - dp(40f), groundY - dp(70f), 10, dp(160f), 0.4f, dp(3f), 0xFFFFFFFF, false);
@@ -1282,7 +2021,11 @@ final class RowRunnerGame extends GameView {
         windupStart = -1;
         pendingSurges = 0;
         shake.kick(dp(18f));
+        hitStop = Math.max(hitStop, 0.16f);
+        zoomPunch += camZ * 0.14f;
         fx.burst(bossX, groundY - dp(70f), 70, dp(300f), 1.0f, dp(5f), 0xFFF5C518, true);
+        flyCoin(bossX - dp(30f), groundY - dp(90f), prize);
+        pop(bossX, groundY - dp(160f), plus(prize), 0xFFFFE28A);
         fx.burst(bossX, groundY - dp(70f), 40, dp(260f), 0.9f, dp(4f), BOSS_BODY[bossWorld(boss.at)], true);
         say("BOSS DOWN!  +" + prize);
         boss = null;
@@ -1296,6 +2039,8 @@ final class RowRunnerGame extends GameView {
         hearts--;
         shake.kick(dp(12f));
         hurtUntil = sessionSeconds + 1.5;
+        hurtAt = sessionSeconds;
+        hitStop = Math.max(hitStop, 0.06f);
         say(what);
         checkOver();
     }
@@ -1306,6 +2051,9 @@ final class RowRunnerGame extends GameView {
         shake.kick(dp(10f));
         hurtUntil = sessionSeconds + 1.5;
         jumpFrom = -1;
+        fallX = (float) x;
+        fallAt = sessionSeconds;
+        fallPuffed = false;
         say("ROW FASTER TO CLEAR THE GAPS");
         // Back on the far side, so the same gap is not fatal twice.
         runStart = sessionMeters - (pit.at + pit.size + 1);
@@ -1354,6 +2102,7 @@ final class RowRunnerGame extends GameView {
         bonkUntil = 0;
         hurtUntil = sessionSeconds + 1.5;
         shownWorld = worldAt(x);
+        clearFlyers();
         continues++;
         say("FROM THE " + Math.round(checkpoint) + " m FLAG");
     }
@@ -1449,7 +2198,7 @@ final class RowRunnerGame extends GameView {
             return;
         }
         // The post where the best run ended.
-        float px = youX + (ghostEnd - (float) x) * ppm;
+        float px = youX + (ghostEnd - xr) * ppm;
         if (px > -dp(40f) && px < w + dp(40f)) {
             float q = dp(PIX);
             px = Math.round(px);
@@ -1471,8 +2220,8 @@ final class RowRunnerGame extends GameView {
         }
         float gx = ghostAt(runClock);
         float gSpeed = Math.max(0f, gx - ghostAt(runClock - 1.0));
-        ghostLegPhase += gSpeed * dt * 10f;
-        float sx = youX + (gx - (float) x) * ppm;
+        ghostLegPhase += gSpeed * dt * 5.6f;
+        float sx = youX + (gx - xr) * ppm;
         if (sx > -dp(20f) && sx < w + dp(20f)) {
             float keep = legPhase;
             legPhase = ghostLegPhase;
@@ -1702,14 +2451,22 @@ final class RowRunnerGame extends GameView {
         c.restore();
     }
 
-    private void drawWorld(Canvas c, float w, float h, float groundY, float ppm, float youX, float metre, int world) {
-        float camX = (float) x;
+    /**
+     * The far scenery - sky, sun, clouds, two mountain ranges, the landmark, the hills, the sky
+     * traffic - under its own gentle zoom (a quarter of the foreground's), anchored so its horizon
+     * sits on the foreground's ground line and lifting only a third as far in a jump. That depth
+     * difference is the parallax of the camera itself.
+     */
+    private void drawBackdrop(Canvas c, float w, float h, float groundY, float ppm, int world) {
+        float camX = xr;
         float px = dp(PIX);
         float os = dp(OVERSCAN);
         ensureBaked(world, w, h, groundY);
-        // Back to front: banded sky, sun, far clouds, two ranges of mountains (the far one hazed
-        // toward the horizon colour), the landmark, hills, sky traffic, near clouds, the row of
-        // trees, weather, then the ground the runner is on.
+        c.drawColor(SKY_TOP[world]);
+        float zb = bgZ;
+        c.translate(w * 0.5f, h * GROUND_ON_SCREEN + camLift * fgZ * 0.3f + camDip * 0.3f);
+        c.scale(zb, zb);
+        c.translate(-(w * 0.5f + camOff * ppm * 0.12f), -groundY);
         c.save();
         c.translate(-os, -os);
         c.scale(px, px);
@@ -1724,16 +2481,23 @@ final class RowRunnerGame extends GameView {
         drawLandmark(c, w, groundY, ppm, camX, world);
         android.graphics.Bitmap hill = layers[L_HILL];
         drawTiled(c, hill, camX * ppm * 0.12f, groundY + dp(12f) - hill.getHeight() * px, px);
+        // Below the hills, in case a jump's camera lift opens a sliver under the tree row.
+        blk.setColor(Pix.shade(HILL[world], 0.86f));
+        c.drawRect(-os, groundY + dp(10f), w + os, groundY + dp(400f), blk);
         drawSkyLife(c, w, h, world);
         drawClouds(c, w, h, camX, ppm, world, false);
-        drawProps(c, w, groundY, ppm, camX, world);
-        drawWeather(c, w, groundY, world);
+    }
+
+    /** The ground, the course, the beaten crab - in the base frame, under the full camera. */
+    private void drawForeground(Canvas c, float w, float h, float groundY, float ppm, float youX, float metre, int world) {
+        float camX = xr;
         drawGround(c, w, groundY, ppm, youX, camX, world);
 
         for (int i = 0, n = things.size(); i < n; i++) {
             Thing t = things.get(i);
             float sx = youX + (t.at - camX) * ppm;
-            if (sx < -dp(240f) || sx > w + dp(160f)) {
+            float right = sx + (t.kind == Kind.PIT ? t.size * ppm : 0f);
+            if (right < visL - dp(140f) || sx > visR + dp(140f)) {
                 continue;
             }
             int tw = worldAt(t.at);
@@ -1768,6 +2532,7 @@ final class RowRunnerGame extends GameView {
                     }
                     float cy = t.kind == Kind.HIGH_COIN ? groundY - dp(90f)
                             : t.kind == Kind.ARC_COIN ? groundY - dp(20f) - t.height * metre : groundY - dp(20f);
+                    cy += (float) Math.sin(sessionSeconds * 4 + t.at * 1.3) * dp(2f);   // drawn only: they float
                     Fx.glow(c, sx, cy, dp(14f), 0x55FFE28A);
                     drawCoin(c, sx, cy, t.kind == Kind.HIGH_COIN ? 4 : 3, sessionSeconds * 5 + t.at * 0.9);
                     if (t.kind == Kind.HIGH_COIN) {
@@ -1821,8 +2586,8 @@ final class RowRunnerGame extends GameView {
     /** A pixel sun with rays that tick round, or the castle's cratered moon. */
     private void drawSun(Canvas c, float w, float h, int world) {
         float q = dp(PIX);
-        float sx = Math.round(w * 0.85f);
-        float sy = Math.round(h * 0.14f);
+        float sx = Math.round(w * 0.74f);
+        float sy = Math.round(h * 0.22f);
         if (world == 3) {
             Fx.glow(c, sx, sy, dp(70f), 0x44D8D0FF);
             pixelDisc(c, sx, sy, 9, q, 0xFFB8B0CC);
@@ -1884,7 +2649,7 @@ final class RowRunnerGame extends GameView {
                 cx += span;
             }
             cx -= dp(150f);
-            float cy = far ? h * 0.17f + (i % 3) * dp(28f) : h * 0.10f + (i % 2) * dp(44f);
+            float cy = far ? h * 0.22f + (i % 3) * dp(24f) : h * 0.15f + (i % 2) * dp(40f);
             c.save();
             c.translate(Math.round(cx), Math.round(cy));
             c.scale(px, px);
@@ -1995,7 +2760,7 @@ final class RowRunnerGame extends GameView {
         float fx0 = (float) (w - ((t * dp(world == 3 ? 70f : 45f)) % (w + dp(300f))));
         for (int b = 0; b < 4; b++) {
             float bx = Math.round(fx0 + b * dp(28f));
-            float by = Math.round(h * 0.26f + (b % 2) * dp(14f) + (world == 3 ? (float) Math.sin(t * 7 + b) * dp(8f) : 0f));
+            float by = Math.round(h * 0.31f + (b % 2) * dp(14f) + (world == 3 ? (float) Math.sin(t * 7 + b) * dp(8f) : 0f));
             boolean up = ((int) (t * (world == 3 ? 12 : 6) + b)) % 2 == 0;
             c.drawRect(bx - px * 2, by + (up ? -px : 0), bx - px, by + (up ? 0 : px), blk);
             c.drawRect(bx - px, by, bx + px, by + px, blk);
@@ -2006,7 +2771,7 @@ final class RowRunnerGame extends GameView {
         }
         float q = dp(PIX);
         float ax = Math.round((float) (((t * dp(18f)) % (w + dp(400f))) - dp(200f)));
-        float ay = Math.round(h * 0.20f);
+        float ay = Math.round(h * 0.25f);
         // Envelope: outline, body, a shaded belly and a highlight along the top.
         blk.setColor(INK);
         c.drawRect(ax - dp(60f) - q, ay - dp(14f) - q, ax + dp(60f) + q, ay + dp(14f) + q, blk);
@@ -2117,7 +2882,7 @@ final class RowRunnerGame extends GameView {
             float fall = (float) ((i * 53.7 + t * dp(world == 2 ? 55f : 40f) * speed) % groundY);
             float fy = world == 2 ? fall : groundY - fall;
             blk.setColor(world == 2 ? 0xDDFFFFFF : ((i & 1) == 0 ? 0xCCFF8A2A : 0xAAFFD27A));
-            float s = dp(world == 2 ? 1.5f + (i % 3) : 1.2f + (i % 2));
+            float s = dp(world == 2 ? 2.5f + (i % 3) * 1.5f : 2f + (i % 2) * 1.5f);
             c.drawRect(fxp - s, fy - s, fxp + s, fy + s, blk);
         }
     }
@@ -2152,8 +2917,8 @@ final class RowRunnerGame extends GameView {
         float ex = sx + t.size * ppm;
         // Clamped to the screen: the loop keeps things up to 240dp off the left edge, and a pit
         // straddling the viewport painted its near-black fill as a bar at the edge.
-        float l = Math.max(0f, sx);
-        float r = Math.min(w, ex);
+        float l = Math.max(Math.max(0f, visL), sx);
+        float r = Math.min(Math.min(w, visR), ex);
         if (r <= l) {
             return;
         }
@@ -2648,23 +3413,66 @@ final class RowRunnerGame extends GameView {
     }
 
     private void drawEnemy(Canvas c, Thing t, float sx, float groundY, int world) {
-        float wobble = (float) Math.sin(sessionSeconds * 12 + t.at);
+        drawEnemyAt(c, t.kind, t.at, sx, groundY, world, false);
+    }
+
+    /**
+     * One enemy by kind, so a flattened or knocked-away one can be drawn after its Thing is done.
+     * 3.26.0: they move like animals rather than sliding sprites - the crab scuttles with a bob, the
+     * slime hops and squashes on every landing, the spiky ball bounces as it rolls. {@code still}
+     * holds a single frame for the corpses.
+     */
+    private void drawEnemyAt(Canvas c, Kind kind, float seed, float sx, float groundY, int world, boolean still) {
+        float wobble = still ? 1f : (float) Math.sin(sessionSeconds * 12 + seed);
         float q = dp(PIX);
         float cx = Math.round(sx);
-        // Contact shadow: a flattened, stepped oval.
+        float lift = 0f;
+        float sqx = 1f;
+        float sqy = 1f;
+        String[] slimeMap = Sprite.SLIME_A;
+        if (!still) {
+            if (kind == Kind.SLIME) {
+                double p = (sessionSeconds * 1.6 + seed * 0.37) % 1.0;
+                if (p < 0.62) {
+                    float hop = (float) Math.sin(Math.PI * p / 0.62);
+                    lift = hop * dp(18f);
+                    sqy = 1f + 0.16f * (1f - hop);
+                    sqx = 1f / sqy;
+                } else {
+                    float s = (float) Math.sin(Math.PI * (p - 0.62) / 0.38);
+                    sqy = 1f - 0.26f * s;
+                    sqx = 1f + 0.22f * s;
+                    if (s > 0.45f) {
+                        slimeMap = Sprite.SLIME_B;
+                    }
+                }
+            } else if (kind == Kind.SPIKY) {
+                lift = Math.abs((float) Math.sin(sessionSeconds * 9 + seed)) * dp(6f);
+            } else {
+                lift = wobble > 0 ? 0f : q;
+            }
+        }
+        // Contact shadow: a flattened, stepped oval, smaller while the enemy is off the ground.
+        float shade = 1f - Math.min(0.6f, lift / dp(30f));
         blk.setColor(0x33000000);
-        c.drawRect(cx - dp(16f), groundY - dp(1f), cx + dp(16f), groundY + dp(3f), blk);
-        c.drawRect(cx - dp(10f), groundY - dp(2f), cx + dp(10f), groundY + dp(4f), blk);
+        c.drawRect(cx - dp(16f) * shade, groundY - dp(1f), cx + dp(16f) * shade, groundY + dp(3f), blk);
+        c.drawRect(cx - dp(10f) * shade, groundY - dp(2f), cx + dp(10f) * shade, groundY + dp(4f), blk);
+        boolean scaled = sqx != 1f || sqy != 1f;
+        if (scaled) {
+            c.save();
+            c.scale(sqx, sqy, cx, groundY - lift);
+        }
+        float base = groundY - Math.round(lift / q) * q;
         pO = INK;
         pW = 0xFFFFFFFF;
         pE = INK;
-        switch (t.kind) {
+        switch (kind) {
             case CRAB: {
                 int body = CRAB_COL[world];
                 pB = body;
                 pD = Pix.shade(body, 0.66f);
                 pH = Pix.mix(body, 0xFFFFFFFF, 0.4f);
-                drawMap(c, wobble > 0 ? Sprite.CRAB_A : Sprite.CRAB_B, cx - 6 * q, groundY - 8 * q, q);
+                drawMap(c, wobble > 0 ? Sprite.CRAB_A : Sprite.CRAB_B, cx - 6 * q, base - 8 * q, q);
                 break;
             }
             case SLIME: {
@@ -2672,8 +3480,7 @@ final class RowRunnerGame extends GameView {
                 pB = body;
                 pD = Pix.shade(body, 0.68f);
                 pH = Pix.mix(body, 0xFFFFFFFF, 0.6f);
-                String[] m = wobble > 0.25f ? Sprite.SLIME_B : Sprite.SLIME_A;
-                drawMap(c, m, cx - m[0].length() * q / 2f, groundY - m.length * q, q);
+                drawMap(c, slimeMap, cx - slimeMap[0].length() * q / 2f, base - slimeMap.length * q, q);
                 break;
             }
             default: {
@@ -2683,9 +3490,12 @@ final class RowRunnerGame extends GameView {
                 pH = Pix.mix(body, 0xFFFFFFFF, 0.45f);
                 pS = world == 2 ? 0xFF7F96BA : 0xFFE8EEF5;
                 boolean diag = ((int) (sessionSeconds * 6 / (Math.PI / 4))) % 2 == 1;
-                drawMap(c, diag ? Sprite.SPIKY_B : Sprite.SPIKY_A, cx - 5.5f * q, groundY - 11 * q, q);
+                drawMap(c, diag ? Sprite.SPIKY_B : Sprite.SPIKY_A, cx - 5.5f * q, base - 11 * q, q);
                 break;
             }
+        }
+        if (scaled) {
+            c.restore();
         }
     }
 
@@ -2718,6 +3528,7 @@ final class RowRunnerGame extends GameView {
             r.boot = 0xFFB8CCE8;
         }
         r.palette(shirt, legs, face, skin == 4);
+        r.drive = alpha < 0xFF ? 0f : poseDrive;
         r.pose(speed, inAir, legPhase, skin, sessionSeconds);
         float left = Math.round(x0 - (7 + Sprite.OX) * cell);
         float top = Math.round(feetY - (22 + Sprite.OY) * cell);
@@ -3858,6 +4669,8 @@ final class RowRunnerGame extends GameView {
         };
 
         final int[] grid = new int[W * H];
+        /** The rower's drive, 0..1: a longer stride and harder-pumping arms while the handle comes in. */
+        float drive;
         /* Palette: outline, cap, cap shade, highlight, face, face shade, eye, shirt, shirt shade,
          * belt, legs, legs shade, boots. */
         int o;
@@ -4009,14 +4822,14 @@ final class RowRunnerGame extends GameView {
                 ar2 = -2.2f;
                 fo2 = -1.7f;
             } else if (speed > 0.2f) {
-                float amp = Math.min(1f, 0.45f + speed / 3.5f);
+                float amp = Math.min(1f, 0.45f + speed / 3.5f) * (1f + 0.2f * drive);
                 float s1 = (float) Math.sin(phase);
                 float c1 = (float) Math.cos(phase);
                 th1 = 0.68f * amp * s1;
                 sh1 = th1 - (0.2f + 1.3f * amp * Math.max(0f, c1));
                 th2 = -th1;
                 sh2 = th2 - (0.2f + 1.3f * amp * Math.max(0f, -c1));
-                ar1 = -0.8f * amp * s1;
+                ar1 = -0.8f * amp * s1 * (1f + 0.45f * drive);
                 fo1 = ar1 + 1.4f;
                 ar2 = -ar1;
                 fo2 = ar2 + 1.4f;
@@ -4185,6 +4998,7 @@ final class RowRunnerGame extends GameView {
             // A high coin is worth 5 to a runner going fast enough; the pet can only carry some of it.
             coins += target.kind == Kind.HIGH_COIN ? 2 : 1;
             petGrabs++;
+            flyCoin(petPx, petPy, target.kind == Kind.HIGH_COIN ? 2 : 1);
             fx.burst(petPx, petPy, 8, dp(90f), 0.4f, dp(3f), 0xFFF5C518, true);
         }
     }
@@ -4237,13 +5051,13 @@ final class RowRunnerGame extends GameView {
         double since = sessionSeconds - comboBrokeAt;
         if (combo < 2) {
             if (since >= 0 && since < 0.5) {
-                bold(c, "CHAIN LOST", youX, headY - dp(84f), 13f, BAD, Paint.Align.CENTER);
+                bold(c, "CHAIN LOST", youX, headY - dp(24f), 13f, BAD, Paint.Align.CENTER);
             }
             return;
         }
         float left = (float) Math.max(0, Math.min(1, (comboUntil - sessionSeconds) / comboWindow()));
         float bx = youX - dp(34f);
-        float by = headY - dp(110f);
+        float by = headY - dp(52f);
         hudRect.set(bx, by, bx + dp(68f), by + dp(30f));
         paint.setColor(0xB3060B12);
         c.drawRoundRect(hudRect, dp(5f), dp(5f), paint);
@@ -4314,7 +5128,13 @@ final class RowRunnerGame extends GameView {
         label(c, starNow ? "INVINCIBLE" : "STAR - HOLD " + Math.round(starWatts()) + " W",
                 mx, my + dp(24f), 9f, starNow ? 0xFFFFE28A : DIM, Paint.Align.LEFT);
 
-        bold(c, "● " + coins, w - dp(16f), dp(30f), 20f, 0xFFF5C518, Paint.Align.RIGHT);
+        int shown = Math.max(0, coins - inFlight);
+        if (shown != coinTextFor) {
+            coinTextFor = shown;
+            coinText = "● " + shown;
+        }
+        bold(c, coinText, w - dp(16f), dp(30f) + counterPulse * dp(3f), 20f * (1f + 0.35f * counterPulse),
+                counterPulse > 0.5f ? 0xFFFFF2A8 : 0xFFF5C518, Paint.Align.RIGHT);
         label(c, "bank " + (bank + coins - coinsBanked) + (petGrabs > 0 ? "   ·   " + PET_NAME[petIndex] + " got " + petGrabs : ""),
                 w - dp(16f), dp(48f), 9f, DIM, Paint.Align.RIGHT);
         if (bossesBeaten > 0) {
@@ -4346,12 +5166,13 @@ final class RowRunnerGame extends GameView {
         if (ghost != null && started && !over) {
             float gx = ghostAt(runClock);
             float gap = gx - (float) x;
-            float sx = youX + gap * (w / 40f);
+            float sx = scrX(youX + (gx - xr) * (w / 40f));
+            float ay = scrY(groundY) - dp(190f);
             if (sx > w + dp(10f)) {
-                label(c, "BEST " + Math.round(gap) + " m ahead ▶", w - dp(12f), groundY - dp(70f), 10f, 0xCCFFFFFF,
+                label(c, "BEST " + Math.round(gap) + " m ahead ▶", w - dp(12f), ay, 10f, 0xCCFFFFFF,
                         Paint.Align.RIGHT);
             } else if (sx < -dp(10f)) {
-                label(c, "◀ BEST " + Math.round(-gap) + " m behind", dp(12f), groundY - dp(70f), 10f, 0xCCFFFFFF,
+                label(c, "◀ BEST " + Math.round(-gap) + " m behind", dp(12f), ay, 10f, 0xCCFFFFFF,
                         Paint.Align.LEFT);
             }
         }
@@ -4399,6 +5220,8 @@ final class RowRunnerGame extends GameView {
 
     /* HUD furniture: cached gradients, one reusable rectangle, and the running caption's cache. */
     private final RectF hudRect = new RectF();
+    private int coinTextFor = -1;
+    private String coinText = "";
     private android.graphics.LinearGradient topScrim;
     private float topScrimW = -1f;
     private android.graphics.LinearGradient bottomScrim;
@@ -4580,9 +5403,9 @@ final class RowRunnerGame extends GameView {
         }
         bold(c, "KING CRAB", w / 2f, by + dp(38f), 12f, TEXT, Paint.Align.CENTER);
         // Surge meter beside the runner: fill is your peak power, the line is a hit.
-        float mx = youX - dp(60f);
-        float mTop = groundY - dp(130f);
-        float mH = dp(110f);
+        float mx = scrX(youX) - dp(96f);
+        float mTop = scrY(groundY) - dp(250f);
+        float mH = dp(200f);
         float target = surgeWatts();
         float f = Math.min(1f, peakWatts / (target * 1.25f));
         hudRect.set(mx - dp(9f), mTop - dp(1f), mx + dp(9f), mTop + mH + dp(1f));
@@ -4595,7 +5418,7 @@ final class RowRunnerGame extends GameView {
         c.drawRect(mx - dp(12f), ly - dp(1.5f), mx + dp(12f), ly + dp(1.5f), paint);
         label(c, Math.round(target) + " W", mx, mTop - dp(6f), 9f, TEXT, Paint.Align.CENTER);
         if (windupStart > 0 && ((int) (sessionSeconds * 6)) % 2 == 0) {
-            bold(c, "SURGE NOW!", w / 2f, groundY - dp(170f), 30f, BAD, Paint.Align.CENTER);
+            bold(c, "SURGE NOW!", w / 2f, getHeight() * 0.25f, 30f, BAD, Paint.Align.CENTER);
         }
     }
 

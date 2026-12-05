@@ -459,6 +459,15 @@ final class RiverExplorerGame extends GameView {
     private float bigMapMinY;
     private float bigMapScale;
     private float explorePct;
+    private String mapCaption = "";
+    private double hudTextAt = -1;
+    private String hudReach = "";
+    private String hudStats = "";
+    private String hudSky = "";
+    private String expTitle = "";
+    private String expLine = "";
+    private String expFoot = "";
+    private String albumLabel = "ALBUM";
     private float mapBtnL;
     private float mapBtnT;
     private float mapBtnR;
@@ -470,6 +479,96 @@ final class RiverExplorerGame extends GameView {
     private float mapScale;
     private int mapW;
     private int mapH;
+
+    /*
+     * 3.26 motion pass. The rower's complaint, seen in a filmstrip: the oars swept, but the world
+     * barely moved in a stroke and the boat had no surge. A real boat lunges on the drive and runs
+     * out through the recovery - the run of the boat is the feedback this app exists to give - so
+     * the camera now rides the stroke: it is checked at the catch, lunges forward and the bow lifts
+     * through the drive, and it settles back as the boat glides. Purely visual: the game's world,
+     * its distances and every trigger still run on {@link #along}; the camera only draws the same
+     * world from a metre or two further on.
+     */
+    /** Oar angle on screen at the catch (blades forward) and the finish (blades back past you). */
+    private static final float OAR_CATCH_DEG = -56f;
+    /*
+     * Round 2: the finish was +4 deg from a pivot on the bottom edge, which laid the shafts flat
+     * along the bottom and sent both blades off the lower corners for a third of every stroke -
+     * exactly while the rower is pulling hardest. From a pivot pulled up and in, -14 deg keeps the
+     * whole blade, its churn and its lifted recovery inside the frame (checked at 1896 x 830: the
+     * finish blade's tip sits at x 1851, its lowest point at y 737).
+     */
+    private static final float OAR_FINISH_DEG = -14f;
+    /** Spring that carries the camera: stiff enough to follow a 0.8 s drive, a touch underdamped. */
+    private static final float CAM_K = 55f;
+    private static final float CAM_DAMP = 10.5f;
+    /** Rows of foam flecks near the boat, metres apart. */
+    private static final float FLECK_ROW = 1.2f;
+    /** Rows of things floating on the river, metres apart. */
+    private static final float FLOAT_ROW = 3.2f;
+    private static final int SWIRLS = 48;
+    /** Metres the camera rides ahead of the boat; follows the stroke through a spring. */
+    private float camSurge;
+    private float camSurgeVel;
+    /** -0.35..1: the bow lifting on the drive and settling on the recovery. */
+    private float bowLift;
+    private float camPitch;
+    private float camRoll;
+    private float camZoom = 1f;
+    /** The boat layer's own vertical offset: the bow rising. */
+    private float bowDy;
+    /** The speed the camera is moving at, which is what everything that flows past is drawn at. */
+    private float vApp;
+    /** Metres travelled by the camera: drives the hull foam and the air rushing past. */
+    private double foamMeters;
+    /** The stroke as the oars see it: {@link #strokePhase()}, or a timed fallback without pulses. */
+    private float phaseNow;
+    private float rawPhaseLast;
+    private float phaseTrough;
+    private float phasePeak;
+    /** True from the catch to the finish: the blades are in the water. */
+    private boolean rising;
+    private double lastPhaseMoveAt = -99;
+    private float sinceCatch = 9f;
+    private float sinceFinish = 9f;
+    /** 0 in the water, 1 lifted clear on the recovery. */
+    private float bladeLift;
+    /** 1 squared (face across the water), 0 feathered flat. */
+    private float bladeSquare;
+    /** A decaying peak of the monitor's watts, and that against this rower's typical power. */
+    private float effortW;
+    private float effort = 1f;
+    private float churnClock;
+    private float dripClock;
+    private float ringClock;
+    private float lastHitFlash;
+    private float camHorizon;
+    private float camFocal;
+    private float camW;
+    /** Where each blade meets the water, and its tip, in the boat layer's coordinates. */
+    private final float[] bladeWaterX = new float[2];
+    private final float[] bladeWaterY = new float[2];
+    private final float[] bladeTipX = new float[2];
+    private final float[] bladeTipY = new float[2];
+    private final float[] bladeTipWaterY = new float[2];
+    /*
+     * Puddles and drip rings left on the river by the blades. Each is pinned to a point of the
+     * water (metres along the river and across it) so it is left behind as the boat runs on, and
+     * spins and spreads as it goes. A fixed ring buffer: nothing is allocated while rowing.
+     */
+    private final double[] swS = new double[SWIRLS];
+    private final float[] swX = new float[SWIRLS];
+    private final float[] swAge = new float[SWIRLS];
+    private final float[] swLife = new float[SWIRLS];
+    private final float[] swSize = new float[SWIRLS];
+    private final float[] swSpin = new float[SWIRLS];
+    private final boolean[] swRing = new boolean[SWIRLS];
+    private int swNext;
+    /** Swans: one pair per this many metres at most, and the last few pairs startled. */
+    private static final float SWAN_STEP = 180f;
+    private static final int SWAN_SLOTS = 3;
+    private final long[] swanId = {Long.MIN_VALUE, Long.MIN_VALUE, Long.MIN_VALUE};
+    private final double[] swanT0 = {-1e9, -1e9, -1e9};
 
     RiverExplorerGame(Context context, PersonalBests bests) {
         super(context);
@@ -1452,6 +1551,17 @@ final class RiverExplorerGame extends GameView {
         // Heading of this stretch where it began: enough to slide the far hills as the river turns.
         float worldHeading = near.h0;
 
+        // 3.26: the camera rides the stroke. Everything below is game logic's world seen through a
+        // camera that lunges on the drive and settles on the recovery; none of it feeds back into
+        // the game. The pitch, zoom and roll are canvas transforms rather than a moved horizon or
+        // focal length, so not one cached gradient has to be rebuilt while the boat pitches.
+        updateCamera(dt, speed, w, h, horizon, focal);
+        float ext = dp(48f);
+        c.save();
+        c.translate(0f, camPitch);
+        c.rotate(camRoll, w / 2f, horizon);
+        c.scale(camZoom, camZoom, w / 2f, horizon);
+
         // Sky, rebuilt only when its colours have moved: a shader per frame is garbage on the tablet.
         int key = (skyTop & 0xFFF8F8F8) * 31 + (skyBot & 0xFFF8F8F8);
         if (skyShader == null || key != skyShaderKey || skyShaderHorizon != horizon) {
@@ -1461,7 +1571,7 @@ final class RiverExplorerGame extends GameView {
         }
         paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
         paint.setShader(skyShader);
-        c.drawRect(0, 0, w, horizon + 1, paint);
+        c.drawRect(-ext, -ext, w + ext, horizon + 1, paint);
         paint.setShader(null);
         drawSunMoonStars(c, w, horizon);
         float hillShift = (float) ((worldHeading + yaw) * w * 0.8f);
@@ -1477,26 +1587,47 @@ final class RiverExplorerGame extends GameView {
         // background showed through. Fill that band with the farthest meadow colour - outside the
         // shake, so a jolt cannot open the gap again.
         paint.setColor(world(blend(season.grassA, season.grassB, 0.5f), 0.7f * Math.min(1f, LOOK / fogReach)));
-        c.drawRect(0, horizon, w, horizon + dp(16f), paint);
+        c.drawRect(-ext, horizon, w + ext, horizon + dp(16f), paint);
 
         c.save();
         c.translate(shake.dx, shake.dy);
-        drawGround(c, w, h, horizon, focal, yaw, forkDist, choice, fogReach);
-        drawBankLife(c, w, horizon, focal, yaw, forkDist, fogReach);
-        drawTrees(c, w, horizon, focal, yaw, fogReach);
-        drawLandmarks(c, w, horizon, focal);
-        // Far to near: the destination closes the river off at the top of the reach, and a weir can
-        // stand between you and it.
-        drawDestination(c, w, horizon, focal, yaw);
-        drawWeir(c, w, horizon, focal, yaw);
-        drawRocks(c, w, horizon, focal, yaw);
-        drawTraffic(c, w, horizon, focal, yaw);
-        drawRainRings(c, w, h, horizon);
+        // The dolly: the scenery is drawn from where the camera is, a metre or two ahead of (or
+        // behind) where the boat really is. Restored in finally, so nothing after this - the HUD,
+        // the minimap, the next frame's logic - ever sees the shifted value.
+        double alongTrue = along;
+        along = alongTrue + dir * camSurge;
+        // The fork is the same place in the world, so it is that much nearer the camera.
+        double forkSeen = forkDist - camSurge;
+        try {
+            drawGround(c, w, h, horizon, focal, yaw, forkSeen, choice, fogReach);
+            drawFlecks(c, w, h, horizon, focal, yaw, forkSeen);
+            drawFloaters(c, w, h, horizon, focal, yaw, forkSeen, fogReach);
+            drawSwirls(c, w, h, horizon, focal, yaw);
+            drawBankLife(c, w, horizon, focal, yaw, forkSeen, fogReach);
+            drawTrees(c, w, horizon, focal, yaw, fogReach);
+            drawLandmarks(c, w, horizon, focal);
+            // Far to near: the destination closes the river off at the top of the reach, and a weir
+            // can stand between you and it.
+            drawDestination(c, w, horizon, focal, yaw);
+            drawWeir(c, w, horizon, focal, yaw);
+            drawRocks(c, w, horizon, focal, yaw);
+            drawTraffic(c, w, horizon, focal, yaw);
+            drawSwans(c, w, h, horizon, focal, yaw, fogReach);
+            drawRainRings(c, w, h, horizon);
+        } finally {
+            along = alongTrue;
+        }
+        c.restore();
+        drawNearAir(c, w, h, horizon, focal);
+        drawFireflies(c, w, h);
         c.restore();
 
         drawSeasonAir(c, w, h, horizon);
         drawRain(c, w, h);
+        c.save();
+        c.translate(shake.dx * 0.4f, bowDy + shake.dy * 0.4f);
         drawBow(c, w, h, speed, dt);
+        c.restore();
         if (hitFlash > 0) {
             paint.setColor(((int) (hitFlash * 90) << 24) | 0x00F0655D);
             c.drawRect(0, 0, w, h, paint);
@@ -1517,6 +1648,645 @@ final class RiverExplorerGame extends GameView {
             drawAlbum(c, w, h);
         } else if (mapOpen) {
             drawBigMap(c, w, h);
+        }
+    }
+
+    /* ---------- 3.26 motion: the camera, the stroke and what the blades leave behind ---------- */
+
+    /**
+     * Steps the camera and the oars once a frame, from the real stroke. The drive is read from
+     * {@link #strokePhase()} with a little hysteresis so a flicker in the pulse meter mid-drive
+     * cannot fake a second catch. Without pulses (a dropout) the oars fall back to the timed stroke
+     * the stroke counter starts, as they did before 3.26.
+     */
+    private void updateCamera(float dt, float speed, float w, float h, float horizon, float focal) {
+        camHorizon = horizon;
+        camFocal = focal;
+        camW = w;
+        float d = Math.min(dt, 0.05f);
+        if (d <= 0f) {
+            return;
+        }
+        float ph = strokePhase();
+        if (Math.abs(ph - rawPhaseLast) > 1e-4f) {
+            lastPhaseMoveAt = sessionSeconds;
+        }
+        rawPhaseLast = ph;
+        oarPhase = Math.min(2f, oarPhase + d / (oarPhase < 1f ? 0.8f : 1.6f));
+        if (sessionSeconds - lastPhaseMoveAt > 4.0 && oarPhase < 2f) {
+            ph = oarPhase < 1f ? oarPhase : 2f - oarPhase;
+        }
+        sinceCatch += d;
+        sinceFinish += d;
+        if (!rising) {
+            phaseTrough = Math.min(phaseTrough, ph);
+            if (ph > phaseTrough + 0.025f) {
+                rising = true;
+                phasePeak = ph;
+                onCatch();
+            }
+        } else {
+            phasePeak = Math.max(phasePeak, ph);
+            if (ph < phasePeak - 0.025f) {
+                rising = false;
+                phaseTrough = ph;
+                onFinish();
+            }
+        }
+        phaseNow = ph;
+
+        // How hard this rower is pulling, against their own typical power - never a constant.
+        float typical = profile.typicalWatts() > 30 ? (float) profile.typicalWatts() : 129f;
+        float wNow = status != null ? status.watts : 0f;
+        effortW = Math.max(effortW * (float) Math.exp(-d / 2.5f), wNow);
+        effort = Math.max(0.3f, Math.min(1.7f, effortW / typical));
+
+        // The surge: how far the camera lunges ahead of the boat through a drive. Bigger for a
+        // harder stroke, small while the boat is barely moving, and cut short on a rock.
+        float pace = Math.max(0f, Math.min(1f, speed / 2.6f));
+        float amp = started ? (0.55f + 0.85f * effort) * pace : 0f;
+        if (hitStall > 0f) {
+            amp *= 0.35f;
+        }
+        float s = ph * ph * (3f - 2f * ph);
+        camSurgeVel += (CAM_K * (amp * s - camSurge) - CAM_DAMP * camSurgeVel) * d;
+        camSurge += camSurgeVel * d;
+        if (hitFlash > lastHitFlash + 0.5f) {
+            // Struck a rock: the boat stops dead and the camera lurches.
+            camSurgeVel -= 3f;
+        }
+        lastHitFlash = hitFlash;
+        float liftTarget = Math.max(-0.35f, Math.min(1f, camSurgeVel / 2.2f));
+        if (weirBlocking) {
+            // Held at the sill, every drive shoves the bow up the face.
+            liftTarget = Math.max(liftTarget, 0.6f * ph);
+        }
+        bowLift += (liftTarget - bowLift) * Math.min(1f, d * (liftTarget > bowLift ? 12f : 7f));
+        vApp = Math.max(0f, speed + camSurgeVel);
+        foamMeters += vApp * d;
+
+        // At rest the boat rocks on the water; under way only a little.
+        float rest = 1f - Math.max(0f, Math.min(1f, speed / 1.5f));
+        double t = sessionSeconds;
+        float bob = (float) Math.sin(t * 1.25) * dp(3.5f) * (0.3f + 0.7f * rest);
+        camRoll = (float) Math.sin(t * 0.83 + 1.1) * (0.2f + 0.6f * rest);
+        // Round 2: the drive has to read from the seat. About 30 px of relative motion between the
+        // horizon and the bow over a 2.4 s stroke, plus a 4.5% push in: unmistakable, and slow and
+        // smooth enough (one swell per stroke, eased both ways) not to swim.
+        camPitch = bowLift * dp(22f) + bob;
+        camZoom = 1f + 0.045f * Math.max(0f, bowLift);
+        bowDy = -bowLift * dp(14f) + bob * 0.5f;
+
+        // The blades: buried on the drive, popped out and feathered at the finish, carried forward
+        // clear of the water, then rolled square and lowered just before the catch.
+        float lift;
+        float square;
+        boolean idle = !rising && ph <= 0.001f && sinceFinish > 2.5f;
+        if (rising) {
+            lift = 0f;
+            square = 1f;
+        } else if (idle) {
+            lift = 0f;
+            square = 0f;
+        } else if (ph < 0.2f) {
+            lift = 0.25f;
+            square = 1f;
+        } else {
+            lift = 1f;
+            square = sinceFinish < 0.12f ? 1f : 0f;
+        }
+        bladeLift += (lift - bladeLift) * Math.min(1f, d * (rising ? 22f : 9f));
+        bladeSquare += (square - bladeSquare) * Math.min(1f, d * 11f);
+
+        // What the blades leave on the river.
+        if (rising && bladeLift < 0.3f) {
+            churnClock += d;
+            if (churnClock > 0.12f) {
+                churnClock = 0f;
+                for (int k = 0; k < 2; k++) {
+                    float side = k == 0 ? -1f : 1f;
+                    spawnSwirl(bladeWaterX[k], bladeWaterY[k], false, 0.42f + 0.2f * effort, 2.2f, 0f);
+                    for (int i = 0; i < 2; i++) {
+                        fx.spawn(bladeWaterX[k], bladeWaterY[k] + bowDy,
+                                side * dp(40f + 90f * (float) Math.random()), -dp(60f + 120f * (float) Math.random()) * effort,
+                                0.45f, dp(3f), 0xD8E8F6FA, true);
+                    }
+                }
+            }
+        } else if (!rising && bladeLift > 0.35f) {
+            dripClock += d;
+            ringClock += d;
+            if (dripClock > 0.075f) {
+                dripClock = 0f;
+                for (int k = 0; k < 2; k++) {
+                    fx.spawn(bladeTipX[k] + (float) (Math.random() - 0.5) * dp(10f), bladeTipY[k] + bowDy + dp(4f),
+                            0f, dp(30f), 0.35f, dp(2.4f), 0xD0D8ECF2, true);
+                }
+            }
+            if (ringClock > 0.22f) {
+                ringClock = 0f;
+                for (int k = 0; k < 2; k++) {
+                    spawnSwirl(bladeTipX[k], bladeTipWaterY[k], true, 0.22f, 0.9f, 0.3f);
+                }
+            }
+        }
+        for (int i = 0; i < SWIRLS; i++) {
+            if (swLife[i] > 0f) {
+                swAge[i] += d;
+                // Carried down the river with the current, like everything else on the water.
+                swS[i] -= current * d;
+                if (swAge[i] >= swLife[i]) {
+                    swLife[i] = 0f;
+                }
+            }
+        }
+    }
+
+    /** The blades go in: a check of the camera, a splash thrown up, the first puddle. */
+    private void onCatch() {
+        sinceCatch = 0f;
+        churnClock = 0f;
+        camSurgeVel -= 0.45f * effort * (started ? 1f : 0f);
+        int n = 8 + (int) (6 * Math.min(1f, effort));
+        for (int k = 0; k < 2; k++) {
+            float side = k == 0 ? -1f : 1f;
+            float x = bladeWaterX[k];
+            float y = bladeWaterY[k] + bowDy;
+            for (int i = 0; i < n; i++) {
+                fx.spawn(x + (float) (Math.random() - 0.5) * dp(40f), y,
+                        side * dp(-30f + 110f * (float) Math.random()), -dp(150f + 190f * (float) Math.random()),
+                        0.6f, dp(3.2f + 1.5f * (float) Math.random()), 0xE6EEF8FB, true);
+            }
+            spawnSwirl(bladeWaterX[k], bladeWaterY[k], false, 0.5f, 2.4f, 0f);
+        }
+    }
+
+    /** The blades come out: spray thrown back off them, and the big puddle left where they were. */
+    private void onFinish() {
+        sinceFinish = 0f;
+        dripClock = 0f;
+        ringClock = 0f;
+        for (int k = 0; k < 2; k++) {
+            float side = k == 0 ? -1f : 1f;
+            float x = bladeWaterX[k];
+            float y = bladeWaterY[k] + bowDy;
+            for (int i = 0; i < 7; i++) {
+                fx.spawn(x, y, side * dp(60f + 120f * (float) Math.random()), -dp(90f + 110f * (float) Math.random()),
+                        0.5f, dp(2.8f), 0xD8E8F6FA, true);
+            }
+            spawnSwirl(bladeWaterX[k], bladeWaterY[k], false, 0.75f, 2.6f, 0f);
+        }
+    }
+
+    /**
+     * Pins a puddle (or a drip ring) to the water under a point of the boat layer: undoes the
+     * camera's pitch and zoom, projects back to metres ahead and across, and stores it in the
+     * river's own frame so it stays where it was made while the boat runs on.
+     */
+    private void spawnSwirl(float bx, float by, boolean ring, float size, float life, float delay) {
+        float w = camW;
+        float horizon = camHorizon;
+        float focal = camFocal;
+        if (w <= 0f || focal <= 0f) {
+            return;
+        }
+        float yl = horizon + (by + bowDy - camPitch - horizon) / camZoom;
+        float xl = w / 2f + (bx - w / 2f) / camZoom;
+        if (yl - horizon < dp(6f)) {
+            return;
+        }
+        float z = CAM_H * focal / (yl - horizon);
+        if (z < 0.8f || z > 60f) {
+            return;
+        }
+        int zi = Math.max(0, Math.min(LOOK, (int) z));
+        float yaw = angles[25] * 0.6f;
+        float u = focal / z;
+        int i = swNext;
+        swNext = (swNext + 1) % SWIRLS;
+        swS[i] = along + dir * (camSurge + z);
+        swX[i] = (xl - w / 2f) / u + lateral - offsets[zi] + yaw * z;
+        swAge[i] = -delay;
+        swLife[i] = life;
+        swSize[i] = size;
+        swSpin[i] = (bx < w / 2f ? -1f : 1f) * (160f + 120f * (float) Math.random());
+        swRing[i] = ring;
+    }
+
+    /** The puddles: a dark eye, a white rim and two arcs spinning as they spread and fade astern. */
+    private void drawSwirls(Canvas c, float w, float h, float horizon, float focal, float yaw) {
+        int light2 = blend(skyBot, 0xFFFFFFFF, 0.6f) & 0x00FFFFFF;
+        int deep = blend(lit(season.waterB), 0xFF02080E, 0.55f) & 0x00FFFFFF;
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        for (int i = 0; i < SWIRLS; i++) {
+            if (swLife[i] <= 0f || swAge[i] < 0f) {
+                continue;
+            }
+            float f = swAge[i] / swLife[i];
+            float z = (float) ((swS[i] - along) * dir);
+            if (z < 0.6f || z > 60f) {
+                continue;
+            }
+            int zi = Math.max(0, Math.min(LOOK, (int) z));
+            float u = focal / z;
+            float x = w / 2f + (offsets[zi] + swX[i] - lateral - yaw * z) * u;
+            float y = horizon + CAM_H * u;
+            if (y > h + dp(80f) || x < -dp(200f) || x > w + dp(200f)) {
+                continue;
+            }
+            float flat = Math.min(0.75f, CAM_H / z);
+            float r = swSize[i] * (0.45f + 0.75f * (float) Math.sqrt(f)) * u;
+            float fade = (float) Math.pow(1f - f, 1.3f);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1.2f, Math.min(dp(6f), 0.045f * u)));
+            if (swRing[i]) {
+                paint.setColor(((int) (0xB0 * fade) << 24) | light2);
+                c.drawOval(x - r, y - r * flat, x + r, y + r * flat, paint);
+                paint.setStyle(Paint.Style.FILL);
+                continue;
+            }
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(((int) (0x70 * fade) << 24) | deep);
+            c.drawOval(x - r * 0.75f, y - r * 0.75f * flat, x + r * 0.75f, y + r * 0.75f * flat, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setColor(((int) (0x90 * fade) << 24) | light2);
+            c.drawOval(x - r, y - r * flat, x + r, y + r * flat, paint);
+            paint.setColor(((int) (0xE0 * fade) << 24) | light2);
+            rect.set(x - r * 0.55f, y - r * 0.55f * flat, x + r * 0.55f, y + r * 0.55f * flat);
+            float start = swSpin[i] * swAge[i];
+            c.drawArc(rect, start, 110f, false, paint);
+            c.drawArc(rect, start + 180f, 110f, false, paint);
+        }
+        paint.setStyle(Paint.Style.FILL);
+        paint.setStrokeCap(Paint.Cap.BUTT);
+    }
+
+    /**
+     * Foam flecks on the water close to the boat, each drawn as the streak it makes in a short
+     * shutter: on the drive they stretch toward you, in the glide they shrink to dots. This is the
+     * speedometer the eye reads without looking - things passing close sell speed far better than
+     * the horizon does.
+     */
+    private void drawFlecks(Canvas c, float w, float h, float horizon, float focal, float yaw, double forkDist) {
+        boolean fork = dir > 0 && forkDist < LOOK;
+        double ct = current * sessionSeconds;
+        float zNear = CAM_H * focal / Math.max(1f, h + dp(20f) - horizon);
+        float zFar = 22f;
+        double sA = along + dir * zNear;
+        double sB = along + dir * zFar;
+        long r0 = (long) Math.ceil((Math.min(sA, sB) + ct) / FLECK_ROW) - 1;
+        long r1 = (long) Math.floor((Math.max(sA, sB) + ct) / FLECK_ROW);
+        int rgb = blend(skyBot, 0xFFFFFFFF, 0.55f) & 0x00FFFFFF;
+        float blur = 0.04f + vApp * 0.06f;
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        for (long r = r0; r <= r1; r++) {
+            long hsh = r * 0xD1B54A32D192ED03L + 0x1234567L;
+            for (int k = 0; k < 3; k++) {
+                hsh = hsh * 6364136223846793005L + 1442695040888963407L;
+                double s = r * FLECK_ROW - ct + (((hsh >>> 52) & 0xFF) / 255f) * FLECK_ROW;
+                float z = (float) ((s - along) * dir);
+                if (z < zNear * 0.8f || z > zFar || (fork && z > forkDist)) {
+                    continue;
+                }
+                float lane = ((((hsh >>> 33) & 0xFFFF) / 65535f) * 1.9f - 0.95f) * HALF_WIDTH;
+                int zi = Math.max(0, Math.min(LOOK, (int) z));
+                float u = focal / z;
+                float x = w / 2f + (offsets[zi] + lane - lateral - yaw * z) * u;
+                float y = horizon + CAM_H * u;
+                float z2 = z + blur;
+                float u2 = focal / z2;
+                float x2 = w / 2f + (offsets[zi] + lane - lateral - yaw * z2) * u2;
+                float y2 = horizon + CAM_H * u2;
+                float fade = Math.min(1f, (zFar - z) / 8f);
+                paint.setStrokeWidth(Math.max(1.2f, Math.min(dp(7f), 0.035f * u)));
+                paint.setColor(((int) (0x90 * fade) << 24) | rgb);
+                c.drawLine(x, y, x2, y2, paint);
+            }
+        }
+        paint.setStrokeCap(Paint.Cap.BUTT);
+    }
+
+    /**
+     * What floats on the river with the season - ice pans in winter, leaves in autumn, blossom in
+     * spring, lily pads in summer - pinned to the water and carried by the current, so they slide
+     * past the hull and under the oars at the boat's real speed. Big enough to read from the seat.
+     */
+    private void drawFloaters(Canvas c, float w, float h, float horizon, float focal, float yaw,
+                              double forkDist, float fogReach) {
+        boolean fork = dir > 0 && forkDist < LOOK;
+        boolean pads = season.index == RiverExplorerSeason.SUMMER;
+        // Lily pads are rooted; everything else drifts.
+        double ct = pads ? 0.0 : current * sessionSeconds;
+        float zNear = CAM_H * focal / Math.max(1f, h + dp(40f) - horizon);
+        float zFar = 55f;
+        double sA = along + dir * zNear;
+        double sB = along + dir * zFar;
+        long r0 = (long) Math.ceil((Math.min(sA, sB) + ct) / FLOAT_ROW) - 1;
+        long r1 = (long) Math.floor((Math.max(sA, sB) + ct) / FLOAT_ROW);
+        float occupancy = pads ? 0.35f : season.index == RiverExplorerSeason.WINTER ? 0.5f : 0.55f;
+        double t = sessionSeconds;
+        // Far to near, so a nearer one overlaps a further one.
+        for (long r = dir > 0 ? r1 : r0; dir > 0 ? r >= r0 : r <= r1; r -= dir) {
+            long hsh = (r * 0x9E3779B97F4A7C15L) ^ 0x5DEECE66DL;
+            hsh *= 0xff51afd7ed558ccdL;
+            hsh ^= hsh >>> 31;
+            if (((hsh >>> 8) & 0xFFFF) / 65535f > occupancy) {
+                continue;
+            }
+            double s = r * FLOAT_ROW - ct + (((hsh >>> 24) & 0xFF) / 255f) * FLOAT_ROW;
+            if (whiteAt(s)) {
+                continue;
+            }
+            float z = (float) ((s - along) * dir);
+            if (z < zNear || z > zFar || (fork && z > forkDist)) {
+                continue;
+            }
+            float lane = ((((hsh >>> 33) & 0xFFFF) / 65535f) * 1.7f - 0.85f) * HALF_WIDTH;
+            int zi = Math.max(0, Math.min(LOOK, (int) z));
+            float u = focal / z;
+            float x = w / 2f + (offsets[zi] + lane - lateral - yaw * z) * u;
+            float bob = (float) Math.sin(t * 1.7 + (hsh & 63)) * 0.03f * u;
+            float y = horizon + CAM_H * u + bob;
+            if (x < -dp(150f) || x > w + dp(150f)) {
+                continue;
+            }
+            float flat = Math.min(0.8f, CAM_H / z);
+            float fog = Math.min(1f, z / fogReach) * 0.7f;
+            float r1f = ((hsh >>> 48) & 0xFF) / 255f;
+            switch (season.index) {
+                case RiverExplorerSeason.WINTER: {
+                    // An ice pan: a pale top over a blue-green skirt seen through the water.
+                    float half = (0.4f + 0.8f * r1f) * u;
+                    float lobe = (((hsh >>> 40) & 0xFF) / 255f - 0.5f) * half;
+                    float vr = half * flat;
+                    paint.setColor(0x99000000 | (world(0xFF6F93A8, fog) & 0x00FFFFFF));
+                    c.drawOval(x - half * 1.08f, y - vr * 0.6f, x + half * 1.08f, y + vr * 1.3f, paint);
+                    paint.setColor(world(lit(0xFFE6F0F6), fog));
+                    c.drawOval(x - half, y - vr, x + half, y + vr * 0.8f, paint);
+                    c.drawOval(x + lobe - half * 0.6f, y - vr * 1.1f, x + lobe + half * 0.6f, y + vr * 0.5f, paint);
+                    paint.setColor(0x70FFFFFF);
+                    c.drawOval(x + lightSide * half * 0.2f - half * 0.5f, y - vr * 0.9f,
+                            x + lightSide * half * 0.2f + half * 0.4f, y - vr * 0.2f, paint);
+                    break;
+                }
+                case RiverExplorerSeason.AUTUMN: {
+                    // A leaf turning slowly as it drifts.
+                    float len = (0.22f + 0.18f * r1f) * u;
+                    float ang = (float) ((hsh & 0x3FF) * 0.35 + t * (((hsh >>> 12) & 1) == 0 ? 12 : -12));
+                    int col = (hsh & 3) == 0 ? 0xFFC2661F : (hsh & 3) == 1 ? 0xFFE0922B
+                            : (hsh & 3) == 2 ? 0xFFB8401E : 0xFFD9B23A;
+                    c.save();
+                    c.translate(x, y);
+                    c.scale(1f, flat);
+                    c.rotate(ang);
+                    paint.setColor(0x40000000);
+                    c.drawOval(-len, -len * 0.42f + len * 0.15f, len, len * 0.42f + len * 0.15f, paint);
+                    paint.setColor(world(lit(col), fog));
+                    c.drawOval(-len, -len * 0.42f, len, len * 0.42f, paint);
+                    paint.setStrokeWidth(Math.max(1f, len * 0.08f));
+                    paint.setColor(world(lit(0xFF6B3A12), fog));
+                    c.drawLine(-len * 1.25f, 0f, len * 0.85f, 0f, paint);
+                    c.restore();
+                    break;
+                }
+                case RiverExplorerSeason.SPRING: {
+                    // A raft of blossom: five petals round a golden eye, and a stray pair beside it.
+                    float pr = Math.max(1.5f, 0.07f * u);
+                    float ring = 0.13f * u;
+                    paint.setColor(world(lit(0xFFFFD6E8), fog));
+                    for (int p = 0; p < 5; p++) {
+                        double pa = p * 1.2566 + r1f * 3;
+                        c.drawCircle(x + (float) Math.cos(pa) * ring, y + (float) Math.sin(pa) * ring * flat, pr, paint);
+                    }
+                    c.drawCircle(x + 0.45f * u, y + 0.1f * u * flat, pr * 0.8f, paint);
+                    c.drawCircle(x + 0.55f * u, y - 0.08f * u * flat, pr * 0.7f, paint);
+                    paint.setColor(world(lit(0xFFF5C518), fog));
+                    c.drawCircle(x, y, pr * 0.8f, paint);
+                    break;
+                }
+                default: {
+                    // A lily pad with its notch, and now and then a flower standing up off it.
+                    float rr = (0.35f + 0.35f * r1f) * u;
+                    float notch = (hsh >>> 20 & 0xFF) * 1.4f;
+                    rect.set(x - rr, y - rr * flat, x + rr, y + rr * flat);
+                    paint.setColor(world(lit(0xFF2F6B2A), fog));
+                    c.drawArc(rect, notch + 18f, 324f, true, paint);
+                    rect.set(x - rr * 0.8f, y - rr * flat * 0.8f, x + rr * 0.8f, y + rr * flat * 0.8f);
+                    paint.setColor(world(lit(0xFF4E8F3A), fog));
+                    c.drawArc(rect, notch + 22f, 316f, true, paint);
+                    if (((hsh >>> 30) & 3) == 0) {
+                        float fr = 0.12f * u;
+                        paint.setColor(world(lit(0xFFFFF4F8), fog));
+                        c.drawOval(x - fr * 1.4f, y - fr * 1.1f, x + fr * 1.4f, y + fr * 0.2f, paint);
+                        paint.setColor(world(lit(0xFFFFC2D8), fog));
+                        c.drawOval(x - fr * 0.6f, y - fr * 1.5f, x + fr * 0.6f, y - fr * 0.2f, paint);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    /**
+     * The season's air seen up close: snow, blossom, leaves or thistledown in the metres in front
+     * of the bow, rushing past as the boat moves. Each flake streaks for the distance the camera
+     * covers in a short shutter, so on the drive the air streams at you and in the glide it hangs.
+     */
+    private void drawNearAir(Canvas c, float w, float h, float horizon, float focal) {
+        int n;
+        float size;
+        float fall;
+        int colA;
+        int colB;
+        switch (season.airKind) {
+            case RiverExplorerSeason.AIR_SNOW:
+                n = 30;
+                size = 0.035f;
+                fall = 0.9f;
+                colA = 0xEEFFFFFF;
+                colB = 0xCCE8F0FF;
+                break;
+            case RiverExplorerSeason.AIR_BLOSSOM:
+                n = 18;
+                size = 0.05f;
+                fall = 0.5f;
+                colA = 0xEEFFD6E8;
+                colB = 0xDDFFFFFF;
+                break;
+            case RiverExplorerSeason.AIR_LEAVES:
+                n = 12;
+                size = 0.08f;
+                fall = 0.7f;
+                colA = 0xEEE0922B;
+                colB = 0xEEC2661F;
+                break;
+            default:
+                n = 12;
+                size = 0.025f;
+                fall = 0.15f;
+                colA = 0x99FFF8E0;
+                colB = 0x77FFFFFF;
+                break;
+        }
+        double t = sessionSeconds;
+        float period = 16f;
+        float blur = 0.05f + vApp * 0.045f;
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        for (int i = 0; i < n; i++) {
+            long hsh = (i + 101) * 0x9E3779B97F4A7C15L;
+            hsh ^= hsh >>> 29;
+            hsh *= 0xBF58476D1CE4E5B9L;
+            hsh ^= hsh >>> 32;
+            float r1 = ((hsh >>> 8) & 0xFFFF) / 65535f;
+            float r2 = ((hsh >>> 24) & 0xFFFF) / 65535f;
+            float r3 = ((hsh >>> 40) & 0xFFFF) / 65535f;
+            float zz = (float) (((r1 * period - foamMeters - t * 0.3) % period + period) % period);
+            float z = 0.7f + zz;
+            float x0 = (r2 * 2f - 1f) * 6.5f + (float) Math.sin(t * (0.7 + r3) + i) * 0.35f;
+            float y0 = (float) (((r3 * 3.4 - t * fall * (0.7 + 0.6 * r2)) % 3.4 + 3.4) % 3.4);
+            float u = focal / z;
+            float x = w / 2f + x0 * u;
+            float y = horizon + (CAM_H - y0) * u;
+            if (x < -dp(40f) || x > w + dp(40f) || y < -dp(40f) || y > h + dp(40f)) {
+                continue;
+            }
+            float z2 = z + blur;
+            float u2 = focal / z2;
+            float x2 = w / 2f + x0 * u2;
+            float y2 = horizon + (CAM_H - y0) * u2;
+            float fade = Math.min(1f, Math.min((period + 0.7f - z) / 2.5f, (z - 0.7f) / 0.6f));
+            if (fade <= 0f) {
+                continue;
+            }
+            float rad = Math.min(dp(10f), Math.max(dp(1.2f), size * u));
+            if (season.airKind == RiverExplorerSeason.AIR_LEAVES) {
+                rad *= 0.45f + 0.55f * Math.abs((float) Math.sin(t * 3 + i));
+            }
+            int col = (i & 1) == 0 ? colA : colB;
+            paint.setColor(((int) (((col >>> 24) & 0xFF) * fade) << 24) | (col & 0x00FFFFFF));
+            paint.setStrokeWidth(rad * 2f);
+            c.drawLine(x2, y2, x, y, paint);
+        }
+        paint.setStrokeCap(Paint.Cap.BUTT);
+    }
+
+    /**
+     * Swans on the water every so often, pinned to the river. Close in on a pair and they rear
+     * up, run along the surface beating their wings, and lift off up the river ahead of you - big
+     * enough to read from the seat, and a beat of life that only rowing toward it sets off.
+     * Decoration only: nothing scores, and nothing is saved.
+     */
+    private void drawSwans(Canvas c, float w, float h, float horizon, float focal, float yaw, float fogReach) {
+        double t = sessionSeconds;
+        double sNear = along + dir * 2.0;
+        double sFar = along + dir * 160.0;
+        long n0 = (long) Math.floor(Math.min(sNear, sFar) / SWAN_STEP) - 1;
+        long n1 = (long) Math.floor(Math.max(sNear, sFar) / SWAN_STEP);
+        for (long n = dir > 0 ? n1 : n0; dir > 0 ? n >= n0 : n <= n1; n -= dir) {
+            long hsh = (n * 0xC2B2AE3D27D4EB4FL) ^ 0x165667B19E3779F9L;
+            hsh *= 0xff51afd7ed558ccdL;
+            hsh ^= hsh >>> 33;
+            if (((hsh >>> 8) & 0xFF) > 110) {
+                continue;
+            }
+            double s0 = n * SWAN_STEP + 20.0 + ((hsh >>> 16) & 0xFF) / 255.0 * (SWAN_STEP - 40.0);
+            if (whiteAt(s0)) {
+                continue;
+            }
+            float baseZ = (float) ((s0 - along) * dir);
+            // Startled once the boat is close: remember when, so they keep going if you stop.
+            int slot = -1;
+            for (int k = 0; k < SWAN_SLOTS; k++) {
+                if (swanId[k] == n) {
+                    slot = k;
+                }
+            }
+            if (slot < 0 && started && baseZ < 30f && baseZ > 0f) {
+                int oldest = 0;
+                for (int k = 1; k < SWAN_SLOTS; k++) {
+                    if (swanT0[k] < swanT0[oldest]) {
+                        oldest = k;
+                    }
+                }
+                swanId[oldest] = n;
+                swanT0[oldest] = t;
+                slot = oldest;
+            }
+            float e = slot >= 0 ? (float) (t - swanT0[slot]) : -1f;
+            if (e > 11f) {
+                continue;
+            }
+            float side = ((hsh >>> 24) & 1) == 0 ? -1f : 1f;
+            float lane0 = side * (5f + ((hsh >>> 28) & 0xFF) / 255f * 5f);
+            for (int b = 0; b < 2; b++) {
+                // Each bird of the pair a beat behind the other.
+                float eb = e < 0f ? -1f : Math.max(0f, e - b * 0.35f);
+                float run = eb < 0.5f ? 0f : eb - 0.5f;
+                float dist = run < 2f ? 2.4f * run * run : 9.6f + 9.6f * (run - 2f);
+                float lift = run < 1.6f ? 0f : (run - 1.6f) * (1.2f + 0.25f * (run - 1.6f));
+                float z = baseZ + b * 1.8f + dist;
+                if (z < 3f || z > LOOK) {
+                    continue;
+                }
+                float lane = lane0 + side * (b * 1.3f + run * 0.6f)
+                        + (eb < 0f ? (float) Math.sin(t * 0.4 + b * 2 + (hsh & 15)) * 0.4f : 0f);
+                int zi = Math.max(0, Math.min(LOOK, (int) z));
+                float u = focal / z;
+                float x = w / 2f + (offsets[zi] + lane - lateral - yaw * z) * u;
+                float water = horizon + CAM_H * u;
+                float y = water - lift * u;
+                float fog = Math.min(1f, z / fogReach) * 0.7f;
+                float beat = eb < 0.25f ? 0f : (float) Math.sin(eb * (lift > 0f ? 15.0 : 19.0) + b);
+                drawSwan(c, x, y, water, u, fog, eb, beat, lift > 0f, (float) Math.sin(t * 2.2 + b * 1.7 + n));
+            }
+        }
+    }
+
+    /** One swan from behind: body, S of the neck, black-knobbed orange bill, and wings when alarmed. */
+    private void drawSwan(Canvas c, float x, float y, float water, float u, float fog, float e, float beat,
+                          boolean flying, float idle) {
+        int white = world(lit(0xFFF6F7F2), fog);
+        int shade = world(lit(0xFFC9CED2), fog);
+        boolean alarmed = e >= 0f;
+        if (!flying) {
+            // Its reflection and the wake it pushes.
+            paint.setColor(0x30000000 | (white & 0x00FFFFFF));
+            c.drawOval(x - 0.55f * u, water, x + 0.55f * u, water + 0.22f * u, paint);
+        }
+        // Wings: raised in alarm, beating as it runs and climbs.
+        if (alarmed) {
+            float span = flying ? 1.15f : 0.95f;
+            float up = 0.25f + 0.85f * (beat * 0.5f + 0.5f);
+            paint.setColor(shade);
+            for (int s = -1; s <= 1; s += 2) {
+                path.rewind();
+                path.moveTo(x + s * 0.15f * u, y - 0.25f * u);
+                path.quadTo(x + s * span * 0.6f * u, y - (0.25f + up * 0.9f) * u,
+                        x + s * span * u, y - (0.1f + up * 0.75f) * u);
+                path.quadTo(x + s * span * 0.6f * u, y - 0.15f * u, x + s * 0.2f * u, y - 0.05f * u);
+                path.close();
+                c.drawPath(path, paint);
+            }
+        }
+        paint.setColor(white);
+        c.drawOval(x - 0.42f * u, y - 0.42f * u, x + 0.42f * u, y + 0.05f * u, paint);
+        // The neck: tall and still on the water, stretched forward and low in flight.
+        float sway = alarmed ? 0f : idle * 0.06f;
+        float nx = x + sway * u;
+        float top = flying ? 0.55f : 1.0f;
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(Math.max(1.5f, 0.13f * u));
+        c.drawLine(x, y - 0.3f * u, nx, y - top * u, paint);
+        c.drawCircle(nx, y - top * u - 0.04f * u, Math.max(1.2f, 0.11f * u), paint);
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setColor(world(lit(0xFFE8853A), fog));
+        c.drawCircle(nx, y - top * u + 0.02f * u, Math.max(1f, 0.045f * u), paint);
+        if (alarmed && !flying && e > 0.4f) {
+            // Running on the water: feet slapping up spray behind it.
+            float slap = Math.abs(beat);
+            paint.setColor(0xC8FFFFFF);
+            c.drawOval(x - 0.5f * u, water - 0.12f * u * slap, x - 0.1f * u, water + 0.06f * u, paint);
+            c.drawOval(x + 0.1f * u, water - 0.12f * u * (1f - slap), x + 0.5f * u, water + 0.06f * u, paint);
         }
     }
 
@@ -1723,12 +2493,16 @@ final class RiverExplorerGame extends GameView {
     private void drawGround(Canvas c, float w, float h, float horizon, float focal, float yaw,
                             double forkDist, char choice, float fogReach) {
         boolean fork = dir > 0 && forkDist < LOOK;
-        int cap = (int) ((h - horizon) / dp(3f)) + 4;
+        // 3.26: the ground runs a little past the bottom and the sides of the view, because the
+        // camera now pitches, rolls and zooms with the stroke and must never open a gap at an edge.
+        float bottom = h + dp(24f);
+        float ext = dp(48f);
+        int cap = (int) ((bottom - horizon) / dp(3f)) + 4;
         ensureStrips(cap);
         double t = sessionSeconds;
         int n = 0;
         int main = -1;
-        for (float y = h; y > horizon + 2 && n < cap; y -= dp(3f)) {
+        for (float y = bottom; y > horizon + 2 && n < cap; y -= dp(3f)) {
             float z = CAM_H * focal / (y - horizon);
             if (z > LOOK) {
                 break;
@@ -1738,16 +2512,16 @@ final class RiverExplorerGame extends GameView {
             float cx = w / 2f + (offsets[zi] - lateral - yaw * z) * focal / z;
             float half = HALF_WIDTH * focal / z;
             double s = along + dir * z;
-            float split = Math.max(0f, Math.min(w, cx));
+            float split = Math.max(-ext, Math.min(w + ext, cx));
             paint.setColor(fieldColour(s, -dir, fog));
-            c.drawRect(0, y - dp(3f), split, y + 1, paint);
+            c.drawRect(-ext, y - dp(3f), split, y + 1, paint);
             paint.setColor(fieldColour(s, dir, fog));
-            c.drawRect(split, y - dp(3f), w, y + 1, paint);
+            c.drawRect(split, y - dp(3f), w + ext, y + 1, paint);
             boolean beyond = fork && z > forkDist;
             if (beyond && main < 0) {
                 main = n;
             }
-            stripY[n] = n == 0 ? h + 2f : y - dp(1f);
+            stripY[n] = n == 0 ? bottom + 2f : y - dp(1f);
             stripTop[n] = y - dp(3f);
             stripCx[n] = cx;
             stripHalf[n] = half;
@@ -1796,7 +2570,7 @@ final class RiverExplorerGame extends GameView {
                 continue;
             }
             float top = stripTop[j];
-            float bot = (j == 0 ? h : stripTop[j - 1]) + 1f;
+            float bot = (j == 0 ? bottom : stripTop[j - 1]) + 1f;
             float ht = stripHalf[j] * (top - horizon) / Math.max(1f, top + dp(3f) - horizon);
             paint.setColor((stripFoam[j] << 24) | (world(0xFFE4F3F7, stripFog[j] * 0.6f) & 0x00FFFFFF));
             c.drawRect(stripCx[j] - ht, top, stripCx[j] + ht, bot, paint);
@@ -2371,7 +3145,7 @@ final class RiverExplorerGame extends GameView {
         }
         double t = sessionSeconds;
         int drops = (int) (90 * rain);
-        float slant = dp(6f) + boat.value() * dp(3f);
+        float slant = dp(6f) + vApp * dp(4f);
         paint.setStrokeWidth(dp(1.4f));
         paint.setColor(((int) (rain * 120) << 24) | 0x00D8E4F0);
         for (int i = 0; i < drops; i++) {
@@ -3242,38 +4016,50 @@ final class RiverExplorerGame extends GameView {
         }
     }
 
-    /** The bow and two oars, sweeping back on the drive and forward on the recovery. */
+    /**
+     * 3.26: the boat, drawn in the boat's own frame (the caller translates it by {@link #bowDy}, so
+     * the bow rises on the drive and settles through the recovery). The hull and pennant are the
+     * 3.25 drawing; the bow wave, the side foam and the oars are new. Everything here runs a little
+     * past the bottom of the view because the layer moves.
+     */
     private void drawBow(Canvas c, float w, float h, float speed, float dt) {
-        oarPhase = Math.min(2f, oarPhase + dt / (oarPhase < 1f ? 0.8f : 1.6f));
         float cx = w / 2f;
         float deckTop = h * 0.80f;
-        float sp = Math.max(0f, Math.min(1f, speed / 4.2f));
+        float bottom = h + dp(34f);
+        float sp = Math.max(0f, Math.min(1f, vApp / 5f));
+        float push = Math.max(0f, Math.min(1f, camSurgeVel / 2f));
         float ls = lightSide;
-        // 3.25: the bow wave - white water peeling off the stem, wider and brighter the harder you
-        // row, with foam streaming past the hull carried by the distance actually rowed.
+        // The bow wave: white water peeling off the stem, flaring out and brightening on every drive
+        // and falling back as the boat glides, with foam streaming past the hull at the speed the
+        // camera is actually moving - so the surge shows down here as well as in the scenery.
         if (sp > 0.04f) {
-            int foamA = (int) (0x28 + 0x80 * sp);
+            int foamA = (int) Math.min(0xE0, 0x20 + 0x78 * sp + 0x50 * push);
             paint.setColor((foamA << 24) | 0x00EAF6FA);
+            float flare = w * (0.05f * sp + 0.05f * push);
             for (int side = -1; side <= 1; side += 2) {
                 path.rewind();
                 path.moveTo(cx + side * dp(4f), deckTop + dp(2f));
-                path.quadTo(cx + side * (w * 0.10f + w * 0.05f * sp), deckTop + (h - deckTop) * 0.45f,
-                        cx + side * (w * 0.17f + w * 0.13f * sp), h + dp(2f));
-                path.lineTo(cx + side * w * 0.165f, h + dp(2f));
+                path.quadTo(cx + side * (w * 0.10f + flare), deckTop + (h - deckTop) * 0.45f,
+                        cx + side * (w * 0.17f + w * 0.11f * sp + flare * 1.6f), bottom);
+                path.lineTo(cx + side * w * 0.165f, bottom);
                 path.close();
                 c.drawPath(path, paint);
             }
-            paint.setStrokeWidth(dp(3f));
-            for (int i = 0; i < 8; i++) {
-                float p = (float) ((sessionMeters * 0.45 + i / 8.0) % 1.0);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            for (int i = 0; i < 12; i++) {
+                float p = (float) ((foamMeters * 0.42 + i / 12.0) % 1.0);
                 float side = (i & 1) == 0 ? -1f : 1f;
-                float reach = w * 0.165f + w * 0.12f * sp;
+                float reach = w * 0.165f + w * 0.12f * sp + flare * 1.6f;
                 float x0 = cx + side * reach * p;
-                float y0 = deckTop + (h - deckTop) * p;
-                float len = dp(8f) + dp(26f) * p;
-                paint.setColor(((int) Math.min(255.0, foamA * 1.6f * Math.sin(Math.PI * p)) << 24) | 0x00FFFFFF);
+                float y0 = deckTop + (bottom - deckTop) * p;
+                // Streak length is the distance travelled in a short shutter: it stretches on the
+                // drive and shrinks to flecks as the boat runs out.
+                float len = (dp(6f) + dp(30f) * p) * (0.35f + vApp * 0.22f);
+                paint.setStrokeWidth(dp(2f) + dp(3f) * p);
+                paint.setColor(((int) Math.min(255.0, foamA * 1.7f * Math.sin(Math.PI * p)) << 24) | 0x00FFFFFF);
                 c.drawLine(x0, y0, x0 + side * len * 0.55f, y0 + len * 0.45f, paint);
             }
+            paint.setStrokeCap(Paint.Cap.BUTT);
         }
         // The hull: dark planking under a lighter deck, both with the light falling down them.
         float hw = w * 0.17f;
@@ -3284,6 +4070,8 @@ final class RiverExplorerGame extends GameView {
         path.rewind();
         path.moveTo(cx, deckTop - dp(4f));
         path.quadTo(cx + hw * 0.55f, deckTop + (h - deckTop) * 0.30f, cx + hw, h + dp(2f));
+        path.lineTo(cx + hw * 1.04f, bottom);
+        path.lineTo(cx - hw * 1.04f, bottom);
         path.lineTo(cx - hw, h + dp(2f));
         path.quadTo(cx - hw * 0.55f, deckTop + (h - deckTop) * 0.30f, cx, deckTop - dp(4f));
         path.close();
@@ -3296,6 +4084,8 @@ final class RiverExplorerGame extends GameView {
         path.rewind();
         path.moveTo(cx, deckTop + dp(9f));
         path.quadTo(cx + dw * 0.55f, deckTop + (h - deckTop) * 0.35f, cx + dw, h + dp(2f));
+        path.lineTo(cx + dw * 1.04f, bottom);
+        path.lineTo(cx - dw * 1.04f, bottom);
         path.lineTo(cx - dw, h + dp(2f));
         path.quadTo(cx - dw * 0.55f, deckTop + (h - deckTop) * 0.35f, cx, deckTop + dp(9f));
         path.close();
@@ -3306,14 +4096,15 @@ final class RiverExplorerGame extends GameView {
         path2.rewind();
         path2.moveTo(cx, deckTop + dp(12f));
         path2.quadTo(cx + shadeSide * dw * 0.5f, deckTop + (h - deckTop) * 0.36f, cx + shadeSide * dw * 0.97f, h + dp(2f));
-        path2.lineTo(cx, h + dp(2f));
+        path2.lineTo(cx + shadeSide * dw, bottom);
+        path2.lineTo(cx, bottom);
         path2.close();
         paint.setColor(((int) (0x18 + 0x18 * Math.abs(ls)) << 24));
         c.drawPath(path2, paint);
         // Seams converging on the stem, and the lit rim of the gunwale.
         paint.setStrokeWidth(dp(1.5f));
         paint.setColor(0x55000000 | (lit(0xFF4A2C14) & 0x00FFFFFF));
-        c.drawLine(cx, deckTop + dp(16f), cx, h, paint);
+        c.drawLine(cx, deckTop + dp(16f), cx, bottom, paint);
         for (int side = -1; side <= 1; side += 2) {
             c.drawLine(cx + side * dp(1f), deckTop + dp(18f), cx + side * dw * 0.36f, h, paint);
             c.drawLine(cx + side * dp(2f), deckTop + dp(18f), cx + side * dw * 0.7f, h, paint);
@@ -3323,17 +4114,21 @@ final class RiverExplorerGame extends GameView {
         paint.setColor(0x80000000 | (lit(0xFFFFE6C0) & 0x00FFFFFF));
         c.drawPath(path, paint);
         paint.setStyle(Paint.Style.FILL);
-        // The stem post with a brass cap, and a pennant on its staff that streams harder with speed.
+        // The stem post with a brass cap, and a pennant on its staff. It streams with the speed the
+        // camera feels and snaps out straight on each drive.
         float staffTop = deckTop - dp(40f);
         paint.setStrokeWidth(dp(2.5f));
         paint.setColor(lit(0xFF3A2A1A));
         c.drawLine(cx, deckTop + dp(2f), cx, staffTop, paint);
-        float flap = (float) Math.sin(sessionSeconds * (5 + 7 * sp)) * dp(2f + 4f * sp);
-        float flagLen = dp(22f + 18f * sp);
+        float wind = Math.max(0f, Math.min(1f, sp + push * 0.4f));
+        float flap = (float) Math.sin(sessionSeconds * (5 + 9 * wind)) * dp(2f + 5f * (1f - wind * 0.5f));
+        float flagLen = dp(22f + 26f * wind);
+        float droop = dp(10f) * (1f - wind);
         path2.rewind();
         path2.moveTo(cx, staffTop);
-        path2.quadTo(cx + flagLen * 0.5f, staffTop + dp(3f) + flap, cx + flagLen, staffTop + dp(6f) + flap * 1.4f);
-        path2.quadTo(cx + flagLen * 0.5f, staffTop + dp(10f) - flap * 0.4f, cx, staffTop + dp(13f));
+        path2.quadTo(cx + flagLen * 0.5f, staffTop + dp(3f) + flap + droop * 0.5f,
+                cx + flagLen, staffTop + dp(6f) + flap * 1.4f + droop);
+        path2.quadTo(cx + flagLen * 0.5f, staffTop + dp(10f) - flap * 0.4f + droop * 0.5f, cx, staffTop + dp(13f));
         path2.close();
         paint.setColor(lit(ACCENT));
         c.drawPath(path2, paint);
@@ -3345,89 +4140,138 @@ final class RiverExplorerGame extends GameView {
         paint.setColor(0xAAFFFFFF);
         c.drawCircle(cx + ls * dp(2f), deckTop - dp(5f), dp(2f), paint);
         if (light < 0.55f) {
-            // A lantern on the bow once it gets dark.
+            // A lantern on the bow once it gets dark, swinging a little as the boat pitches.
             float a = Math.min(1f, (0.55f - light) / 0.25f);
             Fx.glow(c, cx, deckTop + dp(10f), dp(110f), ((int) (a * 0x88) << 24) | 0x00FFD27A);
             paint.setColor(0xFFFFE2A0);
             c.drawCircle(cx, deckTop + dp(12f), dp(6f), paint);
         }
-        // Oar sweep: 0 at the catch (blades forward), 1 at the finish (blades back).
-        float sweep = oarPhase < 1f ? oarPhase : 2f - oarPhase;
-        boolean inWater = oarPhase < 1f;
+        drawOars(c, w, h);
+    }
+
+    /**
+     * The sculls, from the real stroke ({@link #oarPhase()}): forward and squared at the catch,
+     * buried and churning white water through the drive, out and feathered flat at the finish,
+     * dripping as they come forward, and rolled square again just before they go back in. The
+     * blades are drawn in perspective - small out at the catch, big as they sweep past you.
+     */
+    private void drawOars(Canvas c, float w, float h) {
+        float cx = w / 2f;
+        float sweep = phaseNow * phaseNow * (3f - 2f * phaseNow);
+        float a = (float) Math.toRadians(OAR_CATCH_DEG + (OAR_FINISH_DEG - OAR_CATCH_DEG) * sweep);
+        float cosA = (float) Math.cos(a);
+        float sinA = (float) Math.sin(a);
         int waterTint = lit(season.waterA);
-        for (int side = -1; side <= 1; side += 2) {
-            float pivotX = cx + side * w * 0.14f;
-            float pivotY = h * 0.93f;
-            float angle = (float) Math.toRadians(-60 + sweep * 50);
-            float bladeX = pivotX + side * (float) Math.cos(angle) * w * 0.3f;
-            float bladeY = pivotY + (float) Math.sin(angle) * h * 0.12f + (inWater ? dp(10f) : -dp(14f));
-            if (inWater) {
-                // The puddle the blade leaves, spreading through the drive.
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(dp(2.5f));
-                paint.setColor(((int) (0xB0 * (1f - oarPhase)) << 24) | 0x00E4F3F7);
-                float rx = dp(28f) + dp(40f) * oarPhase;
-                float ry = dp(8f) + dp(10f) * oarPhase;
-                c.drawOval(bladeX - rx, bladeY - ry, bladeX + rx, bladeY + ry, paint);
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(0x66E4F3F7);
-                c.drawOval(bladeX - dp(30f), bladeY - dp(7f), bladeX + dp(30f), bladeY + dp(9f), paint);
-            } else {
-                // Drips falling off the blade on the recovery.
-                for (int d = 0; d < 3; d++) {
-                    float dph = (float) ((sessionSeconds * 1.8 + d * 0.33) % 1.0);
-                    paint.setColor(((int) (0xC0 * (1f - dph)) << 24) | 0x00D8ECF2);
-                    c.drawCircle(bladeX + side * dp(6f) * (d - 1), bladeY + dp(8f) + dph * dp(28f), dp(2.2f), paint);
-                }
+        int bladeWhite = lit(0xFFF2F2F2);
+        int stripe = lit(ACCENT);
+        double t = sessionSeconds;
+        for (int k = 0; k < 2; k++) {
+            float side = k == 0 ? -1f : 1f;
+            float pivotX = cx + side * w * 0.12f;
+            float pivotY = h * 0.96f;
+            // Where the blade meets the water, and how big it is there.
+            float wx = pivotX + side * cosA * w * 0.33f;
+            float wy = pivotY + sinA * h * 0.40f;
+            float persp = Math.max(0.55f, Math.min(1.5f, (wy - h * 0.40f) / (h * 0.45f)));
+            bladeWaterX[k] = wx;
+            bladeWaterY[k] = wy;
+            float liftPx = bladeLift * dp(48f) * persp;
+            float by = wy - liftPx;
+            float bl = dp(84f) * persp;
+            float bh = dp(18f) * persp;
+            // Along the loom, outward.
+            float lx = wx - pivotX;
+            float ly = by - pivotY;
+            float len = (float) Math.sqrt(lx * lx + ly * ly);
+            float ux = lx / Math.max(1f, len);
+            float uy = ly / Math.max(1f, len);
+            bladeTipX[k] = wx + ux * bl * 0.8f;
+            bladeTipY[k] = by + uy * bl * 0.8f;
+            bladeTipWaterY[k] = bladeTipY[k] + liftPx;
+            boolean buried = rising && bladeLift < 0.3f;
+            // A dark spot on the water under a lifted blade says how high it is.
+            if (bladeLift > 0.08f) {
+                paint.setColor(((int) (0x38 * Math.min(1f, bladeLift)) << 24));
+                c.drawOval(wx - bl * 0.4f, wy - bh * 0.35f, wx + bl * 0.75f, wy + bh * 0.45f, paint);
+            }
+            // Behind a buried blade the water heaps up white and churns: the harder the drive, the
+            // bigger the boil.
+            if (buried) {
+                float boil = 0.5f + 0.5f * Math.min(1f, effort);
+                float wob = (float) Math.sin(t * 23 + k * 2) * dp(3f) * persp;
+                paint.setColor(0x55000000 | (blend(waterTint, 0xFF02080E, 0.5f) & 0x00FFFFFF));
+                c.drawOval(wx - bl * 0.55f, wy - bh * 0.5f, wx + bl * 0.95f, wy + bh * 1.1f, paint);
+                paint.setColor(((int) (0xC8 * boil) << 24) | 0x00EEF8FB);
+                c.drawOval(wx - bl * 0.5f + wob, wy - bh * 0.55f, wx + bl * 0.9f + wob, wy + bh * 0.7f, paint);
+                paint.setColor(0xE6FFFFFF);
+                c.drawOval(wx - bl * 0.25f - wob, wy - bh * 0.3f, wx + bl * 0.45f - wob, wy + bh * 0.25f, paint);
             }
             // The loom: a shadow under it, the wood, a highlight along the top, a leather collar.
+            float rootX = wx - ux * bl * 0.2f;
+            float rootY = by - uy * bl * 0.2f;
             paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeWidth(dp(7f));
-            paint.setColor(0x55000000);
-            c.drawLine(pivotX, pivotY + dp(3f), bladeX, bladeY + dp(3f), paint);
-            paint.setStrokeWidth(dp(6f));
-            paint.setColor(lit(0xFFD9BE90));
-            c.drawLine(pivotX, pivotY, bladeX, bladeY, paint);
-            paint.setStrokeWidth(dp(1.6f));
-            paint.setColor(0x88FFFFFF);
-            c.drawLine(pivotX, pivotY - dp(1.5f), bladeX, bladeY - dp(1.5f), paint);
             paint.setStrokeWidth(dp(9f));
+            paint.setColor(0x44000000);
+            c.drawLine(pivotX, pivotY + dp(5f), rootX, rootY + dp(5f) + liftPx * 0.5f, paint);
+            paint.setStrokeWidth(dp(8f));
+            paint.setColor(lit(0xFFD9BE90));
+            c.drawLine(pivotX, pivotY, rootX, rootY, paint);
+            paint.setStrokeWidth(dp(2f));
+            paint.setColor(0x88FFFFFF);
+            c.drawLine(pivotX, pivotY - dp(2f), rootX, rootY - dp(2f), paint);
+            paint.setStrokeWidth(dp(12f));
             paint.setColor(lit(0xFF3A2A1A));
-            float cxl = pivotX + (bladeX - pivotX) * 0.08f;
-            float cyl = pivotY + (bladeY - pivotY) * 0.08f;
-            c.drawLine(pivotX, pivotY, cxl, cyl, paint);
+            c.drawLine(pivotX + ux * dp(30f), pivotY + uy * dp(30f), pivotX + ux * dp(58f), pivotY + uy * dp(58f), paint);
             paint.setStrokeCap(Paint.Cap.BUTT);
-            // The blade, turned along the loom: white with the WAKE stripe at its tip, and greyed by
-            // the water while it is buried.
-            float deg = (float) Math.toDegrees(Math.atan2(bladeY - pivotY, bladeX - pivotX));
+            // The blade, along the loom. Squared it stands tall; feathered it lies flat and reads as
+            // a thin sliver. Buried, the water greys it.
+            float face = 0.22f + 0.78f * bladeSquare;
+            float deg = (float) Math.toDegrees(Math.atan2(uy, ux));
+            int bladeCol = buried ? blend(bladeWhite, waterTint, 0.5f) : bladeWhite;
+            int stripeCol = buried ? blend(stripe, waterTint, 0.5f) : stripe;
             c.save();
-            c.rotate(deg, bladeX, bladeY);
-            rect.set(bladeX - dp(8f), bladeY - dp(10f), bladeX + dp(38f), bladeY + dp(10f));
-            paint.setColor(inWater ? blend(lit(0xFFF2F2F2), waterTint, 0.45f) : lit(0xFFF2F2F2));
-            c.drawRoundRect(rect, dp(9f), dp(9f), paint);
-            paint.setColor(0x33000000);
-            rect.set(bladeX - dp(6f), bladeY + dp(1f), bladeX + dp(36f), bladeY + dp(10f));
-            c.drawRoundRect(rect, dp(8f), dp(8f), paint);
-            paint.setColor(inWater ? blend(lit(ACCENT), waterTint, 0.45f) : lit(ACCENT));
-            c.drawRect(bladeX + dp(24f), bladeY - dp(9.5f), bladeX + dp(30f), bladeY + dp(9.5f), paint);
+            c.translate(wx, by);
+            c.rotate(deg);
+            c.scale(1f, face);
+            rect.set(-bl * 0.2f, -bh, bl * 0.8f, bh);
+            paint.setColor(bladeCol);
+            c.drawRoundRect(rect, bh * 0.9f, bh * 0.9f, paint);
+            rect.set(-bl * 0.16f, bh * 0.1f, bl * 0.78f, bh);
+            paint.setColor(0x30000000);
+            c.drawRoundRect(rect, bh * 0.8f, bh * 0.8f, paint);
+            paint.setColor(stripeCol);
+            c.drawRect(bl * 0.52f, -bh * 0.95f, bl * 0.64f, bh * 0.95f, paint);
+            paint.setColor(0x66FFFFFF);
+            c.drawRect(-bl * 0.1f, -bh * 0.75f, bl * 0.7f, -bh * 0.5f, paint);
             c.restore();
-            if (inWater && oarPhase < 0.1f && speed > 0.5f) {
-                fx.burst(bladeX, bladeY, 8, dp(90f), 0.4f, dp(3f), 0xCCBFE3FF, true);
+            if (buried) {
+                // The waterline across the buried blade: it is IN the river, not over it.
+                paint.setColor(0xB0000000 | (blend(waterTint, 0xFFFFFFFF, 0.25f) & 0x00FFFFFF));
+                c.drawOval(wx - bl * 0.35f, wy - bh * 0.15f, wx + bl * 0.95f, wy + bh * 0.95f, paint);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(dp(2.5f) * persp);
+                paint.setColor(0xDDFFFFFF);
+                c.drawOval(wx - bl * 0.35f, wy - bh * 0.15f, wx + bl * 0.95f, wy + bh * 0.95f, paint);
+                paint.setStyle(Paint.Style.FILL);
             }
         }
-        // Fireflies over the banks at night.
+    }
+
+    /** Fireflies over the banks at night: in the world layer, so they ride the camera's pitch. */
+    private void drawFireflies(Canvas c, float w, float h) {
         float dark = 1f - light;
-        if (dark > 0.5f && rain < 0.3f) {
-            double t = sessionSeconds;
-            for (int i = 0; i < 14; i++) {
-                long hsh = (i + 11) * 2654435761L;
-                float fx0 = ((hsh >>> 8) & 0xFFFF) / 65535f;
-                float px = (fx0 < 0.5f ? fx0 * 0.5f : 0.75f + (fx0 - 0.5f) * 0.5f) * w + (float) Math.sin(t * 0.7 + i) * dp(30f);
-                float py = h * (0.46f + (((hsh >>> 24) & 0xFF) / 255f) * 0.22f) + (float) Math.cos(t * 0.9 + i * 2) * dp(14f);
-                float blink = Math.max(0f, (float) Math.sin(t * 2.3 + i * 1.9));
-                paint.setColor(((int) (blink * (dark - 0.5f) * 2f * 230) << 24) | 0x00E8FF8A);
-                c.drawCircle(px, py, dp(2.5f), paint);
-            }
+        if (dark <= 0.5f || rain >= 0.3f) {
+            return;
+        }
+        double t = sessionSeconds;
+        for (int i = 0; i < 14; i++) {
+            long hsh = (i + 11) * 2654435761L;
+            float fx0 = ((hsh >>> 8) & 0xFFFF) / 65535f;
+            float px = (fx0 < 0.5f ? fx0 * 0.5f : 0.75f + (fx0 - 0.5f) * 0.5f) * w + (float) Math.sin(t * 0.7 + i) * dp(30f);
+            float py = h * (0.46f + (((hsh >>> 24) & 0xFF) / 255f) * 0.22f) + (float) Math.cos(t * 0.9 + i * 2) * dp(14f);
+            float blink = Math.max(0f, (float) Math.sin(t * 2.3 + i * 1.9));
+            paint.setColor(((int) (blink * (dark - 0.5f) * 2f * 230) << 24) | 0x00E8FF8A);
+            c.drawCircle(px, py, dp(2.5f), paint);
         }
     }
 
@@ -3443,7 +4287,12 @@ final class RiverExplorerGame extends GameView {
         if (map == null || map.getWidth() != mw || map.getHeight() != mh || mapExploredCount != explored.size()) {
             rebuildMap(mw, mh);
             explorePct = surveyedPercent();
+            mapCaption = String.format(java.util.Locale.US, "TAP MAP  ·  %.0f%% surveyed  ·  %.1f km",
+                    explorePct, explored.size() * SEG_LEN / 1000f);
         }
+        // 3.26: an opaque card behind the map and its caption. The map bitmap is translucent, so a
+        // tall bank tree close to the boat used to show straight through it - the HUD always wins.
+        panel(c, left - dp(6f), top - dp(6f), left + mw + dp(6f), top + mh + dp(22f), dp(10f), 0xFF0A121C);
         c.drawBitmap(map, left, top, null);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(dp(1f));
@@ -3465,9 +4314,7 @@ final class RiverExplorerGame extends GameView {
         Fx.glow(c, px, py, dp(14f), 0x8835D0BA);
         paint.setColor(dir > 0 ? ACCENT : 0xFFF5C518);
         c.drawCircle(px, py, dp(4.5f), paint);
-        label(c, String.format(java.util.Locale.US, "TAP MAP  ·  %.0f%% surveyed  ·  %.1f km",
-                        explorePct, explored.size() * SEG_LEN / 1000f),
-                left + dp(8f), top + mh + dp(14f), 9f, FAINT, Paint.Align.LEFT);
+        label(c, mapCaption, left + dp(8f), top + mh + dp(14f), 9f, DIM, Paint.Align.LEFT);
     }
 
     /* ---------- the surveyed map ---------- */
@@ -3798,20 +4645,48 @@ final class RiverExplorerGame extends GameView {
         }
     }
 
-    private void drawHud(Canvas c, float w, float h, float speed, double forkDist, char choice) {
+    /**
+     * 3.26: the header and expedition lines are rebuilt four times a second rather than every
+     * frame. They were five String.formats and a dozen concatenations a frame - steady garbage on
+     * the tablet - for figures that a rower reads at most once a second.
+     */
+    private void refreshHudText(float speed) {
+        if (hudTextAt >= 0 && sessionSeconds - hudTextAt < 0.25 && sessionSeconds >= hudTextAt) {
+            return;
+        }
+        hudTextAt = sessionSeconds;
         int idx = segIndex(along);
-        String reach = reachName(prefixFor(idx), idx).toUpperCase(java.util.Locale.US);
-        String stats = String.format(java.util.Locale.US, "%.2f km up the river  ·  %d landmarks  ·  %d boats passed  ·  %s /500",
+        hudReach = reachName(prefixFor(idx), idx).toUpperCase(java.util.Locale.US);
+        hudStats = String.format(java.util.Locale.US, "%.2f km up the river  ·  %d landmarks  ·  %d boats passed  ·  %s /500",
                 along / 1000.0, landmarksFound, passedToday, pace(speed));
-        String sky = lightName() + "   ·   " + season.name + ", " + season.flow
+        hudSky = lightName() + "   ·   " + season.name + ", " + season.flow
                 + String.format(java.util.Locale.US, " (%.1f m/s %s you)", current, dir > 0 ? "against" : "with");
+        if (dir < 0) {
+            float togo = (float) Math.max(0, along - cruiseHome);
+            expLine = String.format(java.util.Locale.US, "%.2f km cruised  ·  %.0f m to go", cruiseKmSoFar(), togo);
+            expFoot = "";
+        } else {
+            float togo = (float) Math.max(0, expTarget - frontier);
+            expTitle = "EXPEDITION  ·  " + expName;
+            expLine = togo > 0 ? String.format(java.util.Locale.US, "%.2f km to go", togo / 1000f) : "ARRIVED";
+            expFoot = String.format(java.util.Locale.US, "%.0f%% of the way  ·  expedition %d",
+                    expProgress() * 100f, expNumber + 1);
+        }
+        albumLabel = "ALBUM " + album.size();
+    }
+
+    private void drawHud(Canvas c, float w, float h, float speed, double forkDist, char choice) {
+        refreshHudText(speed);
+        String reach = hudReach;
+        String stats = hudStats;
+        String sky = hudSky;
         // 3.25: the header sits on its own panel. Over a bright sky the 10dp lines were unreadable.
         // Drawing an empty string sets each paint to its size so the lines can be measured first.
         bold(c, "", 0f, 0f, 22f, TEXT, Paint.Align.LEFT);
         float tw = textPaint.measureText(reach);
         label(c, "", 0f, 0f, 10f, DIM, Paint.Align.LEFT);
         tw = Math.max(tw, Math.max(dimPaint.measureText(stats), dimPaint.measureText(sky)));
-        panel(c, dp(8f), dp(8f), dp(18f) + tw + dp(14f), dp(88f), dp(10f), 0xB30A121C);
+        panel(c, dp(8f), dp(8f), dp(18f) + tw + dp(14f), dp(88f), dp(10f), 0xE60A121C);
         bold(c, reach, dp(18f), dp(36f), 22f, TEXT, Paint.Align.LEFT);
         label(c, stats, dp(18f), dp(58f), 10f, DIM, Paint.Align.LEFT);
         label(c, sky, dp(18f), dp(80f), 10f, light < 0.5f ? 0xFFB9C4FF : 0xFFF2C39A, Paint.Align.LEFT);
@@ -3821,7 +4696,7 @@ final class RiverExplorerGame extends GameView {
         albumBtnT = dp(92f);
         albumBtnR = dp(158f);
         albumBtnB = dp(128f);
-        panel(c, albumBtnL, albumBtnT, albumBtnR, albumBtnB, dp(8f), 0xCC0A121C);
+        panel(c, albumBtnL, albumBtnT, albumBtnR, albumBtnB, dp(8f), 0xE60A121C);
         paint.setColor(0xFFF4EBD8);
         c.save();
         c.rotate(-8f, albumBtnL + dp(20f), albumBtnT + dp(18f));
@@ -3831,7 +4706,7 @@ final class RiverExplorerGame extends GameView {
         c.drawRect(albumBtnL + dp(12f), albumBtnT + dp(11f), albumBtnL + dp(36f), albumBtnT + dp(29f), paint);
         paint.setColor(0xFF5AA7D6);
         c.drawRect(albumBtnL + dp(14f), albumBtnT + dp(13f), albumBtnL + dp(34f), albumBtnT + dp(22f), paint);
-        bold(c, "ALBUM " + album.size(), albumBtnL + dp(44f), albumBtnT + dp(23f), 12f, TEXT, Paint.Align.LEFT);
+        bold(c, albumLabel, albumBtnL + dp(44f), albumBtnT + dp(23f), 12f, TEXT, Paint.Align.LEFT);
 
         if (!started) {
             bold(c, "ROW TO SET OFF", w / 2f, h * 0.30f, 26f, ACCENT, Paint.Align.CENTER);
@@ -3842,13 +4717,36 @@ final class RiverExplorerGame extends GameView {
             String rightName = reachName(route + "R", nextIndex);
             boolean leftNew = !explored.contains(route + "L:" + nextIndex);
             boolean rightNew = !explored.contains(route + "R:" + nextIndex);
-            float y = h * 0.20f;
-            bold(c, "FORK IN " + Math.max(0, Math.round(forkDist)) + " m  ·  TAP A SIDE" + (hasSteering() ? " OR LEAN" : ""),
-                    w / 2f, y, 14f, WARN, Paint.Align.CENTER);
-            bold(c, "◀  " + leftName.toUpperCase(java.util.Locale.US) + (leftNew ? "  (NEW)" : ""), w * 0.30f, y + dp(26f), 15f,
-                    choice == 'L' ? ACCENT : FAINT, Paint.Align.CENTER);
-            bold(c, rightName.toUpperCase(java.util.Locale.US) + (rightNew ? "  (NEW)" : "") + "  ▶", w * 0.62f, y + dp(26f), 15f,
-                    choice == 'R' ? ACCENT : FAINT, Paint.Align.CENTER);
+            // Round 2: at h * 0.20 the left label sat inside the expedition panel's band and was
+            // drawn under it. The block now starts below every top-left panel (the expedition bar
+            // ends at 190dp), each label is clamped clear of the screen edge and the minimap card,
+            // the two stack if they would meet, and the whole block sits on its own card.
+            String head = "FORK IN " + Math.max(0, Math.round(forkDist)) + " m  ·  TAP A SIDE" + (hasSteering() ? " OR LEAN" : "");
+            String lt = "◀  " + leftName.toUpperCase(java.util.Locale.US) + (leftNew ? "  (NEW)" : "");
+            String rt = rightName.toUpperCase(java.util.Locale.US) + (rightNew ? "  (NEW)" : "") + "  ▶";
+            float y = Math.max(h * 0.20f, dp(228f));
+            bold(c, "", 0f, 0f, 14f, TEXT, Paint.Align.LEFT);
+            float hw = textPaint.measureText(head);
+            bold(c, "", 0f, 0f, 15f, TEXT, Paint.Align.LEFT);
+            float lw = textPaint.measureText(lt);
+            float rw = textPaint.measureText(rt);
+            float rightLimit = (mapBtnR > 0 ? mapBtnL - dp(8f) : w) - dp(18f);
+            float lx = Math.max(dp(30f) + lw / 2f, w * 0.30f);
+            float rx = Math.min(w * 0.62f, rightLimit - rw / 2f);
+            float ly = y + dp(28f);
+            float ry = ly;
+            if (lx + lw / 2f + dp(28f) > rx - rw / 2f) {
+                // Too long to sit side by side: one under the other, still left and right of centre.
+                lx = Math.max(dp(30f) + lw / 2f, Math.min(w / 2f - dp(20f) - lw / 2f, w * 0.30f));
+                rx = Math.min(rightLimit - rw / 2f, Math.max(w / 2f + dp(20f) + rw / 2f, w * 0.62f));
+                ry = ly + dp(26f);
+            }
+            float cl = Math.max(dp(16f), Math.min(Math.min(lx - lw / 2f, rx - rw / 2f), w / 2f - hw / 2f) - dp(14f));
+            float cr = Math.min(rightLimit + dp(12f), Math.max(Math.max(lx + lw / 2f, rx + rw / 2f), w / 2f + hw / 2f) + dp(14f));
+            panel(c, cl, y - dp(24f), cr, ry + dp(12f), dp(10f), 0xD90A121C);
+            bold(c, head, w / 2f, y, 14f, WARN, Paint.Align.CENTER);
+            bold(c, lt, lx, ly, 15f, choice == 'L' ? ACCENT : DIM, Paint.Align.CENTER);
+            bold(c, rt, rx, ry, 15f, choice == 'R' ? ACCENT : DIM, Paint.Align.CENTER);
             if (hasSteering() && Math.abs(steering()) > 0.6f) {
                 pendingChoice = steering() < 0 ? 'L' : 'R';
             }
@@ -3870,12 +4768,10 @@ final class RiverExplorerGame extends GameView {
         float left = dp(18f);
         float right = Math.min(w * 0.46f, dp(520f));
         float top = dp(126f);
-        panel(c, left, top, right, top + dp(58f), dp(8f), 0xCC0A121C);
+        panel(c, left, top, right, top + dp(dir < 0 ? 58f : 64f), dp(8f), 0xE60A121C);
         if (dir < 0) {
-            float togo = (float) Math.max(0, along - cruiseHome);
             bold(c, "CRUISING HOME", left + dp(12f), top + dp(22f), 15f, 0xFFF5C518, Paint.Align.LEFT);
-            label(c, String.format(java.util.Locale.US, "%.2f km cruised  ·  %.0f m to go", cruiseKmSoFar(), togo),
-                    right - dp(12f), top + dp(22f), 11f, DIM, Paint.Align.RIGHT);
+            label(c, expLine, right - dp(12f), top + dp(22f), 11f, DIM, Paint.Align.RIGHT);
             float bl = left + dp(12f);
             float br = right - dp(120f);
             float p = cruiseFrom > cruiseHome
@@ -3892,11 +4788,8 @@ final class RiverExplorerGame extends GameView {
         }
         turnBtnR = -1f;
         float togo = (float) Math.max(0, expTarget - frontier);
-        bold(c, "EXPEDITION  ·  " + expName, left + dp(12f), top + dp(22f), 15f, 0xFFF5C518, Paint.Align.LEFT);
-        label(c, togo > 0
-                        ? String.format(java.util.Locale.US, "%.2f km to go", togo / 1000f)
-                        : "ARRIVED",
-                right - dp(12f), top + dp(22f), 12f, togo > 0 ? DIM : ACCENT, Paint.Align.RIGHT);
+        bold(c, expTitle, left + dp(12f), top + dp(22f), 15f, 0xFFF5C518, Paint.Align.LEFT);
+        label(c, expLine, right - dp(12f), top + dp(22f), 12f, togo > 0 ? DIM : ACCENT, Paint.Align.RIGHT);
         float bl = left + dp(12f);
         float br = right - dp(12f);
         float p = expProgress();
@@ -3908,8 +4801,7 @@ final class RiverExplorerGame extends GameView {
             paint.setColor(0xFFE6EDF7);
             c.drawRect(bl + (br - bl) * q - dp(1.5f), top + dp(28f), bl + (br - bl) * q + dp(1.5f), top + dp(50f), paint);
         }
-        label(c, String.format(java.util.Locale.US, "%.0f%% of the way  ·  expedition %d", p * 100f, expNumber + 1),
-                bl, top + dp(56f), 9f, FAINT, Paint.Align.LEFT);
+        label(c, expFoot, bl, top + dp(58f), 9f, DIM, Paint.Align.LEFT);
     }
 
     /**
@@ -4031,7 +4923,7 @@ final class RiverExplorerGame extends GameView {
         float pw = dp(440f);
         float left = w / 2f - pw / 2f;
         float top = dp(10f);
-        panel(c, left, top, left + pw, top + dp(92f), dp(10f), 0xCC0A121C);
+        panel(c, left, top, left + pw, top + dp(92f), dp(10f), 0xE60A121C);
         String title = inRapids
                 ? "RAPIDS  ·  ROCK " + Math.min(ROCKS, runCleared + runHits + 1) + " OF " + ROCKS
                 : "RAPIDS IN " + Math.round(ahead) + " m";

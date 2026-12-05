@@ -2432,6 +2432,13 @@ public class MainActivity extends Activity
 
     /** One finished row to the dashboard, appended to that profile's history file. */
     private void postSession(SessionLog.Session session) {
+        // Never from the demo rower (3.26.0). An emulator left running on the demo for twelve days
+        // posted 274 fake rows and 31 backups under the "rower" profile, and the laptop keeps only
+        // 30 backups a rower - so it evicted every real backup the tablet had made. A Restore from
+        // Laptop would then have overwritten real records with simulated ones.
+        if (demoRower != null) {
+            return;
+        }
         final String base = serverUrl;
         if (TextUtils.isEmpty(base) || profiles == null) {
             return;
@@ -2467,6 +2474,13 @@ public class MainActivity extends Activity
      * plus the drawer's button. Failure is silent by design; the laptop is usually off.
      */
     private void backupToLaptop(boolean force) {
+        // Never from the demo rower (3.26.0). An emulator left running on the demo for twelve days
+        // posted 274 fake rows and 31 backups under the "rower" profile, and the laptop keeps only
+        // 30 backups a rower - so it evicted every real backup the tablet had made. A Restore from
+        // Laptop would then have overwritten real records with simulated ones.
+        if (demoRower != null) {
+            return;
+        }
         if (profiles == null || sessionLog == null) {
             return;
         }
