@@ -8,6 +8,7 @@ public class RowerProfileTest {
     public static void main(String[] args) {
         startsFromTheMeasuredEnvelope();
         ignoresShortSessionsAndNonRowing();
+        aNewRowersFirstRowReplacesMostOfTheBorrowedEnvelope();
         movesTowardAStrongerRower();
         adaptsGraduallyNotWildly();
         roundTripsThroughItsStoredForm();
@@ -39,6 +40,17 @@ public class RowerProfileTest {
         RowerProfile q = new RowerProfile();
         for (int i = 0; i < 600; i++) q.sample(0, 0.2, 0);   // sitting on the machine
         check("no rowing, no samples", q.sessionSamples(), 0);
+    }
+
+    private static void aNewRowersFirstRowReplacesMostOfTheBorrowedEnvelope() {
+        RowerProfile p = new RowerProfile();
+        row(p, 10 * 60, 60, 2.9, 22);                 // a child's ten easy minutes
+        p.commitSession();
+        System.out.printf("   new rower after one 10-min row at 60 W: typical %.0f W%n", p.typicalWatts());
+        check("first row moves typical most of the way to 60 W", p.typicalWatts() < 80, true);
+        row(p, 10 * 60, 60, 2.9, 22);
+        p.commitSession();
+        check("the second row is weighed against the first as usual", p.typicalWatts() < 75, true);
     }
 
     private static void movesTowardAStrongerRower() {

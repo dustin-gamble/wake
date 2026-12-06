@@ -19,6 +19,8 @@ final class RowerProfile {
     private static final int MAX_SAMPLES = 7200;   // two hours at one sample a second
     /** Minutes of history a new session is weighed against, so the profile adapts but not wildly. */
     private static final double INERTIA_MINUTES = 20.0;
+    /** The same weight for a rower's very first counted session, which has no history of its own. */
+    private static final double FIRST_SESSION_INERTIA_MINUTES = 3.0;
 
     /** 10th / 50th / 90th percentile. */
     final double[] watts = {93, 129, 162};
@@ -72,6 +74,12 @@ final class RowerProfile {
             return false;
         }
         double alpha = Math.min(0.6, sessionMinutes / (sessionMinutes + Math.max(INERTIA_MINUTES, Math.min(minutes, 120))));
+        if (minutes <= 0) {
+            // A new rower starts on someone else's envelope (the one measured on this machine), so
+            // their first counted row should replace most of it: a child at 60 W would otherwise
+            // play several sessions of games tuned to 129 W - "it won't move" all over again.
+            alpha = Math.min(0.85, sessionMinutes / (sessionMinutes + FIRST_SESSION_INERTIA_MINUTES));
+        }
         blend(watts, percentiles(sWatts, samples), alpha);
         double[] sp = percentiles(sSpeed, samples);
         blend(speed, sp, alpha);

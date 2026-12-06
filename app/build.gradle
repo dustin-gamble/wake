@@ -9,6 +9,9 @@ def diagnosticServerUrl = providers.gradleProperty('diagnosticServerUrl').orElse
 def escapedDiagnosticServerUrl = diagnosticServerUrl
         .replace('\\', '\\\\')
         .replace('"', '\\"')
+// The household's rower names (tools/publish-apk.sh reads the gitignored .rowers file), local
+// build only. Letters, digits, spaces, commas, apostrophes and dashes - nothing to escape.
+def seedRowers = providers.gradleProperty('seedRowers').orElse('').get().replaceAll("[^A-Za-z0-9 ,'-]", '')
 
 android {
     namespace 'com.codex.waterrowerdiagnostic'
@@ -18,10 +21,11 @@ android {
         applicationId 'com.codex.waterrowerdiagnostic'
         minSdk 23
         targetSdk 28
-        versionCode 124
-        versionName '3.31.1'
+        versionCode 127
+        versionName '3.32.1'
         buildConfigField 'String', 'DEFAULT_SERVER_URL', "\"${escapedDiagnosticServerUrl}\""
         buildConfigField 'boolean', 'SCREENSHOT_UPLOAD', "${screenshotUpload == 'true'}"
+        buildConfigField 'String', 'SEED_ROWERS', "\"${seedRowers}\""
     }
 
     buildTypes {

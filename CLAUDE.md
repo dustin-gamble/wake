@@ -220,7 +220,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.31.1-debug
+3.32.1-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1130,6 +1130,64 @@ What the review loop caught that the agents could not see:
   that was the run entering rapids, not the stronger surge. The strip showed it; the number did not.
 
 Still unverified: smoothness on the tablet. Each game's cut-first list is in the 3.26.0 commit.
+
+## The household, and WAKE updating itself (3.32.0)
+
+The rower: "we need multi user support... my family has me [and three others]... default to [me],
+that will be the primary for pulling health log, but need an option to toggle to different user",
+then "could we setup the tablet to auto update... so you can push and update it from here?"
+
+**Rowers.** `RowerProfiles` (per-rower records, history, progress, envelope; switching ends the
+session) already existed with one profile, "Rower". 3.32 adds:
+- **The names are not in the repo.** They live in the gitignored `.rowers` file (one line,
+  comma-separated, first = primary) and `publish-apk.sh` compiles them into the **local** APK only
+  as `BuildConfig.SEED_ROWERS`. The public APK and every committed file carry none of them - the
+  repo and the APK are on GitHub Pages. Keep family names out of commits, docs and CLAUDE.md.
+- `RowerSeed` (pure, `RowerSeedTest`) plans it; `RowerProfiles.applySeed` runs it at start-up:
+  the original "Rower" profile is **renamed** to the first name (same id `rower`, so its records,
+  its laptop backups `rower-latest.json` and the gist keep working), the rest are created. A seed
+  is applied once (`seed` in `wake-profiles`); a name chosen on the tablet is never overwritten.
+- **Every launch starts as the primary** (`activatePrimaryQuietly` when `savedInstanceState` is
+  null), so a row nobody switched for lands in the health-log rower's history.
+- **The health log is the primary's only.** The tablet's `gistRows()` always read
+  `primaryId()`. The laptop's `agent-share.js` used to gather every profile's backup and history;
+  it now keeps the primary's (from the newest backup's `profiles[].primary`, else `rower`).
+- The picker is big tiles (`rowerTile`), the chip reads "● NAME ▾", the session banner says whose
+  session it is, initials are one letter for a first name.
+- A new rower starts on the measured envelope (129 W). Their **first** counted session now blends
+  at up to 0.85 (`FIRST_SESSION_INERTIA_MINUTES` 3) instead of ~0.33, so a child's games are tuned
+  to them after one row rather than several.
+
+**Self-update (`AppUpdater`).** On laptop discovery and every 5 min while WAKE is in front, it
+reads `/downloads/version.json`; a newer `versionCode` is downloaded to `cache/update/`, checked
+with `getPackageArchiveInfo` (this package, the advertised code) and handed to `PackageInstaller`.
+- **One tap is the floor on Android 9.** Without system or device-owner rights the installer always
+  answers `STATUS_PENDING_USER_ACTION`; the system shows "install an update?". The first time it
+  also asks to allow WAKE as an install source (Settings, one switch) - Android's own flow.
+  Device owner would need adb or a factory reset and would fight Ergatta's kiosk: not done.
+- It asks only when an install costs nothing: WAKE resumed, on home, no session, no stroke for a
+  minute (`offerUpdate`). Missed moments retry on the next return home or 5-minute tick; a Cancel
+  waits until the next launch. Everything `onStop` saves is saved first - an install kills the
+  process without an `onStop`.
+- **`ReplacedReceiver` reopens WAKE after the update - only within 10 minutes of the rower tapping
+  Install inside WAKE** (`committedAt`). It is the one time WAKE starts itself, and it is the
+  rower's own tap finishing; any other update (from the browser) leaves the tablet alone. Keep it
+  that narrow: the guardrail is that WAKE is launched by hand.
+- `StatusReceiver` is **not exported**, so no other app can hand it an activity to start.
+- Forced `app-update` events: `downloaded`, `prompted` (with `installsAllowed`), `installed` /
+  `not-installed` (with the installer's `status`, e.g. `cancelled`), `rejected`, `check-failed`.
+- **So publishing IS deploying now.** `./tools/publish-apk.sh` puts a build in front of the rower
+  within five minutes if WAKE is open on home. Do not publish a build you have not run.
+- **Verified on the emulator (3.32.1):** download, prompt over WAKE, Install, records intact,
+  `installed 125 -> 126 success` on the dashboard. **The relaunch could not be:** the emulator is
+  Android 11, which blocks an app starting an activity from a receiver ("Abort background activity
+  starts"); the tablet's Android 9 has no such rule. Also seen there: Android 11 kills the app
+  when its install-source permission changes, so its first "not allowed" prompt loses WAKE behind
+  it - Android 9 does not do this. Confirm both on the tablet's first real update.
+- Test without touching the real dashboard: build a higher `versionCode` by hand, serve it with
+  `python3 -m http.server` from a scratch `downloads/` with a `version.json`, and start the
+  emulator's WAKE with `-d "ergattarowdiag://connect?server=http://10.0.2.2:PORT"`. Point it back
+  at the real dashboard afterwards (the URL is saved).
 
 ## COMICS: a comic you read by rowing (3.31.0)
 

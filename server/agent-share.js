@@ -166,6 +166,27 @@ function fromHistory(r, profile) {
   };
 }
 
+/**
+ * The health-log rower: the tablet's primary profile, as its newest backup lists it. The tablet
+ * holds a household (3.32) and only one person's rows belong in their health log - the gist says
+ * "rowing sessions from one person". Falls back to 'rower', the id the primary has always had.
+ */
+async function primaryProfile(names) {
+  let best = null;
+  for (const name of names) {
+    try {
+      const blob = JSON.parse(await fsp.readFile(path.join(BACKUP_DIR, name), 'utf8'));
+      const p = (Array.isArray(blob.profiles) ? blob.profiles : []).find((x) => x && x.primary);
+      if (p && typeof p.id === 'string' && (!best || (blob.savedAt || 0) > best.savedAt)) {
+        best = { id: p.id, savedAt: blob.savedAt || 0 };
+      }
+    } catch {
+      // an unreadable backup says nothing about who is primary
+    }
+  }
+  return best ? best.id : 'rower';
+}
+
 async function loadSessions() {
   const sessions = [];
   let names = [];
@@ -174,8 +195,11 @@ async function loadSessions() {
   } catch {
     names = [];
   }
+  const primary = await primaryProfile(names);
+  const mine = (profile) => profile === primary;
   for (const name of names) {
     const profile = name.slice(0, -'-latest.json'.length);
+    if (!mine(profile)) continue;
     let blob;
     try {
       blob = JSON.parse(await fsp.readFile(path.join(BACKUP_DIR, name), 'utf8'));
@@ -198,6 +222,7 @@ async function loadSessions() {
   }
   for (const name of rebuilt) {
     const profile = name.slice(0, -'.json'.length);
+    if (!mine(profile)) continue;
     let blob;
     try {
       blob = JSON.parse(await fsp.readFile(path.join(REBUILT_DIR, name), 'utf8'));
@@ -220,6 +245,7 @@ async function loadSessions() {
   }
   for (const name of histories) {
     const profile = name.slice(0, -'.jsonl'.length);
+    if (!mine(profile)) continue;
     let text = '';
     try {
       text = await fsp.readFile(path.join(HISTORY_DIR, name), 'utf8');

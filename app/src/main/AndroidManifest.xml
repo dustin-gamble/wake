@@ -9,6 +9,9 @@
          runtime before the first scan. -->
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- WAKE updates itself from the laptop (AppUpdater). Android still asks the rower to tap
+         Install every time; this only lets WAKE be the app that asks. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <uses-feature
         android:name="android.hardware.usb.host"
@@ -41,6 +44,19 @@
                     android:scheme="ergattarowdiag" />
             </intent-filter>
         </activity>
+        <!-- The installer's answer to WAKE's own update. Not exported: only WAKE's PendingIntent
+             reaches it. -->
+        <receiver
+            android:name=".AppUpdater$StatusReceiver"
+            android:exported="false" />
+        <!-- Reopens WAKE after an update the rower confirmed from inside it, within minutes. -->
+        <receiver
+            android:name=".AppUpdater$ReplacedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

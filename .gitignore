@@ -1,5 +1,7 @@
 # This machine's dashboard address, used by tools/publish-apk.sh.
 .laptop-url
+# The household's rower names, compiled into the local build only (tools/publish-apk.sh).
+.rowers
 
 # Build output
 .gradle/

@@ -12,6 +12,10 @@ WORK=$(cd "$ROOT/.." && pwd)
 # Your dashboard URL: put it in .laptop-url (gitignored) or pass LAPTOP_URL=... .
 # Left empty the local build simply discovers the laptop over UDP like the public one.
 LAPTOP_URL=${LAPTOP_URL:-$(cat "$ROOT/.laptop-url" 2>/dev/null || true)}
+# The household's rowers, first name = primary (the health-log rower): one comma-separated line in
+# .rowers (gitignored). Compiled into the local build only, so the names never reach the repo or
+# the public APK.
+SEED_ROWERS=${SEED_ROWERS:-$(head -n 1 "$ROOT/.rowers" 2>/dev/null || true)}
 
 export ANDROID_HOME="$WORK/android-sdk"
 export ANDROID_SDK_ROOT="$WORK/android-sdk"
@@ -25,7 +29,8 @@ CODE=$(sed -n 's/.*versionCode \([0-9]*\).*/\1/p' "$ROOT/app/build.gradle")
 
 cd "$ROOT"
 echo "==> local build $NAME ($CODE)"
-"$GRADLE" $GRADLE_FLAGS -q assembleDebug -PdiagnosticServerUrl="$LAPTOP_URL" -PscreenshotUpload=true
+"$GRADLE" $GRADLE_FLAGS -q assembleDebug -PdiagnosticServerUrl="$LAPTOP_URL" -PscreenshotUpload=true \
+  -PseedRowers="$SEED_ROWERS"
 cp app/build/outputs/apk/debug/app-debug.apk server/public/downloads/ergatta-row-diagnostic-debug.apk
 cp app/build/outputs/apk/debug/app-debug.apk "$WORK/../outputs/ergatta-row-diagnostic-debug.apk" 2>/dev/null || true
 

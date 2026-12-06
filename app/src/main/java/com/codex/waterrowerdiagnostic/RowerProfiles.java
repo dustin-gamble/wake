@@ -41,6 +41,8 @@ final class RowerProfiles {
     private static final String KEY_IDS = "ids";
     private static final String KEY_PRIMARY = "primary";
     private static final String KEY_ACTIVE = "active";
+    /** The household seed last applied ({@link #applySeed}). */
+    private static final String KEY_SEED = "seed";
     private static final String PREFIX_NAME = "name.";
     private static final String PREFIX_COLOUR = "colour.";
     private static final String PREFIX_CREATED = "created.";
@@ -76,7 +78,7 @@ final class RowerProfiles {
             this.createdAt = createdAt;
         }
 
-        /** Two letters for a round badge. */
+        /** A round badge's letters: both initials for a full name, one letter for a first name. */
         String initials() {
             String trimmed = name == null ? "" : name.trim();
             if (trimmed.isEmpty()) {
@@ -86,7 +88,8 @@ final class RowerProfiles {
             if (parts.length >= 2 && !parts[0].isEmpty() && !parts[1].isEmpty()) {
                 return ("" + parts[0].charAt(0) + parts[1].charAt(0)).toUpperCase(Locale.US);
             }
-            return trimmed.substring(0, Math.min(2, trimmed.length())).toUpperCase(Locale.US);
+            // "DU" for Dustin read as a typo; a household of first names wants one letter each.
+            return trimmed.substring(0, 1).toUpperCase(Locale.US);
         }
 
         @Override
@@ -327,6 +330,44 @@ final class RowerProfiles {
         prefs.edit().putString(KEY_ACTIVE, id).apply();
         fire();
         return true;
+    }
+
+    /**
+     * Sets up the household from the compiled-in seed (see {@link RowerSeed}): renames the original
+     * "Rower" profile to the first name and creates the rest. Call before adding listeners - it does
+     * not fire them - and before reading the active profile. Does nothing for an empty seed (every
+     * public build) or one already applied.
+     *
+     * @return true if anything changed
+     */
+    boolean applySeed(String seed) {
+        List<Profile> all = list();
+        List<String> names = new ArrayList<>(all.size());
+        for (int i = 0; i < all.size(); i++) {
+            names.add(all.get(i).name);
+        }
+        Profile primary = get(primaryId());
+        RowerSeed.Plan plan = RowerSeed.plan(seed, prefs.getString(KEY_SEED, null),
+                primary == null ? null : primary.name, names, MAX_PROFILES - count());
+        if (seed == null || seed.trim().isEmpty() || plan == null) {
+            return false;
+        }
+        if (primary != null && plan.renamePrimaryTo != null) {
+            prefs.edit().putString(PREFIX_NAME + primary.id, cleanName(plan.renamePrimaryTo)).apply();
+        }
+        for (int i = 0; i < plan.create.size(); i++) {
+            createInternal(plan.create.get(i), false);
+        }
+        prefs.edit().putString(KEY_SEED, seed.trim()).apply();
+        return !plan.isEmpty();
+    }
+
+    /**
+     * Makes the primary rower active without telling listeners - for app start, before anything is
+     * bound, so every launch begins as the primary rower (the rower's ask: "default to" them).
+     */
+    void activatePrimaryQuietly() {
+        prefs.edit().putString(KEY_ACTIVE, primaryId()).apply();
     }
 
     // ---------------------------------------------------------------- listeners

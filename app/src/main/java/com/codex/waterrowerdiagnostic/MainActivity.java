@@ -166,6 +166,8 @@ public class MainActivity extends Activity
     private boolean sessionActive;
     /** Stroke counter at the last tick, to see a stroke land; -1 until the first reading. */
     private int sessionLastStrokeCount = -1;
+    /** Set in onCreate: a real launch, not the activity being rebuilt. Every launch starts as the primary rower. */
+    private boolean freshLaunch = true;
     /** From a counter at 0, more than this in one read is the counter being read, not rowing. */
     private static final int MAX_STROKES_FROM_ZERO = 3;
     private long sessionLastStrokeMs;
@@ -491,6 +493,21 @@ public class MainActivity extends Activity
     private volatile boolean writePathStalled;
     /** Metric tiles ease toward their readings instead of jumping when a poll lands. */
     private final Handler uiTicker = new Handler(Looper.getMainLooper());
+    /** Self-updates from the laptop (3.32). */
+    private AppUpdater updater;
+    /** WAKE is the app in front: the only time it may raise the install prompt. */
+    private boolean inFront;
+    private static final long UPDATE_CHECK_MS = 5 * 60 * 1000L;
+    private final Handler updateHandler = new Handler(Looper.getMainLooper());
+    private final Runnable updateTick = new Runnable() {
+        @Override
+        public void run() {
+            if (updater != null) {
+                updater.checkSoon(serverUrl);
+            }
+            updateHandler.postDelayed(this, UPDATE_CHECK_MS);
+        }
+    };
     private float targetDistance;
     private float shownDistance;
     private float targetPace;
@@ -554,6 +571,7 @@ public class MainActivity extends Activity
                 new Intent(ACTION_USB_PERMISSION),
                 pendingIntentFlags());
 
+        freshLaunch = savedInstanceState == null;
         setContentView(buildUi());
         // The root frame paints the background itself, so the window's own fill was one wasted
         // full-screen pass under every screen - real cost on the tablet's GPU (3.29).
@@ -567,6 +585,27 @@ public class MainActivity extends Activity
                 // a courtesy report to the laptop
             }
         }));
+        updater = new AppUpdater(this, new AppUpdater.Host() {
+            @Override
+            public void report(String type, JSONObject payload) {
+                runOnUiThread(() -> {
+                    try {
+                        publishEvent(type, payload, true);
+                    } catch (JSONException ignored) {
+                        // reporting only
+                    }
+                });
+            }
+
+            @Override
+            public void updateReady(int versionCode, String versionName) {
+                runOnUiThread(() -> offerUpdate());
+            }
+        });
+        updater.onLaunch();
+        if (getIntent() != null && getIntent().getBooleanExtra(AppUpdater.EXTRA_UPDATED, false)) {
+            toast("WAKE updated to " + BuildConfig.VERSION_NAME);
+        }
         if (personalBests.getString("tour.done") == null) {
             personalBests.putString("tour.done", "1");
             screenHost.post(() -> showHelpPage(0));
@@ -613,6 +652,48 @@ public class MainActivity extends Activity
      * <p>onStart also runs straight after onCreate, where auto-connect already opens the port;
      * the flag stops that turning into a double open.
      */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        inFront = true;
+        AppUpdater.setFront(this);
+        updateHandler.removeCallbacks(updateTick);
+        updateHandler.postDelayed(updateTick, UPDATE_CHECK_MS);
+    }
+
+    @Override
+    protected void onPause() {
+        inFront = false;
+        AppUpdater.setFront(null);
+        updateHandler.removeCallbacks(updateTick);
+        super.onPause();
+    }
+
+    /**
+     * Raises Android's install prompt for a downloaded update - but only at a moment an install
+     * (which closes WAKE) costs nothing: WAKE in front, on the home screen, no session running and
+     * nobody on the machine in the last minute. Otherwise it waits: the next return home, or the
+     * next five-minute check, asks again. A Cancel is not asked again until WAKE is next opened.
+     */
+    private void offerUpdate() {
+        if (updater == null || !updater.hasOffer() || !inFront || isFinishing()) {
+            return;
+        }
+        boolean home = screenHost != null && screenHost.getChildCount() > 0
+                && screenHost.getChildAt(0) == homeScreen;
+        if (!home || sessionActive || System.currentTimeMillis() - sessionLastStrokeMs < 60000L) {
+            return;
+        }
+        // The install closes the app without an onStop: bank what onStop would have.
+        saveLastSession();
+        commitJourney();
+        saveMeasuredCalibration();
+        commitProfile(RowerProfile.MIN_MINUTES);
+        saveProgress();
+        toast("New WAKE " + updater.offerName() + " - tap Install");
+        updater.install();
+    }
+
     @Override
     protected void onStart() {
         super.onStart();
@@ -668,6 +749,12 @@ public class MainActivity extends Activity
     private View buildUi() {
         // Profiles first: the records file is the active profile's, and everything below reads it.
         profiles = new RowerProfiles(this);
+        // The household (local builds, from the gitignored .rowers file), then the primary rower:
+        // "default to" them, so a row nobody switched for lands in the health-log rower's history.
+        profiles.applySeed(BuildConfig.SEED_ROWERS);
+        if (freshLaunch) {
+            profiles.activatePrimaryQuietly();
+        }
         boundProfileId = profiles.activeId();
         personalBests = profiles.activeRecords();
         sessionLog = SessionLog.forActiveProfile(this, profiles);
@@ -750,6 +837,8 @@ public class MainActivity extends Activity
         screenHost.addView(screen, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         if (screen == homeScreen) {
+            // An update that arrived mid-row is offered once the rower is back here and done.
+            screenHost.postDelayed(this::offerUpdate, 1500);
             saveLastSession();
             // Going home no longer ends the row: the session runs until END SESSION, so picking
             // another game from here carries straight on.
@@ -2268,7 +2357,10 @@ public class MainActivity extends Activity
             return;
         }
         RowerProfiles.Profile active = profiles.active();
-        profileChip.setText("\u25CF  " + active.name.toUpperCase(Locale.US));
+        // The caret says it opens something: the rower asked for a way to switch and did not
+        // know this chip was it.
+        profileChip.setText("\u25CF  " + active.name.toUpperCase(Locale.US)
+                + (profiles.count() > 1 ? "  \u25BE" : ""));
         profileChip.setTextColor(active.colour);
     }
 
@@ -2344,43 +2436,164 @@ public class MainActivity extends Activity
         log("Rowing as " + active.name);
     }
 
-    /** Tap the name on the home header: switch rower, add one, rename or delete. */
+    /**
+     * Tap the name on the home header: one big tile per rower - tap yours and row - with add,
+     * rename and delete underneath. Read from the seat, so names are large and the whole tile is
+     * the target.
+     */
     private void showProfilePicker() {
         final java.util.List<RowerProfiles.Profile> all = profiles.list();
         final RowerProfiles.Profile active = profiles.active();
-        final java.util.ArrayList<String> labels = new java.util.ArrayList<>();
+        final RowerProfiles.Profile primary = profiles.get(profiles.primaryId());
+        final AlertDialog[] box = new AlertDialog[1];
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(28), dp(22), dp(28), dp(18));
+        root.setBackgroundColor(getColorCompat(R.color.surface));
+
+        TextView title = new TextView(this);
+        title.setText("WHO IS ROWING?");
+        title.setTextSize(26);
+        title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        title.setTextColor(getColorCompat(R.color.text_primary));
+        root.addView(title);
+        if (primary != null && all.size() > 1) {
+            TextView hint = new TextView(this);
+            hint.setText("Tap your name. WAKE starts as " + primary.name + " every time it opens; "
+                    + primary.name + "'s rows are the health log.");
+            hint.setTextSize(15);
+            hint.setTextColor(getColorCompat(R.color.text_secondary));
+            hint.setPadding(0, dp(6), 0, 0);
+            root.addView(hint);
+        }
+
+        final int perRow = 4;
+        LinearLayout row = null;
         for (int i = 0; i < all.size(); i++) {
-            RowerProfiles.Profile p = all.get(i);
-            labels.add((p.id.equals(active.id) ? "\u25CF  " : "\u25CB  ") + p.name);
+            final RowerProfiles.Profile p = all.get(i);
+            if (i % perRow == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                rp.topMargin = dp(18);
+                root.addView(row, rp);
+            }
+            View tile = rowerTile(p, p.id.equals(active.id), profiles.isPrimary(p.id) && all.size() > 1);
+            tile.setOnClickListener(v -> {
+                box[0].dismiss();
+                if (!p.id.equals(profiles.activeId())) {
+                    profiles.setActive(p.id);
+                    toast("Rowing as " + p.name);
+                }
+            });
+            row.addView(tile, tileParams());
         }
-        final int addIndex = profiles.count() < MAX_PROFILES ? labels.size() : -1;
-        if (addIndex >= 0) {
-            labels.add("+  Add rower");
+        // Keep the last row's tiles the same width as the rest.
+        for (int i = all.size(); i % perRow != 0; i++) {
+            row.addView(new View(this), tileParams());
         }
-        final int renameIndex = labels.size();
-        labels.add("Rename " + active.name);
+
+        LinearLayout manage = new LinearLayout(this);
+        manage.setOrientation(LinearLayout.HORIZONTAL);
+        manage.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        mp.topMargin = dp(22);
+        root.addView(manage, mp);
+        if (profiles.count() < MAX_PROFILES) {
+            TextView add = chip("+ ADD ROWER");
+            add.setOnClickListener(v -> {
+                box[0].dismiss();
+                askProfileName("Add rower", "", name -> profiles.createAndActivate(name));
+            });
+            manage.addView(add);
+        }
+        TextView rename = chip("RENAME " + active.name.toUpperCase(Locale.US));
+        rename.setOnClickListener(v -> {
+            box[0].dismiss();
+            askProfileName("Rename rower", active.name, name -> profiles.rename(active.id, name));
+        });
+        manage.addView(rename);
         // Never the primary profile - its files are the original ones - and never the last rower.
-        final int deleteIndex = (!profiles.isPrimary(active.id) && profiles.count() > 1)
-                ? labels.size() : -1;
-        if (deleteIndex >= 0) {
-            labels.add("Delete " + active.name);
+        if (!profiles.isPrimary(active.id) && profiles.count() > 1) {
+            TextView delete = chip("DELETE " + active.name.toUpperCase(Locale.US));
+            delete.setTextColor(getColorCompat(R.color.bad));
+            delete.setOnClickListener(v -> {
+                box[0].dismiss();
+                confirmDeleteProfile(active);
+            });
+            manage.addView(delete);
         }
-        new AlertDialog.Builder(this)
-                .setTitle("Who is rowing?")
-                .setItems(labels.toArray(new String[0]), (d, which) -> {
-                    if (which < all.size()) {
-                        profiles.setActive(all.get(which).id);
-                    } else if (which == addIndex) {
-                        askProfileName("Add rower", "", name -> profiles.createAndActivate(name));
-                    } else if (which == renameIndex) {
-                        askProfileName("Rename rower", active.name,
-                                name -> profiles.rename(active.id, name));
-                    } else if (which == deleteIndex) {
-                        confirmDeleteProfile(active);
-                    }
-                })
-                .setNegativeButton("Close", (d, w) -> d.dismiss())
-                .show();
+        manage.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        TextView close = chip("CLOSE");
+        close.setOnClickListener(v -> box[0].dismiss());
+        manage.addView(close);
+
+        box[0] = new AlertDialog.Builder(this).setView(root).create();
+        box[0].show();
+        if (box[0].getWindow() != null) {
+            int width = Math.min(Math.round(getResources().getDisplayMetrics().widthPixels * 0.82f), dp(1240));
+            box[0].getWindow().setLayout(width, LinearLayout.LayoutParams.WRAP_CONTENT);
+        }
+    }
+
+    private LinearLayout.LayoutParams tileParams() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(210), 1f);
+        lp.leftMargin = dp(8);
+        lp.rightMargin = dp(8);
+        return lp;
+    }
+
+    /** One rower: a big disc in their colour with their initials, the name, and a tag. */
+    private View rowerTile(RowerProfiles.Profile p, boolean isActive, boolean healthLog) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER);
+        tile.setPadding(dp(8), dp(10), dp(8), dp(10));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(getColorCompat(R.color.surface_alt));
+        bg.setCornerRadius(dp(14));
+        bg.setStroke(isActive ? dp(4) : dp(1), isActive ? p.colour : getColorCompat(R.color.line));
+        tile.setBackground(bg);
+
+        TextView disc = new TextView(this);
+        disc.setText(p.initials());
+        disc.setGravity(Gravity.CENTER);
+        disc.setTextSize(40);
+        disc.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        disc.setTextColor(0xFF0A0E14);
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(p.colour);
+        disc.setBackground(dot);
+        tile.addView(disc, new LinearLayout.LayoutParams(dp(104), dp(104)));
+
+        TextView name = new TextView(this);
+        name.setText(p.name.toUpperCase(Locale.US));
+        name.setGravity(Gravity.CENTER);
+        name.setTextSize(24);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        name.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        name.setTextColor(getColorCompat(R.color.text_primary));
+        name.setPadding(0, dp(10), 0, 0);
+        tile.addView(name);
+
+        TextView tag = new TextView(this);
+        tag.setGravity(Gravity.CENTER);
+        tag.setTextSize(13);
+        tag.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        if (isActive) {
+            tag.setText(healthLog ? "ROWING NOW \u00B7 HEALTH LOG" : "ROWING NOW");
+            tag.setTextColor(p.colour);
+        } else {
+            tag.setText(healthLog ? "HEALTH LOG" : " ");
+            tag.setTextColor(getColorCompat(R.color.text_faint));
+        }
+        tile.addView(tag);
+        return tile;
     }
 
     /** What to do with a typed name. */
@@ -2714,9 +2927,12 @@ public class MainActivity extends Activity
         sessionBannerSecond = second;
         sessionBanner.setVisibility(View.VISIBLE);
         int games = recorder.games().size();
+        // With a household on the tablet, say whose row this is - it is filed under them.
+        String who = profiles != null && profiles.count() > 1
+                ? boundProfile().name.toUpperCase(Locale.US) + "'S SESSION" : "SESSION RUNNING";
         sessionBannerText.setText(String.format(Locale.US,
-                "●  SESSION RUNNING   %s  ·  %,d m  ·  %d %s   —   pick any game, it keeps counting",
-                PersonalBests.formatTime(recorder.seconds()), Math.round(recorder.metres()),
+                "●  %s   %s  ·  %,d m  ·  %d %s   —   pick any game, it keeps counting",
+                who, PersonalBests.formatTime(recorder.seconds()), Math.round(recorder.metres()),
                 games, games == 1 ? "game" : "games"));
     }
 
@@ -6680,6 +6896,9 @@ public class MainActivity extends Activity
                 sendSnapshot("laptop-discovered", true);
                 runOnUiThread(() -> syncGist("laptop"));
                 syncComics(discoveredUrl);
+                if (updater != null) {
+                    updater.checkSoon(discoveredUrl);
+                }
             } catch (SocketTimeoutException e) {
                 if (TextUtils.isEmpty(serverUrl)) {
                     setUploadStatus("Laptop upload: laptop not found");
@@ -6688,6 +6907,9 @@ public class MainActivity extends Activity
                     // No broadcast reply, but uploads still go to the saved address - so new
                     // comics should come from it too (the emulator never hears a reply).
                     syncComics(serverUrl);
+                    if (updater != null) {
+                        updater.checkSoon(serverUrl);
+                    }
                 }
             } catch (IOException e) {
                 setUploadStatus("Laptop discovery failed: " + e.getMessage());
