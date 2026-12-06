@@ -35,8 +35,11 @@ final class StarshipEscape extends StarshipScene {
             "CHAIN x7", "CHAIN x8", "UNSTOPPABLE!"};
 
     /* Formation slots, behind the skiff's stern: offset left of the front point, and up/down. */
-    private static final float[] SLOT_DX = {0f, 250f, 130f, 400f};
-    private static final float[] SLOT_DY = {0f, -110f, 110f, 16f};
+    private static final float[] SLOT_DX = {0f, 290f, 155f, 450f};
+    private static final float[] SLOT_DY = {0f, -125f, 135f, 20f};
+    /** Height of the pack's middle above the ground (lowered with the bigger drones, so the top slot
+     *  clears the narration panel). */
+    private static final float PACK_Y = 265f;
 
     private Bitmap sky;
     private Bitmap mid;
@@ -206,8 +209,8 @@ final class StarshipEscape extends StarshipScene {
         fore = buildFore();
         skiffBmp = StarshipArt.skiff(Math.round(skiffW));
         skiffH = skiffBmp.getHeight();
-        droneBmp = StarshipArt.drone(Math.round(210f * u));
-        bigBmp = StarshipArt.drone(Math.round(370f * u));
+        droneBmp = StarshipArt.drone(Math.round(295f * u));
+        bigBmp = StarshipArt.drone(Math.round(460f * u));
         wreck = StarshipArt.shipSide(Math.round(1100f * u), false);
         gunTint = new LightingColorFilter(0xFFB08C8C, 0x00301008);
         hitTint = new LightingColorFilter(0xFFFFFFFF, 0x00A8A8A8);
@@ -552,7 +555,7 @@ final class StarshipEscape extends StarshipScene {
                     30f * u, 0xFF3A2A28);
             g.pop("CLANG!", dX[t], popY(dY[t] - bigBmp.getHeight() * 0.5f - 30f * u), 0xFFBFF8FF, 30f);
         } else {
-            g.pop("HIT", dX[t], popY(dY[t] - 70f * u), 0xFFBFF8FF, 26f);
+            g.pop("HIT", dX[t], popY(dY[t] - 100f * u), 0xFFBFF8FF, 26f);
         }
     }
 
@@ -567,13 +570,13 @@ final class StarshipEscape extends StarshipScene {
         float x = dX[t];
         float y = dY[t];
         float kk = Math.min(1.6f, k);
-        g.boom(x, y, (big ? 120f : 58f) * u * (0.85f + 0.25f * kk), 0xFF3A2C2A);
+        g.boom(x, y, (big ? 150f : 80f) * u * (0.85f + 0.25f * kk), 0xFF3A2C2A);
         dVx[t] = -(60f + rnd.nextFloat() * 120f) * u;
         dVy[t] = -(big ? 120f : 260f) * u;
         dVr[t] = (rnd.nextBoolean() ? 1f : -1f) * (big ? 60f : 220f + rnd.nextFloat() * 200f);
         dSmoke[t] = 0;
         kills++;
-        float py = popY(y - 90f * u);
+        float py = popY(y - 125f * u);
         if (friendly) {
             g.addScore(15, x, py + 46f * u);
             g.pop("FRIENDLY FIRE!", x, py, 0xFFFFE070, 32f);
@@ -673,7 +676,7 @@ final class StarshipEscape extends StarshipScene {
                 return false;
             }
         }
-        float midY = groundTop - 300f * u;
+        float midY = groundTop - PACK_Y * u;
         dOn[idx] = 1;
         dBig[idx] = big;
         dSlot[idx] = slot;
@@ -695,7 +698,7 @@ final class StarshipEscape extends StarshipScene {
 
     private void stepDrones(float dt, double now, float prog, float speed, boolean play) {
         float front = frontX();
-        float midY = groundTop - 300f * u;
+        float midY = groundTop - PACK_Y * u;
         int alive = 0;
         int small = 0;
         boolean bigAlive = false;
@@ -742,7 +745,7 @@ final class StarshipEscape extends StarshipScene {
             dHit[i] = Math.max(0f, dHit[i] - dt);
             dMuz[i] = Math.max(0f, dMuz[i] - dt);
             if (dOn[i] == 1) {
-                float tx = dBig[i] ? front - 150f * u : front - SLOT_DX[dSlot[i]] * u;
+                float tx = dBig[i] ? front - 190f * u : front - SLOT_DX[dSlot[i]] * u;
                 float ty = dBig[i] ? midY + 70f * u : midY + SLOT_DY[dSlot[i]] * u;
                 float before = dX[i];
                 dX[i] += (tx - dX[i]) * Math.min(1f, dt * (dBig[i] ? 0.9f : 1.5f)) + dVx[i] * dt;
@@ -757,7 +760,7 @@ final class StarshipEscape extends StarshipScene {
                     dSmoke[i] -= dt;
                     if (dSmoke[i] <= 0) {
                         dSmoke[i] = 0.12f;
-                        g.fx.spawn(dX[i] - 20f * u, dY[i], -60f * u, -40f * u, 0.9f, 9f * u, 0x70303030, false);
+                        g.fx.spawn(dX[i] - 28f * u, dY[i], -60f * u, -40f * u, 0.9f, 12f * u, 0x70303030, false);
                     }
                 }
                 if (play && now >= dFire[i] && Math.abs(dX[i] - tx) < 90f * u) {
@@ -784,7 +787,7 @@ final class StarshipEscape extends StarshipScene {
                 }
                 if (dY[i] > groundTop + 16f * u) {
                     dOn[i] = 0;
-                    float s = dBig[i] ? 130f * u : 60f * u;
+                    float s = dBig[i] ? 160f * u : 80f * u;
                     g.groundBoom(dX[i], groundTop + 18f * u, s);
                     addCrater(dX[i], s * 1.4f);
                     if (dBig[i]) {
@@ -871,7 +874,7 @@ final class StarshipEscape extends StarshipScene {
         if (b < 0) {
             return;
         }
-        float bx = dX[i] + 40f * u;
+        float bx = dX[i] + 50f * u;
         float by = dY[i] + bigBmp.getHeight() * 0.3f;
         boolean close = droneGap < 16f;
         float aim = skiffX + (rnd.nextFloat() - 0.5f) * (close ? 260f : 900f) * u;
@@ -927,7 +930,7 @@ final class StarshipEscape extends StarshipScene {
                 }
                 // Their own guns catch a low drone now and then.
                 for (int i = 0; i < DN; i++) {
-                    if (dOn[i] == 1 && !dBig[i] && Math.abs(dX[i] - artX) < 150f * u && dY[i] > groundTop - 300f * u) {
+                    if (dOn[i] == 1 && !dBig[i] && Math.abs(dX[i] - artX) < 185f * u && dY[i] > groundTop - 255f * u) {
                         kill(i, 1f, true);
                     }
                 }
@@ -1093,6 +1096,11 @@ final class StarshipEscape extends StarshipScene {
         return g.bandHeight() + 10f * u + 64f * u;
     }
 
+    @Override
+    float hudLeft() {
+        return w - 14f * u - 300f * u;
+    }
+
     private void drawWreck(Canvas c, float prog, double now) {
         // The crashed warship on the ridge grows as you close on it - the destination, always in view.
         float k = smooth(prog);
@@ -1251,7 +1259,7 @@ final class StarshipEscape extends StarshipScene {
                 if (dX[i] + bw * 0.6f < 0 || dX[i] - bw * 0.6f > w || dY[i] - bh > h) {
                     continue;
                 }
-                float sc = dBig[i] ? 1.7f : 1f;
+                float sc = bw / (210f * u);
                 c.save();
                 c.rotate(dRot[i], dX[i], dY[i]);
                 bp.setColorFilter(dHit[i] > 0 ? hitTint : dOn[i] == 2 ? burntTint : dBig[i] ? gunTint : null);
@@ -1272,7 +1280,7 @@ final class StarshipEscape extends StarshipScene {
                 }
                 c.restore();
                 if (dBig[i] && dOn[i] == 1) {
-                    float bwid = 220f * u;
+                    float bwid = 280f * u;
                     float bx = dX[i] - bwid / 2f;
                     float by = dY[i] - bh / 2f - 22f * u;
                     p.setStyle(Paint.Style.FILL);

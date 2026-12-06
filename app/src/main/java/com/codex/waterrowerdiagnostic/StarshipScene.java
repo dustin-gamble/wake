@@ -80,6 +80,11 @@ abstract class StarshipScene {
         return g.bandHeight() + 8 * u;
     }
 
+    /** Left edge of the scene HUD, top right; callouts keep clear of it. */
+    float hudLeft() {
+        return w - 14 * u - 440 * u;
+    }
+
     /** Drawn over the scene while it resolves at the chapter's end, {@code t} 0..1. */
     void drawResolve(Canvas c, float t) {
     }

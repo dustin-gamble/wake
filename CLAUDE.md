@@ -241,7 +241,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.33.0-debug
+3.33.1-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1408,9 +1408,12 @@ bar) and "Dungeon... I want to see his staff or bow swinging as he's knocking aw
   SPOTTED sprint; ch5 wall junk and slabs up the tunnel; ch6 fighter waves and missile volleys.
   Narration cut (69 -> 53 beats, lines 4.2-5.8 s, filler every 50-80 s). Save keys, `enter(prog)`,
   `chapterTitles()`, `cardLine()`, `debugJump()` unchanged; no game over; the ending tier still
-  comes from challenges won, not score. **Round 2 pending** (3.33.1): readable callouts (outline,
-  no overlap, never under the narration panel), bigger ch5 junk and ch6 fighters/missiles, first
-  ch6 wave within 3 s, brighter ch2.
+  comes from challenges won, not score. **Round 2 (3.33.1):** callouts outlined and placed by one
+  pass (at most 5, never under the narration panel), targets bracketed with INCOMING! tags, ch1
+  drones ~295 px, ch3 rocks 70 -> 230 px, ch5 junk 100 -> 220 px plus WALL slabs, ch6 fighters
+  ~290 px and missiles ~190 px with the first fighter inside a second, ch2 brighter. Still seen on
+  film: a target's tag can overlap a floating callout for a moment (ch5 CRACKED!/WALL INCOMING!,
+  ch6 FLAK!/MISSILES!) - tags are not in the placement pass yet.
 - **DUNGEON swing (`DungeonSwing`, visual only):** each catch starts the next move of chop,
   uppercut, chop, front kick; wind-up over strokePhase 0-0.36, contact at 0.50 (exactly when
   `floor.onSwing` already fires), follow-through to 0.64. Knock-back scales from the rower's low to

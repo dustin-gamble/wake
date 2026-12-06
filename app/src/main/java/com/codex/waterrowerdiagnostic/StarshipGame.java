@@ -197,15 +197,30 @@ final class StarshipGame extends GameView {
     private double lastReactAt = -100;
     private double nextFillAt;
 
-    /* ---- flying text ---- */
-    private static final int FLY = 14;
+    /* ---- callouts: outlined, placed clear of each other and of every panel, FLY_LIVE at most ---- */
+    private static final int FLY = 12;
+    /** On screen at once; a new one drops the oldest. */
+    private static final int FLY_LIVE = 5;
+    private static final float FLY_LIFE = 1.5f;
+    /** Climb, dp per second. */
+    private static final float FLY_RISE = 38f;
     private final float[] flyX = new float[FLY];
     private final float[] flyY = new float[FLY];
     private final float[] flyT = new float[FLY];
     private final float[] flyZ = new float[FLY];
+    /** Settled half width, height above and below the baseline (with the outline and a margin). */
+    private final float[] flyHW = new float[FLY];
+    private final float[] flyUp = new float[FLY];
+    private final float[] flyDn = new float[FLY];
     private final int[] flyC = new int[FLY];
+    private final int[] flyF = new int[FLY];
     private final String[] flyS = new String[FLY];
-    private int flyNext;
+    /** A score riding under a word ("+25" under SCRAPPED!), so a kill takes one place, not two. */
+    private final String[] flySub = new String[FLY];
+    /** Panels a callout must keep clear of for its whole climb: l, t, r, b. */
+    private final float[] zone = new float[4 * 6];
+    private int zoneN;
+    private int frameNo;
     private static final String[] PLUS = new String[101];
 
     private final char[] chars = new char[32];
@@ -343,6 +358,7 @@ final class StarshipGame extends GameView {
         hitStop = 0;
         for (int i = 0; i < FLY; i++) {
             flyT[i] = 0;
+            flySub[i] = null;
         }
         clearAction();
         lastPhase = 0;
@@ -624,16 +640,263 @@ final class StarshipGame extends GameView {
         pop(text, x, y, colour, 26f);
     }
 
-    /** A word that pops at (x, y) and drifts up: BOOM, NEAR MISS, +30. {@code sizeDp} before the text curve. */
+    /**
+     * A word that pops at (x, y) and climbs: BOOM, NEAR MISS, +30. {@code sizeDp} before the text curve.
+     *
+     * <p>Round 2 (the filmstrips): callouts piled on top of each other in ch1, slid under the
+     * narration panel, and in ch5/ch6 dark red or violet words vanished into the scene. Now every
+     * callout is drawn bright with a thick dark outline, a score that lands with a word in the same
+     * frame rides under that word, and {@link #place} moves each new one to the nearest spot clear of
+     * the live callouts and of every panel (narration, the scene HUD, the challenge and decision
+     * panels) for its whole climb. At most {@link #FLY_LIVE} are on screen; a new one drops the oldest.
+     */
     void pop(String text, float x, float y, int colour, float sizeDp) {
-        int i = flyNext;
-        flyNext = (flyNext + 1) % FLY;
-        flyS[i] = text;
-        flyX[i] = x;
-        flyY[i] = y;
-        flyT[i] = 1.6f;
-        flyC[i] = colour;
-        flyZ[i] = sizeDp;
+        if (text == null || getWidth() <= 0) {
+            return;
+        }
+        boolean isScore = isScore(text);
+        float nearX = dp(170f);
+        float nearY = dp(130f);
+        // A score and a word that land together become one callout.
+        for (int i = 0; i < FLY; i++) {
+            if (flyT[i] <= 0 || flyF[i] != frameNo || Math.abs(flyX[i] - x) > nearX
+                    || Math.abs(flyY[i] - y) > nearY) {
+                continue;
+            }
+            if (isScore && flySub[i] == null && !isScore(flyS[i])) {
+                flySub[i] = text;
+                measureFly(i);
+                place(i, flyX[i], flyY[i]);
+                return;
+            }
+            if (!isScore && isScore(flyS[i]) && flySub[i] == null) {
+                flySub[i] = flyS[i];
+                flyS[i] = text;
+                flyC[i] = bright(colour);
+                flyZ[i] = Math.max(24f, sizeDp);
+                measureFly(i);
+                place(i, x, y);
+                return;
+            }
+        }
+        // The same word again close by, while the first is fresh: pop that one again instead.
+        for (int i = 0; i < FLY; i++) {
+            if (flyT[i] > FLY_LIFE - 0.6f && text.equals(flyS[i]) && Math.abs(flyX[i] - x) < nearX * 1.5f
+                    && Math.abs(flyY[i] - y) < nearY * 1.5f) {
+                flyT[i] = FLY_LIFE;
+                place(i, flyX[i], flyY[i]);
+                return;
+            }
+        }
+        int live = 0;
+        int slot = -1;
+        for (int i = 0; i < FLY; i++) {
+            if (flyT[i] > 0) {
+                live++;
+            } else if (slot < 0) {
+                slot = i;
+            }
+        }
+        while (live >= FLY_LIVE || slot < 0) {
+            int oldest = -1;
+            for (int i = 0; i < FLY; i++) {
+                if (flyT[i] > 0 && (oldest < 0 || flyT[i] < flyT[oldest])) {
+                    oldest = i;
+                }
+            }
+            if (oldest < 0) {
+                break;
+            }
+            flyT[oldest] = 0;
+            live--;
+            if (slot < 0) {
+                slot = oldest;
+            }
+        }
+        if (slot < 0) {
+            return;
+        }
+        flyS[slot] = text;
+        flySub[slot] = null;
+        flyC[slot] = bright(colour);
+        flyZ[slot] = Math.max(24f, sizeDp);
+        flyT[slot] = FLY_LIFE;
+        flyF[slot] = frameNo;
+        measureFly(slot);
+        place(slot, x, y);
+    }
+
+    private static boolean isScore(String s) {
+        return s != null && s.length() > 1 && s.charAt(0) == '+';
+    }
+
+    /** Dark callout colours lifted toward white until they read on any scene; bright ones untouched. */
+    static int bright(int c) {
+        int r = (c >> 16) & 255;
+        int gr = (c >> 8) & 255;
+        int b = c & 255;
+        float lum = 0.299f * r + 0.587f * gr + 0.114f * b;
+        float want = 150f;
+        if (lum < want) {
+            float t = (want - lum) / (255f - lum);
+            r += (int) ((255 - r) * t);
+            gr += (int) ((255 - gr) * t);
+            b += (int) ((255 - b) * t);
+        }
+        return 0xFF000000 | (r << 16) | (gr << 8) | b;
+    }
+
+    private void measureFly(int i) {
+        float ts = dp(textDp(flyZ[i]));
+        textPaint.setTextSize(ts);
+        float tw = textPaint.measureText(flyS[i]);
+        float dn = ts * 0.12f;
+        if (flySub[i] != null) {
+            float ss = ts * 0.62f;
+            textPaint.setTextSize(ss);
+            tw = Math.max(tw, textPaint.measureText(flySub[i]));
+            dn = ss * 1.2f;
+        }
+        float edge = ts * 0.11f + dp(5f);
+        flyHW[i] = tw / 2f + edge;
+        flyUp[i] = ts * 0.76f + edge;
+        flyDn[i] = dn + edge;
+    }
+
+    /** Moves callout {@code i} to the nearest spot to (rx, ry) clear of the live callouts and the panels. */
+    private void place(int i, float rx, float ry) {
+        int w = getWidth();
+        int h = getHeight();
+        float hw = flyHW[i];
+        float up = flyUp[i];
+        float dn = flyDn[i];
+        float rise = dp(FLY_RISE) * Math.max(0f, flyT[i]);
+        float minX = hw + dp(8f);
+        float maxX = Math.max(minX, w - hw - dp(8f));
+        float minY = bandHeight() + dp(6f) + up + rise;
+        float maxY = Math.max(minY, h - dp(8f) - dn);
+        rx = Math.max(minX, Math.min(maxX, rx));
+        ry = Math.max(minY, Math.min(maxY, ry));
+        buildZones(w);
+        float bestX = rx;
+        float bestY = ry;
+        float bestD = Float.MAX_VALUE;
+        for (int k = 0; k < 3; k++) {
+            float cx = k == 0 ? rx : k == 1 ? rx - 2 * hw - dp(16f) : rx + 2 * hw + dp(16f);
+            if (cx < minX || cx > maxX) {
+                continue;
+            }
+            for (int dir = 1; dir >= -1; dir -= 2) {
+                float cy = settle(i, cx, ry, dir, hw, up, dn, rise, minY, maxY);
+                if (cy == cy) {
+                    float d = Math.abs(cy - ry) + Math.abs(cx - rx) * 0.7f;
+                    if (d < bestD) {
+                        bestD = d;
+                        bestX = cx;
+                        bestY = cy;
+                    }
+                }
+            }
+            if (bestD < dp(90f)) {
+                break;
+            }
+        }
+        if (bestD == Float.MAX_VALUE) {
+            // Nowhere clear: the callouts in the way give up their place.
+            for (int j = 0; j < FLY; j++) {
+                if (j != i && flyT[j] > 0 && rx + hw > flyX[j] - flyHW[j] && rx - hw < flyX[j] + flyHW[j]
+                        && ry + dn > flyY[j] - flyUp[j] && ry - up < flyY[j] + flyDn[j]) {
+                    flyT[j] = 0;
+                }
+            }
+        }
+        flyX[i] = bestX;
+        flyY[i] = bestY;
+    }
+
+    /** Pushes a callout up or down ({@code dir}) until it is clear; NaN if it runs off the play area. */
+    private float settle(int self, float cx, float cy, int dir, float hw, float up, float dn, float rise,
+                         float minY, float maxY) {
+        float gap = dp(4f);
+        float l = cx - hw;
+        float r = cx + hw;
+        for (int iter = 0; iter < 14; iter++) {
+            if (cy < minY - 0.5f || cy > maxY + 0.5f) {
+                return Float.NaN;
+            }
+            boolean moved = false;
+            for (int z = 0; z < zoneN; z++) {
+                int o = z * 4;
+                if (r <= zone[o] || l >= zone[o + 2]) {
+                    continue;
+                }
+                // The whole climb, from here up to where it fades, keeps clear of a panel.
+                if (cy + dn <= zone[o + 1] || cy - up - rise >= zone[o + 3]) {
+                    continue;
+                }
+                cy = dir > 0 ? zone[o + 3] + gap + up + rise : zone[o + 1] - gap - dn;
+                moved = true;
+            }
+            for (int j = 0; j < FLY; j++) {
+                if (j == self || flyT[j] <= 0) {
+                    continue;
+                }
+                if (r <= flyX[j] - flyHW[j] || l >= flyX[j] + flyHW[j]) {
+                    continue;
+                }
+                float jt = flyY[j] - flyUp[j];
+                float jb = flyY[j] + flyDn[j];
+                // Every callout climbs at the same speed, so clear now is clear for good.
+                if (cy + dn <= jt || cy - up >= jb) {
+                    continue;
+                }
+                cy = dir > 0 ? jb + gap + up : jt - gap - dn;
+                moved = true;
+            }
+            if (!moved) {
+                return cy;
+            }
+        }
+        return Float.NaN;
+    }
+
+    private void addZone(float l, float t, float r, float b) {
+        if (zoneN * 4 + 4 > zone.length) {
+            return;
+        }
+        int o = zoneN * 4;
+        zone[o] = l;
+        zone[o + 1] = t;
+        zone[o + 2] = r;
+        zone[o + 3] = b;
+        zoneN++;
+    }
+
+    private void buildZones(int w) {
+        zoneN = 0;
+        float band = bandHeight();
+        // Narration, top left: always kept clear, since a line can arrive while a callout climbs.
+        float nw = dp(620f);
+        if (cur != null) {
+            nw = Math.max(nw, dp(10f) + dp(96f) + dp(16f) + curW + dp(22f));
+        }
+        addZone(0, band, dp(14f) + nw + dp(10f), band + dp(10f) + dp(116f) + dp(8f));
+        if (scene == null || mode != M_PLAY) {
+            return;
+        }
+        float hb = scene.hudBottom();
+        addZone(scene.hudLeft() - dp(10f), band, w, hb + dp(8f));
+        boolean result = sessionSeconds - resultAt < 2.0 && resultText != null;
+        if (evKind == 1 || (result && resultKind != 2)) {
+            addZone(w - dp(14f) - dp(520f) - dp(10f), hb, w, hb + dp(8f) + dp(104f) + dp(10f));
+        }
+        if (evKind == 2) {
+            float pw = Math.min(w - dp(40f), dp(1000f));
+            addZone((w - pw) / 2f - dp(8f), band + dp(150f) - dp(8f), (w + pw) / 2f + dp(8f), band + dp(394f));
+        }
+        if (result && resultKind == 2) {
+            addZone(w / 2f - dp(340f), band + dp(185f), w / 2f + dp(340f), band + dp(275f));
+        }
     }
 
     static String plus(int v) {
@@ -1850,17 +2113,56 @@ final class StarshipGame extends GameView {
     }
 
     private void drawFlying(Canvas c, float dt) {
+        frameNo++;
+        float rise = dp(FLY_RISE) * dt;
+        boolean any = false;
         for (int i = 0; i < FLY; i++) {
             if (flyT[i] <= 0) {
                 continue;
             }
             flyT[i] -= dt;
-            flyY[i] -= dp(60f) * dt;
-            float k = flyT[i] / 1.6f;
-            float size = flyZ[i] * (k > 0.85f ? 1f + (k - 0.85f) * 3f : 1f);
-            int a = (int) (255 * Math.min(1f, k * 2.5f));
-            bold(c, flyS[i], flyX[i], flyY[i], size, (a << 24) | (flyC[i] & 0x00FFFFFF), Paint.Align.CENTER);
+            if (flyT[i] <= 0) {
+                continue;
+            }
+            flyY[i] -= rise;
+            float k = flyT[i] / FLY_LIFE;
+            // Pops in at 1.25x and settles; stepped, so the glyph cache sees a few sizes, not one a frame.
+            float s = k > 0.88f ? 1f + (k - 0.88f) * 2.1f : 1f;
+            s = Math.round(s * 16f) / 16f;
+            int a = (int) (255 * Math.min(1f, k * 3f));
+            float ts = dp(textDp(flyZ[i])) * s;
+            outlined(c, flyS[i], flyX[i], flyY[i], ts, flyC[i], a);
+            if (flySub[i] != null) {
+                float ss = ts * 0.62f;
+                outlined(c, flySub[i], flyX[i], flyY[i] + ss * 1.05f, ss, 0xFFFFD27A, a);
+            }
+            any = true;
         }
+        if (any) {
+            textPaint.setStyle(Paint.Style.FILL);
+            textPaint.setStrokeWidth(0f);
+        }
+    }
+
+    /** Outlined text a scene draws itself, centred - a warning that rides on a threat ("INCOMING!"). */
+    void tag(Canvas c, String s, float x, float y, float sizeDp, int colour) {
+        outlined(c, s, x, y, dp(textDp(sizeDp)), bright(colour), 255);
+        textPaint.setStyle(Paint.Style.FILL);
+        textPaint.setStrokeWidth(0f);
+    }
+
+    /** Bright text on a thick near-black outline: reads over fire, violet rings and starfields alike. */
+    private void outlined(Canvas c, String s, float x, float y, float ts, int colour, int a) {
+        textPaint.setTextSize(ts);
+        textPaint.setTextAlign(Paint.Align.CENTER);
+        textPaint.setStyle(Paint.Style.STROKE);
+        textPaint.setStrokeJoin(Paint.Join.ROUND);
+        textPaint.setStrokeWidth(Math.max(dp(4f), ts * 0.2f));
+        textPaint.setColor(((a * 235 / 255) << 24) | 0x04060B);
+        c.drawText(s, x, y, textPaint);
+        textPaint.setStyle(Paint.Style.FILL);
+        textPaint.setColor((a << 24) | (colour & 0x00FFFFFF));
+        c.drawText(s, x, y, textPaint);
     }
 
     void panel(Canvas c, float l, float t, float r, float b, int fill, int edge) {

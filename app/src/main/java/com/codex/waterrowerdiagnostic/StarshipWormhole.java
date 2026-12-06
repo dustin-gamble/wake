@@ -3,7 +3,9 @@ package com.codex.waterrowerdiagnostic;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.LightingColorFilter;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
 
@@ -53,9 +55,10 @@ final class StarshipWormhole extends StarshipScene {
     private Bitmap back;
     private Bitmap shipBmp;
     private final Bitmap[] junkBmp = new Bitmap[3];
+    private Bitmap slabBmp;
     private static LightingColorFilter shardTint;
+    private static LightingColorFilter blackTint;
     private static LightingColorFilter goldTint;
-    private static LightingColorFilter slabTint;
     private static LightingColorFilter hitTint;
     private float vpX;
     private float vpY;
@@ -149,11 +152,13 @@ final class StarshipWormhole extends StarshipScene {
         shipBmp = StarshipArt.shipRear(Math.round(520f * u));
         junkBmp[0] = StarshipArt.asteroid(Math.round(300f * u), 31);
         junkBmp[1] = StarshipArt.asteroid(Math.round(300f * u), 47);
-        junkBmp[2] = StarshipArt.asteroid(Math.round(440f * u), 53);
+        // junkBmp[2] (the old slab rock) is gone: a slab is drawn from slabBmp, a wall plate.
+        slabBmp = buildSlab(Math.round(720f * u));
         if (shardTint == null) {
-            shardTint = new LightingColorFilter(0xFFB8A4FF, 0x1C0A34);
+            // Warm tan rock (round 2): the old violet tint vanished into the violet tunnel.
+            shardTint = new LightingColorFilter(0xFFFFE2C4, 0x30180A);
+            blackTint = new LightingColorFilter(0x000000, 0x06030C);
             goldTint = new LightingColorFilter(0xFFFFD890, 0x342000);
-            slabTint = new LightingColorFilter(0xFFE8B8FF, 0x3A0A1E);
             hitTint = new LightingColorFilter(0xFFFFFFFF, 0x806040);
         }
     }
@@ -165,6 +170,7 @@ final class StarshipWormhole extends StarshipScene {
         junkBmp[0] = null;
         junkBmp[1] = null;
         junkBmp[2] = null;
+        slabBmp = null;
     }
 
     @Override
@@ -336,6 +342,19 @@ final class StarshipWormhole extends StarshipScene {
         return (shipY() + dy - cy(z)) / (scaleAt(z) * OVAL);
     }
 
+    /**
+     * Drawn size: true perspective, but never under a floor that grows steadily as the chunk closes.
+     * In true perspective a chunk was a dot for most of its approach and only became something just
+     * before it hit (round-2 film); now a rock is ~100 px across when it appears and ~220 px at the
+     * ship, and a slab is a wall ~230 px wide growing to ~800.
+     */
+    private float drawR(int i) {
+        float z = jZ[i];
+        float t = clamp01((z - SHIP_Z) / (ZMAX - 1.5f - SHIP_Z));
+        float floor = jSlab[i] ? (72f + 170f * (1f - t)) * u : (jR[i] / 0.12f) * (48f + 62f * (1f - t)) * u;
+        return Math.max(jR[i] * scaleAt(z), floor);
+    }
+
     private float jx(int i) {
         return cx(jZ[i]) + jOx[i] * scaleAt(jZ[i]);
     }
@@ -374,9 +393,10 @@ final class StarshipWormhole extends StarshipScene {
         jR[i] = slab ? 0.30f : 0.09f + rnd.nextFloat() * 0.06f;
         int ng = Math.min(2, g.ng());
         jHp[i] = slab ? 1.9f + 0.35f * ng : ng > 0 ? 1.05f : 0.8f;
-        jRot[i] = rnd.nextFloat() * 360f;
-        jSpin[i] = (rnd.nextBoolean() ? 1f : -1f) * (40f + rnd.nextFloat() * 90f) * (slab ? 0.4f : 1f);
-        jSkin[i] = slab ? 2 : rnd.nextInt(2);
+        // A wall rocks a little as it comes; a rock tumbles.
+        jRot[i] = slab ? (rnd.nextFloat() - 0.5f) * 14f : rnd.nextFloat() * 360f;
+        jSpin[i] = slab ? 0f : (rnd.nextBoolean() ? 1f : -1f) * (40f + rnd.nextFloat() * 90f);
+        jSkin[i] = slab ? 0 : rnd.nextInt(2);
     }
 
     private void stepJunk(float dt, double now, float flow, boolean play, boolean gold) {
@@ -393,7 +413,6 @@ final class StarshipWormhole extends StarshipScene {
         if (calm && now >= nextSlabAt && alive < JN && !throat) {
             nextSlabAt = now + lerp(24f, 16f, prog) + rnd.nextFloat() * 4f;
             spawnJunk(true, ZMAX - 1.5f);
-            g.pop("SLAB INCOMING!", vpX, Math.max(h * 0.30f, g.bandHeight() + 190f * u), 0xFFFF8A5A, 40f);
             g.sayAction(StarshipLines.EV_D, 30);
         } else if (calm && now >= nextJunkAt && alive < max) {
             nextJunkAt = now + lerp(3.4f, 2.3f, prog) + rnd.nextFloat() * 1.1f;
@@ -587,7 +606,7 @@ final class StarshipWormhole extends StarshipScene {
 
     private void hitJunk(int t, float k, float x, float y) {
         double now = g.now();
-        float rr = jR[t] * scaleAt(jZ[t]);
+        float rr = drawR(t) * (jSlab[t] ? 0.85f : 0.8f);
         jHp[t] -= k;
         jHitT[t] = 0.12f;
         float py = Math.max(y - rr - 40f * u, g.bandHeight() + 190f * u);
@@ -860,6 +879,13 @@ final class StarshipWormhole extends StarshipScene {
 
     private void drawJunk(Canvas c, double now, boolean gold) {
         boolean blink = (now % 0.3) < 0.18;
+        // The one that will hit first carries the warning.
+        int warn = -1;
+        for (int i = 0; i < JN; i++) {
+            if (jOn[i] && jAimed[i] && !jPassed[i] && jZ[i] < ZMAX - 2.5f && (warn < 0 || jZ[i] < jZ[warn])) {
+                warn = i;
+            }
+        }
         // Far to near, so a near chunk sits over a far one.
         for (int pass = 0; pass < 2; pass++) {
             for (int i = 0; i < JN; i++) {
@@ -867,37 +893,58 @@ final class StarshipWormhole extends StarshipScene {
                     continue;
                 }
                 float z = jZ[i];
-                float rr = jR[i] * scaleAt(z);
-                if (rr < 2f * u) {
-                    continue;
-                }
+                float rr = drawR(i);
                 float x = jx(i);
                 float y = jy(i);
-                float fade = clamp01((ZMAX - 1f - z) / 4f);
+                float fade = clamp01((ZMAX - 1f - z) / 2f);
                 boolean slab = jSlab[i];
-                int glow = slab ? 0xFF7A40 : gold ? 0xFFD070 : 0xB080FF;
-                Fx.glow(c, x, y, rr * (slab ? 1.9f : 1.6f), ((int) ((slab ? 170 : 120) * fade) << 24) | glow);
-                Bitmap bmp = junkBmp[jSkin[i]];
+                boolean threat = jAimed[i] && !jPassed[i];
+                // A hot halo on anything on a collision course; a faint cool one on the strays.
+                int glow = threat ? 0xFF5A30 : gold ? 0xFFD070 : 0x9A80FF;
+                Fx.glow(c, x, y, rr * (slab ? 2.3f : 1.75f), ((int) ((threat ? 200 : 100) * fade) << 24) | glow);
                 c.save();
-                c.rotate(jRot[i], x, y);
-                rf.set(x - rr, y - rr, x + rr, y + rr);
-                bp.setColorFilter(jHitT[i] > 0 ? hitTint : slab ? slabTint : gold ? goldTint : shardTint);
-                bp.setAlpha((int) (255 * fade));
-                c.drawBitmap(bmp, null, rf, bp);
+                float half;
+                float halfH;
+                if (slab) {
+                    c.rotate(jRot[i] + 5f * (float) Math.sin(now * 1.4 + i), x, y);
+                    half = rr * 1.6f;
+                    halfH = half * slabBmp.getHeight() / (float) slabBmp.getWidth();
+                    rf.set(x - half, y - halfH, x + half, y + halfH);
+                    bp.setColorFilter(jHitT[i] > 0 ? hitTint : null);
+                    bp.setAlpha((int) (255 * fade));
+                    c.drawBitmap(slabBmp, null, rf, bp);
+                    halfH *= 0.9f;
+                } else {
+                    c.rotate(jRot[i], x, y);
+                    Bitmap bmp = junkBmp[jSkin[i]];
+                    // A near-black silhouette a size up behind the rock, so it reads on the bright rings.
+                    float ro = rr * 1.17f;
+                    rf.set(x - ro, y - ro, x + ro, y + ro);
+                    bp.setColorFilter(blackTint);
+                    bp.setAlpha((int) (235 * fade));
+                    c.drawBitmap(bmp, null, rf, bp);
+                    rf.set(x - rr, y - rr, x + rr, y + rr);
+                    bp.setColorFilter(jHitT[i] > 0 ? hitTint : gold ? goldTint : shardTint);
+                    bp.setAlpha((int) (255 * fade));
+                    c.drawBitmap(bmp, null, rf, bp);
+                    half = rr * 0.86f;
+                    halfH = half;
+                }
                 bp.setAlpha(255);
                 bp.setColorFilter(null);
                 c.restore();
-                if (jAimed[i] && !jPassed[i] && z < 16f) {
-                    // Incoming: brackets that tighten as it closes.
-                    float br = rr * 1.25f + 10f * u;
-                    float arm = Math.max(10f * u, br * 0.35f);
-                    sp.setColor(blink ? 0xFFFF5A40 : 0xC0FFB070);
-                    sp.setStrokeWidth(4f * u);
+                if (threat && z < ZMAX - 2.5f) {
+                    // On a collision course: red brackets that close in with it.
+                    float bxr = half + 12f * u;
+                    float byr = halfH + 12f * u;
+                    float arm = Math.max(16f * u, Math.min(bxr, byr) * 0.4f);
+                    sp.setColor(i == warn && blink ? 0xFFFFFFFF : 0xFFFF5A40);
+                    sp.setStrokeWidth(5f * u);
                     for (int q = 0; q < 4; q++) {
                         float sx = (q & 1) == 0 ? -1f : 1f;
                         float sy = (q & 2) == 0 ? -1f : 1f;
-                        float cxq = x + sx * br;
-                        float cyq = y + sy * br;
+                        float cxq = x + sx * bxr;
+                        float cyq = y + sy * byr;
                         c.drawLine(cxq, cyq, cxq - sx * arm, cyq, sp);
                         c.drawLine(cxq, cyq, cxq, cyq - sy * arm, sp);
                     }
@@ -905,16 +952,120 @@ final class StarshipWormhole extends StarshipScene {
                 if (slab && !jPassed[i]) {
                     // Hit points: a bar under the slab.
                     float full = 1.9f + 0.35f * Math.min(2, g.ng());
-                    float bw = Math.max(80f * u, rr * 1.4f);
-                    float by = y + rr + 14f * u;
+                    float bw = Math.max(120f * u, half);
+                    float by = y + halfH + 18f * u;
                     p.setStyle(Paint.Style.FILL);
-                    p.setColor(0xC0100818);
-                    c.drawRect(x - bw / 2f - 2f * u, by - 2f * u, x + bw / 2f + 2f * u, by + 10f * u, p);
+                    p.setColor(0xE0100818);
+                    c.drawRect(x - bw / 2f - 3f * u, by - 3f * u, x + bw / 2f + 3f * u, by + 13f * u, p);
                     p.setColor(0xFFFF7A50);
-                    c.drawRect(x - bw / 2f, by, x - bw / 2f + bw * clamp01(jHp[i] / full), by + 8f * u, p);
+                    c.drawRect(x - bw / 2f, by, x - bw / 2f + bw * clamp01(jHp[i] / full), by + 10f * u, p);
+                }
+                // The chunk that will hit first is labelled, and a wall always is (it replaced the
+                // SLAB INCOMING! callout, which landed on top of this label).
+                if (i == warn || (slab && threat && z < ZMAX - 2.5f)) {
+                    float ly = Math.max(y - halfH - 30f * u, g.bandHeight() + 170f * u);
+                    g.tag(c, slab ? "WALL INCOMING!" : "INCOMING!", x, ly, slab ? 32f : 24f,
+                            blink ? 0xFFFF6A4A : 0xFFFFE6D8);
                 }
             }
         }
+    }
+
+    /** A slab of tunnel wall: a wide, dark, jagged plate with a lit teal conduit and hot cracks. Built once. */
+    private Bitmap buildSlab(int wpx) {
+        int hpx = Math.max(8, Math.round(wpx * 0.52f));
+        Bitmap b = Bitmap.createBitmap(wpx, hpx, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        Paint q = new Paint(Paint.ANTI_ALIAS_FLAG);
+        java.util.Random r = new java.util.Random(91);
+        float bw = wpx;
+        float bh = hpx;
+        float m = bw * 0.035f;
+        Path o = new Path();
+        int n = 9;
+        o.moveTo(m, bh * 0.26f);
+        for (int i = 1; i <= n; i++) {
+            o.lineTo(m + (bw - 2 * m) * i / n, bh * (0.08f + r.nextFloat() * 0.16f));
+        }
+        o.lineTo(bw - m * 0.6f, bh * (0.40f + r.nextFloat() * 0.12f));
+        o.lineTo(bw - m * 1.4f, bh * 0.70f);
+        for (int i = n; i >= 0; i--) {
+            o.lineTo(m + (bw - 2 * m) * i / n, bh * (0.80f + r.nextFloat() * 0.13f));
+        }
+        o.lineTo(m * 0.5f, bh * 0.56f);
+        o.close();
+        // The silhouette: a thick near-black border.
+        q.setStyle(Paint.Style.STROKE);
+        q.setStrokeJoin(Paint.Join.ROUND);
+        q.setStrokeWidth(bh * 0.07f);
+        q.setColor(0xFF06030A);
+        c.drawPath(o, q);
+        q.setStyle(Paint.Style.FILL);
+        q.setColor(0xFFFFFFFF);
+        q.setShader(new LinearGradient(0, bh * 0.1f, 0, bh * 0.9f, 0xFF4C4256, 0xFF141018, Shader.TileMode.CLAMP));
+        c.drawPath(o, q);
+        q.setShader(null);
+        c.save();
+        c.clipPath(o);
+        // Two structural ribs with rivets.
+        for (int k = 0; k < 2; k++) {
+            float ry = bh * (k == 0 ? 0.34f : 0.66f);
+            q.setColor(0xFF261E30);
+            c.drawRect(0, ry - bh * 0.06f, bw, ry + bh * 0.06f, q);
+            q.setColor(0xFF8A7AA4);
+            c.drawRect(0, ry - bh * 0.06f, bw, ry - bh * 0.045f, q);
+            q.setColor(0xFFC8B8E0);
+            for (int j = 0; j < 14; j++) {
+                c.drawCircle(bw * (j + 0.5f) / 14f, ry, bh * 0.016f, q);
+            }
+        }
+        // Plate seams.
+        q.setStyle(Paint.Style.STROKE);
+        q.setStrokeWidth(Math.max(2f, bh * 0.014f));
+        q.setColor(0xFF0A0710);
+        for (int j = 1; j < 6; j++) {
+            float sx = bw * j / 6f + (r.nextFloat() - 0.5f) * bw * 0.04f;
+            c.drawLine(sx, 0, sx + (r.nextFloat() - 0.5f) * bw * 0.02f, bh, q);
+        }
+        // The teal conduit the rings are made of, still lit.
+        q.setStrokeCap(Paint.Cap.ROUND);
+        q.setColor(0x705FF0E8);
+        q.setStrokeWidth(bh * 0.07f);
+        c.drawLine(bw * 0.06f, bh * 0.5f, bw * 0.94f, bh * 0.5f, q);
+        q.setColor(0xFFB8FFF8);
+        q.setStrokeWidth(bh * 0.022f);
+        c.drawLine(bw * 0.06f, bh * 0.5f, bw * 0.94f, bh * 0.5f, q);
+        // Hot cracks.
+        q.setStrokeJoin(Paint.Join.ROUND);
+        // Irregular: different starts, lengths and slants, from the top or the bottom edge (evenly
+        // spaced cracks read as painted stripes).
+        float[] startX = {0.16f, 0.41f, 0.58f, 0.83f};
+        for (int k = 0; k < 4; k++) {
+            Path cr = new Path();
+            boolean fromTop = k != 2;
+            float x0 = bw * (startX[k] + (r.nextFloat() - 0.5f) * 0.08f);
+            float y0 = fromTop ? bh * 0.12f : bh * 0.88f;
+            float slant = (r.nextFloat() - 0.5f) * bw * 0.05f;
+            int steps = 2 + r.nextInt(3);
+            cr.moveTo(x0, y0);
+            for (int st = 1; st <= steps; st++) {
+                x0 += slant + (r.nextFloat() - 0.5f) * bw * 0.07f;
+                y0 += (fromTop ? 1f : -1f) * bh * (0.11f + r.nextFloat() * 0.08f);
+                cr.lineTo(x0, y0);
+            }
+            q.setColor(0x80FF6A20);
+            q.setStrokeWidth(bh * 0.05f);
+            c.drawPath(cr, q);
+            q.setColor(0xFFFFC070);
+            q.setStrokeWidth(bh * 0.016f);
+            c.drawPath(cr, q);
+        }
+        c.restore();
+        // A cold rim line inside the dark border.
+        q.setStrokeWidth(Math.max(2f, bh * 0.018f));
+        q.setColor(0xC0D8C8FF);
+        c.drawPath(o, q);
+        return b;
     }
 
     private void drawBolts(Canvas c) {

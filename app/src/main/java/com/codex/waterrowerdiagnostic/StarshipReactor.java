@@ -749,7 +749,7 @@ final class StarshipReactor extends StarshipScene {
         float zoom = 1f + 0.014f * zoomKick;
         c.scale(zoom, zoom, ringX, ringY);
         // The chamber, lit by how much of the ship is awake.
-        int level = 5 + Math.round(sections * 1.4f + push * 1.5f + flare * 3f + coreFlash * 2f);
+        int level = 9 + Math.round(sections * 0.9f + push * 1.5f + flare * 3f + coreFlash * 2f);
         if (now - lastCutAt < 0.25) {
             level -= 3;
         }
@@ -787,6 +787,21 @@ final class StarshipReactor extends StarshipScene {
         float rx = ringR * 0.80f * 0.92f * pump;
         float ry = ringR * 0.80f * pump;
         int hue = stalled ? 0xFF5A3A : 0x6FF0FF;
+        // Rim light: the housing's outer edge catches a cold light from above, its inner lip the plasma.
+        float hx = ringR * 0.92f;
+        float hy = ringR;
+        sp.setStyle(Paint.Style.STROKE);
+        sp.setColor(((int) (120 + 90 * Math.min(1f, c01 + flare)) << 24) | 0xCFEFFF);
+        sp.setStrokeWidth(4f * u);
+        rf.set(ringX - hx * 1.17f, ringY - hy * 1.17f, ringX + hx * 1.17f, ringY + hy * 1.17f);
+        c.drawOval(rf, sp);
+        sp.setColor(((int) (170 + 70 * Math.min(1f, c01 + flare)) << 24) | 0xEFFAFF);
+        sp.setStrokeWidth(9f * u);
+        c.drawArc(rf, 200f, 140f, false, sp);
+        sp.setColor(((int) (90 + 140 * Math.min(1f, c01 + push * 0.5f + flare)) << 24) | hue);
+        sp.setStrokeWidth(5f * u);
+        rf.set(ringX - hx * 0.82f, ringY - hy * 0.82f, ringX + hx * 0.82f, ringY + hy * 0.82f);
+        c.drawOval(rf, sp);
         // The core.
         float core = (50 + 150 * c01 + 70 * push + 120 * flare + 90 * coreFlash) * u;
         Fx.glow(c, ringX, ringY, core * 1.6f, ((int) (60 + 120 * Math.min(1f, c01 + flare + coreFlash)) << 24) | hue);
@@ -826,8 +841,20 @@ final class StarshipReactor extends StarshipScene {
     private void drawCable(Canvas c) {
         // The conduit's core glows with the charge, and a pulse runs along it from every catch.
         float c01 = charge / 100f;
-        sp.setColor(((int) (70 + 120 * Math.min(1f, c01 + 0.5f * push)) << 24) | 0x6FF0FF);
-        sp.setStrokeWidth((5 + 5 * push) * u);
+        // The tube itself, opaque (a translucent wide line beads at every joint where its round caps
+        // overlap), lit teal by the charge, so the conduit stands out from the dark chamber.
+        float lit = Math.min(1f, c01 + 0.5f * push);
+        int tr = (int) (0x1C + (0x2E - 0x1C) * lit);
+        int tg = (int) (0x34 + (0x8C - 0x34) * lit);
+        int tb = (int) (0x40 + (0x9A - 0x40) * lit);
+        sp.setColor(0xFF000000 | (tr << 16) | (tg << 8) | tb);
+        sp.setStrokeWidth(18f * u);
+        c.drawLines(cableLines, 0, cableLines.length, sp);
+        sp.setColor(((int) (130 + 110 * Math.min(1f, c01 + 0.5f * push)) << 24) | 0x6FF0FF);
+        sp.setStrokeWidth((7 + 5 * push) * u);
+        c.drawLines(cableLines, 0, cableLines.length, sp);
+        sp.setColor(((int) (150 + 100 * Math.min(1f, c01 + push)) << 24) | 0xF0FFFF);
+        sp.setStrokeWidth(2.5f * u);
         c.drawLines(cableLines, 0, cableLines.length, sp);
         p.setStyle(Paint.Style.FILL);
         for (int i = 0; i < pulseT.length; i++) {

@@ -215,8 +215,8 @@ final class StarshipBattle extends StarshipScene {
         flagBmp = StarshipArt.flagship(Math.round(900f * u));
         moonBmp = buildMoon(Math.round(620f * u));
         back = buildBack();
-        fighterBmp = buildFighter(Math.round(150f * u));
-        missileBmp = buildMissile(Math.round(96f * u));
+        fighterBmp = buildFighter(Math.round(290f * u));
+        missileBmp = buildMissile(Math.round(190f * u));
         cruiserW = new float[] {380f * u, 560f * u, 660f * u};
         if (holoTint == null) {
             holoTint = new LightingColorFilter(0xFF3A8A9A, 0x00206070);
@@ -317,9 +317,9 @@ final class StarshipBattle extends StarshipScene {
         lastDrive = d;
         boolean play = g.inPlay();
         if (play && !wasPlay) {
-            // A wave is already on its way when the doors open.
-            nextWaveAt = now + 0.6;
-            nextVolleyAt = now + 11;
+            // A wave is already coming in when the doors open (round 2: the first 6 s showed nothing).
+            nextWaveAt = now + 0.2;
+            nextVolleyAt = now + 6.5;
         }
         wasPlay = play;
         worldPx += speed * 70f * u * dt * (1f + 6f * exitK);
@@ -438,7 +438,7 @@ final class StarshipBattle extends StarshipScene {
         if (waveLeft == 0 && now >= nextWaveAt) {
             waveLeft = Math.min(5, (prog < 0.3f ? 3 : 4) + (finale ? 1 : 0) + (ng > 0 ? 1 : 0));
             waveSpawnAt = now;
-            nextWaveAt = now + (finale ? 5.0 : lerp(9.5f, 6.5f, prog) + rnd.nextFloat() * 2.0);
+            nextWaveAt = now + (finale ? 5.0 : lerp(8f, 5.5f, prog) + rnd.nextFloat() * 1.5);
         }
         if (waveLeft > 0 && now >= waveSpawnAt) {
             if (spawnFighter()) {
@@ -473,11 +473,14 @@ final class StarshipBattle extends StarshipScene {
                 continue;
             }
             fOn[i] = 1;
-            fX[i] = w + 90f * u;
-            fBaseY[i] = h * (0.40f + rnd.nextFloat() * 0.40f);
+            fX[i] = w + fighterBmp.getWidth() * 0.45f;
+            fAmp[i] = (50f + rnd.nextFloat() * 60f) * u;
+            // Kept clear of the top panels and the bottom edge, weave included.
+            float top = g.bandHeight() + 200f * u + fAmp[i];
+            float bot = h - 90f * u - fAmp[i];
+            fBaseY[i] = top + rnd.nextFloat() * Math.max(0f, bot - top);
             fY[i] = fBaseY[i];
             fPh[i] = rnd.nextFloat() * 6.28f;
-            fAmp[i] = (50f + rnd.nextFloat() * 60f) * u;
             fSpeed[i] = (400f + rnd.nextFloat() * 110f) * u * (prog >= FINALE ? 1.12f : 1f);
             fStrafeX[i] = shipX + shipW * 0.66f + rnd.nextFloat() * 280f * u;
             fHp[i] = g.ng() > 0 ? 1.05f : 0.8f;
@@ -522,7 +525,7 @@ final class StarshipBattle extends StarshipScene {
                 }
                 fX[i] += fVx[i] * dt;
                 fY[i] += fVy[i] * dt;
-                if (fX[i] > w + 140f * u || fY[i] < -120f * u || fY[i] > h + 120f * u) {
+                if (fX[i] > w + 200f * u || fY[i] < -200f * u || fY[i] > h + 200f * u) {
                     fOn[i] = 0;
                 }
             }
@@ -570,8 +573,8 @@ final class StarshipBattle extends StarshipScene {
             mY[i] = y;
             if (rnd.nextFloat() < dt * 22f) {
                 double r = Math.toRadians(mAng[i]);
-                g.fx.spawn(x - (float) Math.cos(r) * 40f * u, y - (float) Math.sin(r) * 40f * u,
-                        (rnd.nextFloat() - 0.5f) * 30f * u, -20f * u, 0.9f, (6f + rnd.nextFloat() * 4f) * u,
+                g.fx.spawn(x - (float) Math.cos(r) * 95f * u, y - (float) Math.sin(r) * 95f * u,
+                        (rnd.nextFloat() - 0.5f) * 30f * u, -20f * u, 0.9f, (10f + rnd.nextFloat() * 6f) * u,
                         0x70A0A0A8, false);
             }
             if (mT[i] >= 1f) {
@@ -647,7 +650,8 @@ final class StarshipBattle extends StarshipScene {
         int best = -1;
         float bestScore = -1e9f;
         for (int i = 0; i < MN; i++) {
-            if (!mOn[i] || T_MISSILE + i == skip || mT[i] > 0.97f || pending(T_MISSILE + i) >= mHp[i]) {
+            if (!mOn[i] || T_MISSILE + i == skip || mT[i] < 0.16f || mT[i] > 0.97f
+                    || pending(T_MISSILE + i) >= mHp[i]) {
                 continue;
             }
             float score = 2000f + mT[i] * 1000f;
@@ -657,8 +661,8 @@ final class StarshipBattle extends StarshipScene {
             }
         }
         for (int i = 0; i < FN; i++) {
-            if (fOn[i] == 0 || T_FIGHTER + i == skip || fX[i] > w - 30f * u || fX[i] < 0
-                    || pending(T_FIGHTER + i) >= fHp[i]) {
+            if (fOn[i] == 0 || T_FIGHTER + i == skip || (fOn[i] == 1 && fX[i] > w * 0.80f)
+                    || fX[i] > w - 30f * u || fX[i] < 0 || pending(T_FIGHTER + i) >= fHp[i]) {
                 continue;
             }
             float score = 1000f - Math.abs(fX[i] - shipX) * 0.3f + (fOn[i] == 1 ? 100f : 0f);
@@ -805,7 +809,7 @@ final class StarshipBattle extends StarshipScene {
         }
         boolean missile = t < T_FIGHTER;
         int i = missile ? t - T_MISSILE : t - T_FIGHTER;
-        float pyy = popY(y - 70f * u);
+        float pyy = popY(y - 110f * u);
         if (missile) {
             mHp[i] -= k;
             if (mHp[i] > 0) {
@@ -813,7 +817,7 @@ final class StarshipBattle extends StarshipScene {
                 return;
             }
             mOn[i] = false;
-            g.boom(x, y, 40f * u, 0xFF8A8A90);
+            g.boom(x, y, 72f * u, 0xFF8A8A90);
             g.addScore(20, -1, 0);
             g.pop(MISSILE_WORDS[rnd.nextInt(MISSILE_WORDS.length)], x, pyy, 0xFFBFF8FF, 30f);
         } else {
@@ -825,10 +829,11 @@ final class StarshipBattle extends StarshipScene {
                 return;
             }
             fOn[i] = 0;
-            g.boom(x, y, 52f * u, 0xFF6A3A2A);
-            for (int j = 0; j < 4; j++) {
-                g.debris(x, y, fVx[i] * 0.4f + (rnd.nextFloat() - 0.5f) * 500f * u,
-                        fVy[i] * 0.4f - rnd.nextFloat() * 300f * u, (5f + rnd.nextFloat() * 6f) * u, 0xFF5A3A30);
+            g.boom(x, y, 100f * u, 0xFF6A3A2A);
+            for (int j = 0; j < 7; j++) {
+                g.debris(x, y, fVx[i] * 0.4f + (rnd.nextFloat() - 0.5f) * 600f * u,
+                        fVy[i] * 0.4f - rnd.nextFloat() * 360f * u, (8f + rnd.nextFloat() * 9f) * u,
+                        j % 2 == 0 ? 0xFF8A2A1A : 0xFF3A1A14);
             }
             g.addScore(30, -1, 0);
             g.pop(KILL_WORDS[rnd.nextInt(KILL_WORDS.length)], x, pyy, 0xFFFFA040, 32f);
@@ -1285,16 +1290,17 @@ final class StarshipBattle extends StarshipScene {
             }
             c.rotate(Math.max(-40f, Math.min(40f, ang)));
             // Engine at the tail, pointing back along +x in the sprite's frame.
+            Fx.glow(c, fw * 0.47f, 0, 46f * u, 0xC0FF8A40);
             c.save();
             c.scale(-1f, 1f);
-            flame(c, -fw * 0.46f, 0, (40f + 20f * (float) Math.sin(now * 30 + i)) * u, 9f * u, 0xC0FF7A30,
-                    0xF0FFE0A0);
+            flame(c, -fw * 0.47f, 0, (95f + 40f * (float) Math.sin(now * 30 + i)) * u, 22f * u,
+                    0xD0FF6A20, 0xFFFFE8A8);
             c.restore();
             bp.setColorFilter(now - fHitAt[i] < 0.12 ? flashTint : null);
             c.drawBitmap(fighterBmp, -fw * 0.5f, -fh * 0.5f, bp);
             bp.setColorFilter(null);
-            p.setColor(0xFFFF4A30);
-            c.drawCircle(-fw * 0.30f, -fh * 0.08f, 5f * u, p);
+            p.setColor(0xFFFFE070);
+            c.drawCircle(-fw * 0.30f, -fh * 0.08f, 9f * u, p);
             c.restore();
         }
     }
@@ -1313,18 +1319,19 @@ final class StarshipBattle extends StarshipScene {
             c.translate(x, y);
             // The sprite's nose points left; turn it to the flight path.
             c.rotate(mAng[i] + 180f);
+            Fx.glow(c, mw * 0.5f, 0, 40f * u, 0xD0FFA040);
             c.save();
             c.scale(-1f, 1f);
-            flame(c, -mw * 0.5f, 0, (34f + 16f * (float) Math.sin(now * 40 + i)) * u, 8f * u, 0xD0FF8A30,
-                    0xF0FFF0B0);
+            flame(c, -mw * 0.5f, 0, (80f + 30f * (float) Math.sin(now * 40 + i)) * u, 18f * u, 0xD0FF7A20,
+                    0xFFFFF4C0);
             c.restore();
             c.drawBitmap(missileBmp, -mw * 0.5f, -mh * 0.5f, bp);
             c.restore();
-            if (mT[i] > 0.55f) {
+            if (mT[i] > 0.45f) {
                 // Close: a blinking ring so the rower knows what to shoot first.
-                sp.setColor(blink ? 0xFFFF5A40 : 0x80FF5A40);
-                sp.setStrokeWidth(4f * u);
-                c.drawCircle(x, y, 40f * u, sp);
+                sp.setColor(blink ? 0xFFFF5A40 : 0xB0FFFFFF);
+                sp.setStrokeWidth(5f * u);
+                c.drawCircle(x, y, 78f * u, sp);
             }
         }
     }
@@ -1648,7 +1655,10 @@ final class StarshipBattle extends StarshipScene {
         return b;
     }
 
-    /** A Varrak fighter in profile, nose to the left: a rust dart with a swept wing and a tail fin. */
+    /**
+     * A Varrak fighter in profile, nose to the left: a red dart with a swept wing and a tail fin, every
+     * part outlined in near-black so it reads against the brown cruisers and the dark sky alike.
+     */
     private Bitmap buildFighter(int width) {
         int height = Math.round(width * 0.42f);
         Bitmap b = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
@@ -1656,51 +1666,57 @@ final class StarshipBattle extends StarshipScene {
         float k = width / 160f;
         c.scale(k, k);
         Paint f = new Paint(Paint.ANTI_ALIAS_FLAG);
-        Path q = new Path();
+        Paint o = new Paint(Paint.ANTI_ALIAS_FLAG);
+        o.setStyle(Paint.Style.STROKE);
+        o.setStrokeJoin(Paint.Join.ROUND);
+        o.setStrokeWidth(3.2f);
+        o.setColor(0xFF07040A);
+        Path wing = new Path();
         // Swept wing, behind the hull.
-        q.moveTo(70, 38);
-        q.lineTo(128, 64);
-        q.lineTo(148, 62);
-        q.lineTo(112, 38);
-        q.close();
-        f.setColor(0xFF3A221C);
-        c.drawPath(q, f);
-        // Tail fin.
-        q.rewind();
-        q.moveTo(112, 24);
-        q.lineTo(140, 3);
-        q.lineTo(152, 5);
-        q.lineTo(138, 26);
-        q.close();
-        c.drawPath(q, f);
-        // Hull.
-        q.rewind();
-        q.moveTo(3, 35);
-        q.lineTo(58, 22);
-        q.lineTo(122, 19);
-        q.lineTo(152, 26);
-        q.lineTo(157, 40);
-        q.lineTo(122, 47);
-        q.lineTo(58, 46);
-        q.close();
+        wing.moveTo(70, 38);
+        wing.lineTo(128, 63);
+        wing.lineTo(147, 61);
+        wing.lineTo(112, 38);
+        wing.close();
+        Path fin = new Path();
+        fin.moveTo(112, 24);
+        fin.lineTo(140, 4);
+        fin.lineTo(151, 6);
+        fin.lineTo(138, 26);
+        fin.close();
+        Path hull = new Path();
+        hull.moveTo(3, 35);
+        hull.lineTo(58, 22);
+        hull.lineTo(122, 19);
+        hull.lineTo(152, 26);
+        hull.lineTo(156, 40);
+        hull.lineTo(122, 47);
+        hull.lineTo(58, 46);
+        hull.close();
+        c.drawPath(wing, o);
+        c.drawPath(fin, o);
+        c.drawPath(hull, o);
+        f.setColor(0xFF8A2A1A);
+        c.drawPath(wing, f);
+        c.drawPath(fin, f);
         f.setColor(0xFFFFFFFF);
-        f.setShader(new LinearGradient(0, 19, 0, 47, 0xFF9A6A58, 0xFF2A1612, Shader.TileMode.CLAMP));
-        c.drawPath(q, f);
+        f.setShader(new LinearGradient(0, 19, 0, 47, 0xFFF07A50, 0xFF5A1A10, Shader.TileMode.CLAMP));
+        c.drawPath(hull, f);
         f.setShader(null);
         // Canopy slit (the eye is lit at runtime), stencil bars, a highlight.
         f.setColor(0xFF0A0606);
         c.drawRoundRect(new RectF(20, 27, 46, 33), 3, 3, f);
-        f.setColor(0xFFC04020);
+        f.setColor(0xFFFFD27A);
         c.drawRect(78, 26, 96, 29, f);
         c.drawRect(78, 32, 96, 35, f);
-        f.setColor(0x40FFFFFF);
-        c.drawRect(30, 22, 120, 24, f);
+        f.setColor(0x70FFFFFF);
+        c.drawRect(30, 22.5f, 120, 24.5f, f);
         f.setColor(0xFF1A100E);
-        c.drawCircle(154, 34, 6, f);
+        c.drawCircle(153, 34, 6, f);
         return b;
     }
 
-    /** A missile in profile, nose to the left. */
+    /** A missile in profile, nose to the left, outlined so it reads at a glance. */
     private Bitmap buildMissile(int width) {
         int height = Math.round(width * 0.30f);
         Bitmap b = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
@@ -1708,28 +1724,36 @@ final class StarshipBattle extends StarshipScene {
         float k = width / 96f;
         c.scale(k, k);
         Paint f = new Paint(Paint.ANTI_ALIAS_FLAG);
-        Path q = new Path();
-        q.moveTo(78, 14);
-        q.lineTo(92, 2);
-        q.lineTo(96, 2);
-        q.lineTo(90, 14);
-        q.lineTo(96, 27);
-        q.lineTo(92, 27);
-        q.close();
-        f.setColor(0xFF3A3A40);
-        c.drawPath(q, f);
-        f.setColor(0xFFC8C4BC);
+        Paint o = new Paint(Paint.ANTI_ALIAS_FLAG);
+        o.setStyle(Paint.Style.STROKE);
+        o.setStrokeJoin(Paint.Join.ROUND);
+        o.setStrokeWidth(2.4f);
+        o.setColor(0xFF07040A);
+        Path fins = new Path();
+        fins.moveTo(78, 14);
+        fins.lineTo(91, 3);
+        fins.lineTo(95, 3);
+        fins.lineTo(89, 14);
+        fins.lineTo(95, 26);
+        fins.lineTo(91, 26);
+        fins.close();
+        Path nose = new Path();
+        nose.moveTo(1.5f, 14.5f);
+        nose.lineTo(16, 8);
+        nose.lineTo(16, 21);
+        nose.close();
+        c.drawPath(fins, o);
+        c.drawRect(16, 9, 86, 20, o);
+        c.drawPath(nose, o);
+        f.setColor(0xFF4A4A54);
+        c.drawPath(fins, f);
+        f.setColor(0xFFE8E4DC);
         c.drawRect(16, 9, 86, 20, f);
-        q.rewind();
-        q.moveTo(0, 14.5f);
-        q.lineTo(16, 8);
-        q.lineTo(16, 21);
-        q.close();
-        f.setColor(0xFFC04020);
-        c.drawPath(q, f);
-        f.setColor(0xFFC04020);
+        f.setColor(0xFFFF4A2A);
+        c.drawPath(nose, f);
         c.drawRect(30, 9, 34, 20, f);
-        f.setColor(0x50FFFFFF);
+        c.drawRect(62, 9, 65, 20, f);
+        f.setColor(0x60FFFFFF);
         c.drawRect(16, 10, 86, 12, f);
         return b;
     }

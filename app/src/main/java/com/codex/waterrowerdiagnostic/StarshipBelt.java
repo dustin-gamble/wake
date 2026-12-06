@@ -37,6 +37,7 @@ final class StarshipBelt extends StarshipScene {
     private final Bitmap[] rockBmp = new Bitmap[4];
     private LightingColorFilter hitTint;
     private LightingColorFilter redTint;
+    private LightingColorFilter blackTint;
 
     private float vpX;
     private float vpY;
@@ -161,6 +162,7 @@ final class StarshipBelt extends StarshipScene {
         }
         hitTint = new LightingColorFilter(0xFFFFFFFF, 0x00A0A0A0);
         redTint = new LightingColorFilter(0xFFFFC0B0, 0x00401008);
+        blackTint = new LightingColorFilter(0x000000, 0x06040A);
         java.util.Random r = new java.util.Random(3);
         for (int i = 0; i < stars.length / 2; i++) {
             stars[i * 2] = r.nextFloat();
@@ -641,7 +643,7 @@ final class StarshipBelt extends StarshipScene {
                 trHp[i] -= k;
                 if (trHp[i] <= 0f) {
                     trOn[i] = false;
-                    float size = Math.max(40 * u, Math.min(150 * u, trS[i] * focal / trZ[i] * 0.8f));
+                    float size = Math.max(40 * u, Math.min(170 * u, threatSize(i) * 0.8f));
                     g.boom(x, y, size, 0xFF6A5A4E);
                     killed(x, y, k, k >= 1.3f ? 30 : 20, SMASH_WORDS[rnd.nextInt(SMASH_WORDS.length)]);
                 } else {
@@ -890,8 +892,31 @@ final class StarshipBelt extends StarshipScene {
         bp.setAlpha(255);
     }
 
+    /**
+     * Drawn half-size of lane rock {@code i}: true perspective, with a floor that grows as it closes.
+     * In perspective alone a lane rock was a speck until the last second (round-2 film); now it is
+     * ~70 px across when it appears and ~230 px as it reaches the ship.
+     */
+    private float threatSize(int i) {
+        float z = trZ[i];
+        float t = clamp01((z - SHIP_Z) / (50f - SHIP_Z));
+        float floor = (trS[i] / 0.57f) * (34f + 76f * (1f - t)) * u;
+        return Math.max(trS[i] * focal / z, floor);
+    }
+
+    private boolean onCourse(int i) {
+        return Math.abs(trX[i] - shipXw) < 1.1f && Math.abs(trY[i] - SHIP_Y) < 0.9f;
+    }
+
     private void drawThreats(Canvas c, double now) {
         boolean blink = (now % 0.4) < 0.25;
+        // The one that will hit first carries the warning.
+        int warn = -1;
+        for (int i = 0; i < TRN; i++) {
+            if (trOn[i] && trZ[i] < 30f && onCourse(i) && (warn < 0 || trZ[i] < trZ[warn])) {
+                warn = i;
+            }
+        }
         for (int i = 0; i < TRN; i++) {
             if (!trOn[i]) {
                 continue;
@@ -899,12 +924,20 @@ final class StarshipBelt extends StarshipScene {
             float z = trZ[i];
             float sx = vpX + trX[i] * focal / z;
             float sy = vpY + trY[i] * focal / z;
-            float size = trS[i] * focal / z;
+            float size = threatSize(i);
             int alpha = z > 46f ? (int) (255 * clamp01((56f - z) / 10f)) : 255;
-            bp.setAlpha(alpha);
-            bp.setColorFilter(trHit[i] > 0 ? hitTint : z < 30f ? redTint : null);
+            boolean course = onCourse(i);
+            // A hot halo on a lane rock, so it stands out from the field rocks streaming past.
+            Fx.glow(c, sx, sy, size * 1.7f, ((int) ((course ? 170 : 90) * alpha / 255f) << 24) | 0xFF6A30);
             c.save();
             c.rotate(trA[i], sx, sy);
+            float ro = size * 1.15f;
+            rf.set(sx - ro, sy - ro, sx + ro, sy + ro);
+            bp.setColorFilter(blackTint);
+            bp.setAlpha(alpha * 235 / 255);
+            c.drawBitmap(rockBmp[trK[i]], null, rf, bp);
+            bp.setAlpha(alpha);
+            bp.setColorFilter(trHit[i] > 0 ? hitTint : z < 30f ? redTint : null);
             rf.set(sx - size, sy - size, sx + size, sy + size);
             c.drawBitmap(rockBmp[trK[i]], null, rf, bp);
             c.restore();
@@ -912,10 +945,10 @@ final class StarshipBelt extends StarshipScene {
             bp.setAlpha(255);
             if (z < 30f) {
                 // Bracketed: this one is coming for us.
-                float b = Math.max(26 * u, size * 0.9f);
-                float l = Math.max(12 * u, b * 0.35f);
-                sp.setColor(blink ? 0xFFFF4A3A : 0xC0FF8A3A);
-                sp.setStrokeWidth(4 * u);
+                float b = Math.max(30 * u, size * 0.92f);
+                float l = Math.max(14 * u, b * 0.35f);
+                sp.setColor(i == warn && blink ? 0xFFFFFFFF : blink ? 0xFFFF4A3A : 0xC0FF8A3A);
+                sp.setStrokeWidth(5 * u);
                 c.drawLine(sx - b, sy - b, sx - b + l, sy - b, sp);
                 c.drawLine(sx - b, sy - b, sx - b, sy - b + l, sp);
                 c.drawLine(sx + b, sy - b, sx + b - l, sy - b, sp);
@@ -924,6 +957,10 @@ final class StarshipBelt extends StarshipScene {
                 c.drawLine(sx - b, sy + b, sx - b, sy + b - l, sp);
                 c.drawLine(sx + b, sy + b, sx + b - l, sy + b, sp);
                 c.drawLine(sx + b, sy + b, sx + b, sy + b - l, sp);
+            }
+            if (i == warn) {
+                g.tag(c, "INCOMING!", sx, Math.max(sy - size * 0.92f - 26 * u, g.bandHeight() + 170 * u), 24f,
+                        blink ? 0xFFFF6A4A : 0xFFFFE6D8);
             }
         }
     }
