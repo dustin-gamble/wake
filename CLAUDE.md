@@ -147,6 +147,11 @@ app settings or raw captures) without asking.
   `--push` forces a push; `--off` stops pushing (the gist stays until deleted on GitHub).
 - The dashboard's **Agent link** panel shows the raw `sessions.json` URL with a Copy button, and
   `GET /api/agent/sessions.json|.csv|README.md` serves the same files locally.
+- **The dashboard starts at login** from a macOS Login Item that opens `tools/start-dashboard.command`
+  in Terminal (restart loop; exits at once if :8787 is already up). A hidden launchd agent was
+  tried and failed with `EPERM uv_cwd`: macOS privacy controls stop a background process reading
+  `~/Documents` unless node gets Full Disk Access, which the rower declined. Do not switch back to
+  launchd without that grant.
 - **Older rows are missing:** the tablet's session log only reaches back to 2026-09-20. Earlier
   pieces (the 10 km on 3.7.3, the 6,693 m piece in the 3.24 era) exist only in raw captures.
 
