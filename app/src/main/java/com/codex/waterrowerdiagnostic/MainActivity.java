@@ -690,7 +690,9 @@ public class MainActivity extends Activity
         saveMeasuredCalibration();
         commitProfile(RowerProfile.MIN_MINUTES);
         saveProgress();
-        toast("New WAKE " + updater.offerName() + " - tap Install");
+        // On the rower's tablet the installer confirms by itself (seen 3.32.2: nobody touched it),
+        // so this is the only notice there is; elsewhere Android's prompt follows it.
+        toast("Updating WAKE to " + updater.offerName() + "...");
         updater.install();
     }
 

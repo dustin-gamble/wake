@@ -1161,7 +1161,7 @@ session) already existed with one profile, "Rower". 3.32 adds:
 **Self-update (`AppUpdater`).** On laptop discovery and every 5 min while WAKE is in front, it
 reads `/downloads/version.json`; a newer `versionCode` is downloaded to `cache/update/`, checked
 with `getPackageArchiveInfo` (this package, the advertised code) and handed to `PackageInstaller`.
-- **One tap is the floor on Android 9.** Without system or device-owner rights the installer always
+- **One tap is the floor on stock Android 9** (the rower's tablet needs none - see below). Without system or device-owner rights the installer always
   answers `STATUS_PENDING_USER_ACTION`; the system shows "install an update?". The first time it
   also asks to allow WAKE as an install source (Settings, one switch) - Android's own flow.
   Device owner would need adb or a factory reset and would fight Ergatta's kiosk: not done.
@@ -1185,10 +1185,14 @@ with `getPackageArchiveInfo` (this package, the advertised code) and handed to `
   when its install-source permission changes, so its first "not allowed" prompt loses WAKE behind
   it - Android 9 does not do this.
 - **Verified on the tablet (3.32.1 -> 3.32.2, 2026-12-06):** found on the 5-minute tick, downloaded,
-  `prompted` with `installsAllowed: true` (no Settings step was needed on this tablet), and the new
-  version was running **2.4 s later** - `installed ... success`, then `app-started` and the rower
-  reopened with no hand on the icon: `ReplacedReceiver`'s relaunch works on Android 9. Comics and
-  the serial link came straight back.
+  `prompted` with `installsAllowed: true`, and the new version was running **2.4 s later** -
+  `installed ... success`, `app-started`, serial link and comics straight back.
+  **The rower touched nothing.** This tablet's installer confirms WAKE's updates by itself (its
+  build, not anything WAKE does - stock Android 9 would show the prompt), so on the machine
+  **updates are silent: publishing is deploying, with no human in the loop.** `offerUpdate`'s
+  gate (WAKE in front, on home, no session, no stroke for a minute) is the only thing standing
+  between a publish and the rower, so keep it. `ReplacedReceiver`'s relaunch also works on
+  Android 9: WAKE was on screen when the update began and is back on screen 2.4 s later.
 - Test without touching the real dashboard: build a higher `versionCode` by hand, serve it with
   `python3 -m http.server` from a scratch `downloads/` with a `version.json`, and start the
   emulator's WAKE with `-d "ergattarowdiag://connect?server=http://10.0.2.2:PORT"`. Point it back
