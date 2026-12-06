@@ -1183,7 +1183,12 @@ with `getPackageArchiveInfo` (this package, the advertised code) and handed to `
   Android 11, which blocks an app starting an activity from a receiver ("Abort background activity
   starts"); the tablet's Android 9 has no such rule. Also seen there: Android 11 kills the app
   when its install-source permission changes, so its first "not allowed" prompt loses WAKE behind
-  it - Android 9 does not do this. Confirm both on the tablet's first real update.
+  it - Android 9 does not do this.
+- **Verified on the tablet (3.32.1 -> 3.32.2, 2026-12-06):** found on the 5-minute tick, downloaded,
+  `prompted` with `installsAllowed: true` (no Settings step was needed on this tablet), and the new
+  version was running **2.4 s later** - `installed ... success`, then `app-started` and the rower
+  reopened with no hand on the icon: `ReplacedReceiver`'s relaunch works on Android 9. Comics and
+  the serial link came straight back.
 - Test without touching the real dashboard: build a higher `versionCode` by hand, serve it with
   `python3 -m http.server` from a scratch `downloads/` with a `version.json`, and start the
   emulator's WAKE with `-d "ergattarowdiag://connect?server=http://10.0.2.2:PORT"`. Point it back
