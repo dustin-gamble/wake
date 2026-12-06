@@ -505,6 +505,12 @@ public class MainActivity extends Activity
             if (updater != null) {
                 updater.checkSoon(serverUrl);
             }
+            // The morning's daily lands on the laptop while WAKE may already be open: look for new
+            // comics hourly too, not only at launch (each sync sends one forced comic-sync event).
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (!TextUtils.isEmpty(serverUrl) && now - lastComicSyncMs >= COMIC_SYNC_MS) {
+                syncComics(serverUrl);
+            }
             updateHandler.postDelayed(this, UPDATE_CHECK_MS);
         }
     };
@@ -3681,7 +3687,9 @@ public class MainActivity extends Activity
                             && !key.equals("starship.runs"))
                     || (key.startsWith("dungeon.") && !key.equals("dungeon.best")
                             && !key.equals("dungeon.runs"))
-                    // 3.31: each comic's place, versions and wish-list taps.
+                    // 3.31: each comic's place, versions and wish-list taps. 3.33: a daily
+                    // paper's collection stamp is its comic.daily-YYYY-MM-DD.done key, hidden here
+                    // too - comics.dailies is the count RECORDS shows.
                     || key.startsWith("comic.")) {
                 continue;   // a recording or a calibration constant, not a record
             }
@@ -3780,6 +3788,7 @@ public class MainActivity extends Activity
                     : key.equals("river.along") ? Math.round(v) + " m"
                     : key.equals("river.landmarks") ? Math.round(v) + " landmarks"
                     : key.equals("collector.score") ? Math.round(v) + " pts"
+                    : key.equals("comics.dailies") ? Math.round(v) + " papers"
                     : String.valueOf(Math.round(v));
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -3936,6 +3945,7 @@ public class MainActivity extends Activity
         if (key.equals("regatta.best")) return "Regatta - highest division (1 club - 6 Olympic)";
         if (key.equals("comics.panels")) return "Comics - boxes read";
         if (key.equals("comics.issues")) return "Comics - issues finished";
+        if (key.equals("comics.dailies")) return "Comics - daily papers collected";
         if (key.equals("daily.streak")) return "Daily Row - longest streak (days)";
         if (key.startsWith("daily.best.")) return "Daily Row - best " + key.substring(11).replace('_', ' ');
         if (key.startsWith("timelast.")) return key.substring(9) + " m - last race";
@@ -6837,8 +6847,12 @@ public class MainActivity extends Activity
         }
     }
 
+    private static final long COMIC_SYNC_MS = 60L * 60L * 1000L;
+    private long lastComicSyncMs;
+
     /** Fetch new COMICS issues from the laptop; reports a forced comic-sync event. */
     private void syncComics(String url) {
+        lastComicSyncMs = android.os.SystemClock.elapsedRealtime();
         ComicLibrary.syncSoon(this, url, (type, payload) -> runOnUiThread(() -> {
             try {
                 publishEvent(type, payload, true);

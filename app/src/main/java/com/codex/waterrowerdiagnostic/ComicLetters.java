@@ -47,6 +47,8 @@ final class ComicLetters {
         float angle;
         float cx;
         float cy;
+        /** A daily category's colour (kicker tag, headline bar), or 0. */
+        int fill;
 
         float area() {
             return (r - l) * (b - t);
@@ -85,6 +87,7 @@ final class ComicLetters {
             headline.br = w - pad;
             headline.bb = h - pad;
             headline.bt = headline.bb - bh;
+            headline.fill = ComicVocab.categoryColour(p.kicker);
             box(headline, 4f);
         }
 
@@ -118,8 +121,10 @@ final class ComicLetters {
             kicker = new Element();
             kicker.kind = KICKER;
             kicker.font = ComicPen.FONT_SFX;
-            kicker.size = h * 0.055f;
-            kicker.lines = new String[]{upper(p.kicker)};
+            kicker.fill = ComicVocab.categoryColour(p.kicker);
+            // A category is the first thing read on a daily panel: a bigger tag in its own colour.
+            kicker.size = h * (kicker.fill != 0 ? 0.068f : 0.055f);
+            kicker.lines = new String[]{upper(p.kicker.trim())};
             float kw = pen.textWidth(kicker.lines[0], kicker.size, kicker.font) + kicker.size * 1.2f;
             if ("icon".equals(p.scene)) {
                 kicker.bl = pad * 0.6f;
@@ -157,6 +162,23 @@ final class ComicLetters {
         }
         if (headline != null) {
             out.add(headline);
+        }
+        // A news panel pops in reading order - what kind of story, the headline, then the detail -
+        // one per stroke. A story panel keeps caption, bubbles, sound effect.
+        if ("icon".equals(p.scene)) {
+            List<Element> ordered = new ArrayList<>();
+            if (kicker != null) {
+                ordered.add(kicker);
+            }
+            if (headline != null) {
+                ordered.add(headline);
+            }
+            for (Element e : out) {
+                if (e != kicker && e != headline) {
+                    ordered.add(e);
+                }
+            }
+            return ordered;
         }
         return out;
     }
@@ -491,12 +513,16 @@ final class ComicLetters {
                 drawLines(pen, e, pal.ink, (e.bl + e.br) / 2f, true);
                 break;
             case KICKER:
-                drawBox(pen, e, pal.ink, pal.ink, 0f);
-                drawLines(pen, e, 0xFFFFFFFF, (e.bl + e.br) / 2f, true);
+                if (e.fill != 0) {
+                    categoryTag(pen, e.bl, e.bt, e.br, e.bb, e.lines[0], e.size, e.fill, pal.ink, 3f);
+                } else {
+                    drawBox(pen, e, pal.ink, pal.ink, 0f);
+                    drawLines(pen, e, 0xFFFFFFFF, (e.bl + e.br) / 2f, true);
+                }
                 break;
             case HEADLINE:
                 drawBox(pen, e, 0xFFFFFFFF, pal.ink, 4f);
-                pen.fillRect(e.bl, e.bt, e.bl + e.size * 0.35f, e.bb, pal.accent);
+                pen.fillRect(e.bl, e.bt, e.bl + e.size * 0.35f, e.bb, e.fill != 0 ? e.fill : pal.accent);
                 drawLines(pen, e, pal.ink, (e.bl + e.br) / 2f + e.size * 0.17f, true);
                 break;
             case SFX:
@@ -504,6 +530,49 @@ final class ComicLetters {
                 break;
             default:
                 drawBubble(pen, e, pal);
+        }
+    }
+
+    /**
+     * A daily category's tag: its colour, an ink outline and a hard shadow (so it still stands off an
+     * icon background of the same colour), and white lettering outlined in ink, which reads on every
+     * one of the ten colours - gold and orange included.
+     */
+    static void categoryTag(ComicPen pen, float l, float t, float r, float b, String name, float size,
+                            int colour, int ink, float weight) {
+        if (weight > 0) {
+            pen.fillRect(l + 4, t + 4, r + 4, b + 4, 0x66000000);
+        }
+        pen.fillRect(l, t, r, b, colour);
+        if (weight > 0) {
+            pen.begin();
+            pen.moveTo(l, t);
+            pen.lineTo(r, t);
+            pen.lineTo(r, b);
+            pen.lineTo(l, b);
+            pen.close();
+            pen.stroke(ink, weight);
+        }
+        float tw = pen.textWidth(name, size, ComicPen.FONT_SFX);
+        float x = (l + r) / 2f - tw / 2f;
+        float base = (t + b) / 2f + size * 0.36f;
+        pen.textStroke(name, x, base, size, ComicPen.FONT_SFX, ink, size * 0.2f);
+        pen.text(name, x, base, size, ComicPen.FONT_SFX, 0xFFFFFFFF);
+    }
+
+    /** "2026-12-06" as "SUN DEC 6"; anything that is not a date comes back upper-cased. */
+    static String dateLine(String date) {
+        if (!ComicIssue.isDate(date)) {
+            return upper(date);
+        }
+        try {
+            java.text.SimpleDateFormat in = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            in.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            java.text.SimpleDateFormat out = new java.text.SimpleDateFormat("EEE MMM d", Locale.US);
+            out.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            return out.format(in.parse(date)).toUpperCase(Locale.US);
+        } catch (java.text.ParseException e) {
+            return upper(date);
         }
     }
 
@@ -743,15 +812,36 @@ final class ComicLetters {
     static void cover(ComicPen pen, float w, float h, ComicIssue issue) {
         ComicIssue.Palette pal = issue.palette;
         boolean news = "news".equals(issue.kind);
+        boolean daily = issue.isDaily();
         float band = h * 0.2f;
         // Masthead band.
         pen.fillRect(0, 0, w, band * 0.32f, pal.ink);
-        String mast = news ? "THE WAKE WIRE" : "WAKE COMICS";
+        String mast = daily ? "THE WAKE DAILY" : news ? "THE WAKE WIRE" : "WAKE COMICS";
         float ms = band * 0.2f;
         pen.text(mast, w * 0.04f, band * 0.24f, ms, ComicPen.FONT_SFX, 0xFFFFFFFF);
-        String num = news ? upper(issue.date) : "#" + issue.number;
+        String num = daily ? dateLine(issue.date) : news ? upper(issue.date) : "#" + issue.number;
         float nw = pen.textWidth(num, ms, ComicPen.FONT_SFX);
         pen.text(num, w * 0.96f - nw, band * 0.24f, ms, ComicPen.FONT_SFX, ComicInk.mix(pal.accent, 0xFFFFFFFF, 0.35f));
+        float titleTop = band * 0.32f;
+        if (daily) {
+            // The paper's sections as a bar of their colours under the masthead: what is inside, and
+            // the same colours the panels, the shelf and the collection use.
+            List<String> cats = issue.categories();
+            if (!cats.isEmpty()) {
+                float bh = h * 0.052f;
+                float cw = w / (float) cats.size();
+                float cs = bh * 0.56f;
+                for (String c : cats) {
+                    cs = Math.min(cs, (cw - bh * 0.4f) / Math.max(1f, pen.textWidth(c, 1f, ComicPen.FONT_SFX)));
+                }
+                for (int k = 0; k < cats.size(); k++) {
+                    categoryTag(pen, k * cw, titleTop, (k + 1) * cw, titleTop + bh, cats.get(k), cs,
+                            ComicVocab.categoryColour(cats.get(k)), pal.ink, 0f);
+                }
+                pen.fillRect(0, titleTop + bh, w, titleTop + bh + 3, pal.ink);
+                titleTop += bh + 3;
+            }
+        }
 
         // Title, fitted to the width in up to two lines.
         String title = upper(issue.title);
@@ -761,7 +851,7 @@ final class ComicLetters {
             size *= 0.92f;
             lines = wrap(pen, title, w * 0.9f, size, ComicPen.FONT_SFX, 2);
         }
-        float y = band * 0.32f + size * 1.02f;
+        float y = titleTop + size * 1.02f;
         for (String line : lines) {
             float lw = pen.textWidth(line, size, ComicPen.FONT_SFX);
             float x = (w - lw) / 2f;

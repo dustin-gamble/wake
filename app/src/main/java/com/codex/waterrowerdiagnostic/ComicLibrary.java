@@ -33,13 +33,31 @@ final class ComicLibrary {
 
     private static final String DIR = "comics";
     private static final int MAX_BYTES = 768 * 1024;
+    /**
+     * Daily papers (3.33) arrive one a day; a downloaded one older than this is deleted. Longer than
+     * the 30 days the laptop offers, so a pruned paper is never fetched again, and decided by the
+     * paper's own date alone - never by whether the laptop still lists it. Collection stamps live
+     * in the rower's records, so a collected paper stays collected after its file goes.
+     */
+    static final int KEEP_DAILY_DAYS = 45;
     private static final ExecutorService NET = Executors.newSingleThreadExecutor();
+    /**
+     * Moves whenever a sync saves a new or changed issue or prunes one, so an open COMICS screen
+     * can notice issues that arrived after it loaded (the shelf is built once, and syncs run on
+     * discovery and hourly while WAKE is in front). Written only by the single sync thread.
+     */
+    private static volatile int changes;
 
     interface Reporter {
         void report(String type, JSONObject payload);
     }
 
     private ComicLibrary() {
+    }
+
+    /** See {@link #changes}: compare with the value read before the last {@link #loadAll}. */
+    static int changes() {
+        return changes;
     }
 
     /** Every valid issue, shipped then downloaded, by id. Slow-ish (parses JSON): not on the UI thread. */
@@ -62,6 +80,7 @@ final class ComicLibrary {
         } catch (IOException e) {
             problems.add("assets: " + e.getMessage());
         }
+        pruneOldDailies(new File(ctx.getFilesDir(), DIR));
         File[] files = new File(ctx.getFilesDir(), DIR).listFiles();
         if (files != null) {
             for (File f : files) {
@@ -138,6 +157,9 @@ final class ComicLibrary {
                     if (!id.matches("[a-z0-9][a-z0-9-]{0,39}")) {
                         continue;
                     }
+                    if (tooOld(id)) {
+                        continue; // would only be pruned again on the next load
+                    }
                     File local = new File(dir, id + ".json");
                     if (sha.equals(sha1(local)) || sha.equals(assetSha1(app, id))) {
                         same++;
@@ -158,9 +180,17 @@ final class ComicLibrary {
                         throw new IOException("cannot save " + id);
                     }
                     fetched++;
+                    changes++;
+                }
+                int pruned = pruneOldDailies(dir);
+                if (pruned > 0) {
+                    changes++;
                 }
                 report.put("ok", true);
                 report.put("fetched", fetched);
+                if (pruned > 0) {
+                    report.put("pruned", pruned);
+                }
                 report.put("unchanged", same);
                 if (!bad.isEmpty()) {
                     report.put("rejected", new JSONArray(bad));
@@ -181,6 +211,37 @@ final class ComicLibrary {
                 }
             }
         });
+    }
+
+    /** Whether an id is a daily paper ({@code daily-YYYY-MM-DD}) dated more than KEEP_DAILY_DAYS ago. */
+    static boolean tooOld(String id) {
+        if (id == null || !id.startsWith("daily-") || !ComicIssue.isDate(id.substring(6))) {
+            return false;
+        }
+        try {
+            java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US);
+            f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            long day = f.parse(id.substring(6)).getTime();
+            return System.currentTimeMillis() - day > (KEEP_DAILY_DAYS + 1) * 86400000L;
+        } catch (java.text.ParseException e) {
+            return false;
+        }
+    }
+
+    /** Deletes downloaded daily papers past KEEP_DAILY_DAYS. Never throws; returns how many went. */
+    static int pruneOldDailies(File dir) {
+        File[] files = dir.listFiles();
+        int n = 0;
+        if (files == null) {
+            return 0;
+        }
+        for (File f : files) {
+            String name = f.getName();
+            if (name.endsWith(".json") && tooOld(name.substring(0, name.length() - 5)) && f.delete()) {
+                n++;
+            }
+        }
+        return n;
     }
 
     private static String get(String url) throws IOException {

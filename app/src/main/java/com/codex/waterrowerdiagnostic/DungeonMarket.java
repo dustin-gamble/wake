@@ -352,6 +352,25 @@ final class DungeonMarket extends DungeonFloor {
         g.countHit();
     }
 
+    private static final int[] HECKLER_JUNK = {DungeonSwing.J_TOMATO, DungeonSwing.J_CAN, DungeonSwing.J_FINGER,
+            DungeonSwing.J_TOMATO};
+
+    /**
+     * Visual only: the studio crowd lobs something at the wheel on every stroke, and the swing bats it
+     * back over their heads. Nothing here counts; the floor scores on rowing, as it always has.
+     */
+    @Override
+    void onCatch() {
+        if (w == 0) {
+            return;
+        }
+        float bx = wx - 10f * u + lunge * 16f * u + g.swing.contactDX(u);
+        float by = wy + wr - 16f * u + g.swing.contactDY(u);
+        float fromX = bx + (260f + (float) Math.random() * 420f) * u;
+        int kind = HECKLER_JUNK[(int) (Math.random() * HECKLER_JUNK.length)];
+        g.swing.pitch(kind, Math.min(w - 30f * u, fromX), h - 120f * u, bx, by, 170f * u);
+    }
+
     @Override
     int ambientCategory() {
         if (share > 0.62f && Math.random() < 0.4) {
@@ -430,8 +449,9 @@ final class DungeonMarket extends DungeonFloor {
             Fx.glow(c, wx, wy + wr - 120f * u, 170f * u, 0x558AFF6A);
         }
         float run = Math.min(1f, g.speed / 3f);
+        g.swing.pose(g.hero, g.heroCeiling(wx));
         g.hero.runner(c, wx - 10f * u + lunge * 16f * u, wy + wr - 16f * u, u, stride, Math.max(0.2f, run), 0f,
-                DungeonHero.ARMS_PUMP, 0.14f + 0.12f * run + 0.12f * lunge, glorp() ? 1f : 0f,
+                DungeonHero.ARMS_WEAPON, 0.14f + 0.12f * run + 0.12f * lunge, glorp() ? 1f : 0f,
                 g.phase > 0.6f ? 0.7f : 0f, g.runs > 0, g.now);
         double left = DungeonGame.DURATION[index] - sec;
         if (left < 20) {

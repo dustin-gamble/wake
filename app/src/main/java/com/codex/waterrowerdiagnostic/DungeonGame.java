@@ -58,6 +58,8 @@ final class DungeonGame extends GameView {
     final DungeonHero hero = new DungeonHero();
     final Fx.Particles parts = new Fx.Particles();
     final Fx.Shake shake = new Fx.Shake();
+    /** ROWBERT's swing, kick and the flash where they land - visual only, see DungeonSwing. */
+    final DungeonSwing swing = new DungeonSwing(parts);
 
     // ---------------------------------------------------------------- campaign state (saved)
     int chapter;
@@ -343,6 +345,7 @@ final class DungeonGame extends GameView {
         lastMeterStroke = -1;
         meterPowered = false;
         parts.step(10f, 0f);
+        swing.reset();
         for (int i = 0; i < FT; i++) {
             ftLife[i] = 0;
         }
@@ -644,7 +647,48 @@ final class DungeonGame extends GameView {
             return;
         }
         float power = Math.max(0.35f, Math.min(2.2f, chapterStrokes > 0 ? lastRel : 1f));
+        swing.onSwing(power, knockFor(power), now);
         floor.onSwing(power);
+    }
+
+    /**
+     * How hard a swing of this power should knock things about, 0..1 across the rower's own envelope:
+     * 0 at their low (p10) stroke, 1 a little past their high (p90). Visual only.
+     */
+    float knockFor(float power) {
+        double typical = Math.max(30, profile.typicalWatts());
+        float lo = (float) (profile.lowWatts() / typical);
+        float hi = (float) (profile.highWatts() * 1.1 / typical);
+        if (!(hi - lo > 0.25f)) {
+            lo = 0.6f;
+            hi = 1.45f;
+        }
+        return Math.max(0f, Math.min(1f, (power - lo) / (hi - lo)));
+    }
+
+    /**
+     * The highest a swing may reach at screen x (scene space) without passing under the HUD: the
+     * narration and viewer panels always, and a centre banner (alert, choice, result) while one is up.
+     * A swing reaches about 260 px either side of the hero, which is added to the banner's width.
+     */
+    float heroCeiling(float x) {
+        float u = uu;
+        float d = Math.abs(x - vw / 2f);
+        float reach = 270f * u;
+        if (decisionActive) {
+            if (d < Math.min(vw - 40f * u, 1040f * u) / 2f + reach) {
+                return 404f * u;
+            }
+        } else if (now - decisionResultAt < 3.5) {
+            if (d < Math.min(vw - 40f * u, 1040f * u) * 0.38f + reach) {
+                return 292f * u;
+            }
+        } else if (alertText != null && now <= alertUntil) {
+            if (d < Math.min(vw - 40f * u, 860f * u) / 2f + reach) {
+                return 322f * u;
+            }
+        }
+        return 188f * u;
     }
 
     // ================================================================= fans, toasts, loot
@@ -1072,6 +1116,7 @@ final class DungeonGame extends GameView {
 
         // The stroke: the catch and the swing come from the paddle's real acceleration.
         float ph = strokePhase();
+        swing.step(dt, ph, now, lastRel);
         boolean rising = ph > lastPhase + 0.0001f;
         driveBlend += ((rising ? 1f : 0f) - driveBlend) * Math.min(1f, dt * (rising ? 14f : 5f));
         if (ph < 0.12f) {
@@ -1111,6 +1156,7 @@ final class DungeonGame extends GameView {
         }
         shake.step(dt);
         parts.step(wdt, 1500f * uu);
+        swing.stepProps(wdt, uu, W, H);
         alertMeter = -1f;
 
         double t = now - modeAt;
@@ -1216,7 +1262,9 @@ final class DungeonGame extends GameView {
         c.save();
         c.translate(shake.dx, shake.dy);
         floor.draw(c);
+        swing.drawProps(c);
         parts.draw(c);
+        swing.drawImpacts(c, now);
         c.restore();
     }
 

@@ -1,20 +1,36 @@
-# COMICS - a comic you read by rowing (3.31)
+# COMICS - a comic you read by rowing (3.31, THE DAILY and the slider 3.33)
 
 The rower's idea: "a comic book. Like a four square. Each row lights up the next box then goes to
 the next scene. Gauges and stats are still there." A shelf of issues pops up; the rower picks one
 and rows. Stories are original, and news issues are summaries of real news that the agent writes.
+In 3.33 they asked to "every row see some sort of slider thing happen", and for a daily news
+comic to collect, one category a box: that is THE DAILY, below.
 
 ## How it plays
 
 - The page is a **2 x 2 four-square** under the vitals strip, read left to right, top to bottom.
   On the tablet each panel is about **936 x 421 px**: wide, cinematic panels.
 - A box **lights up** (pencil sketch on paper) when it is reached. Then each stroke draws it:
-  strokes 1-3 wipe the **ink** across, strokes 4-5 flood the **colour**, then the caption,
-  bubbles and sound effect pop in one per stroke. A sound effect's size follows how hard that
-  stroke was pulled.
+  strokes 1-3 wipe the **ink** across, strokes 4-5 wipe the **colour** across (a left-to-right
+  wipe with a bright edge, not a fade), then the lettering slides in one element per stroke -
+  caption and kicker from the left, headline up from the bottom, bubbles drop and pop, the sound
+  effect pops at a size set by how hard that stroke was pulled.
 - The next box lights when the current one is fully drawn, the rower has had time to read it
-  (about 0.45 s a word) and has rowed far enough (about 22 s at their typical pace). A finished
-  page turns to the next. Resting holds the story where it is.
+  (0.45 s a word, 2.5-14 s, counted from the moment the box is drawn) and has rowed far enough
+  (22 s at their typical speed, 45-110 m, counted from when the box lit). A finished page turns to
+  the next. Resting holds the story where it is.
+- **Every stroke slides something (3.33).** Once a box is drawn, the next box sits under a dark
+  cover showing NEXT UP (or the category, in a daily). Each stroke slides that cover's edge, with
+  a big yellow handle, to **exactly where the gate stands at that stroke** - `min(read fraction,
+  row fraction)` - and leaves a notch, so the notches are the rower's own strokes. The slide eases
+  over 0.8 s or the drive (`strokePhase()`), whichever is faster, and never moves backwards. When
+  the gate opens the cover runs the last stretch in 0.45 s and the box lights with its pencil
+  already showing, so the light lands on the last notch. After box 4 the cover runs over box 1's
+  slot and uncovers the next-page card (page n of m, its title, its categories); after the last
+  box it uncovers THE END. Strokes only show the gate - the curtain never moves past it.
+- The strip under the page names the wait: "NEXT BOX IN 42 m - EVERY STROKE SLIDES IT", "... IN
+  5 s - TIME TO READ", "NEXT: AVIATION IN ...". On the shelf each stroke lifts the highlighted
+  cover a notch (opens on the third); on the end card each stroke fills one of five notches.
 - A panel can have a **fast** and an **easy** version: the rower's power into that panel (against
   their own profile) picks which one they see. Use it for the moments where effort should matter:
   catching the ferry, out-rowing the storm, a rival's face.
@@ -27,11 +43,11 @@ and rows. Stories are original, and news issues are summaries of real news that 
 ```json
 {
   "id": "harbour-lights",            // lowercase, digits, dashes; also the file name
-  "kind": "story",                   // "story" or "news"
+  "kind": "story",                   // "story", "news" or "daily"
   "number": 1,
   "title": "Harbour Lights",         // <= 28 chars, lettered on the cover
   "subtitle": "The tide waits for no one",  // <= 48
-  "date": "2026-12-05",              // news: the date the news is from
+  "date": "2026-12-05",              // news: the date the news is from; daily: required
   "blurb": "One line for the shelf", // <= 160
   "palette": {"paper": "#FFF8E7", "ink": "#14121A", "accent": "#E8483B", "caption": "#FFE9A8"},
   "cast": {
@@ -86,6 +102,72 @@ A PANEL:
 Caption <= 100 characters, a bubble <= 80, at most 2 bubbles, at most **34 words a panel** counting
 caption, bubbles and headline. Sound effect <= 12. At most 4 cast and 6 props. Every page has exactly
 4 panels. Text is lettered in capitals.
+
+## THE DAILY - a news paper a day, one category a box (3.33)
+
+The rower: "a comic that has daily news on it, which you can collect ... top news in the last 3
+days ... different categories ... world news, local news, tech news, AI news, aviation news".
+
+Format, exactly as `ComicIssue.validate` enforces it on top of every rule above:
+
+- `"kind": "daily"`, `"date": "YYYY-MM-DD"` (a real calendar date) and `"id": "daily-<date>"`.
+- **At most 10 pages** (a story may have 40). Five pages of four is the usual paper (~8 min).
+- `sources` must list every source, each with a publisher and url (as news).
+- No `person` cast anywhere (as news): icons, scenes and the reporter mascot only.
+- **Every panel's `kicker` is a category** (its fast/easy versions too; case is ignored), and
+  **a page's four kickers are four different categories**:
+
+  | category | colour | | category | colour |
+  |---|---|---|---|---|
+  | WORLD | `#2B5BD9` blue | | SPACE | `#1B2A6B` navy |
+  | LOCAL | `#E8862A` orange | | SCIENCE | `#1E9FB4` cyan |
+  | TECH | `#7B3FD1` purple | | SPORTS | `#E0A812` gold |
+  | AI | `#12A37F` green | | HEALTH | `#E0507A` pink |
+  | AVIATION | `#D9362B` red | | BUSINESS | `#5A6B7B` slate |
+
+  The first five are the paper; the rest are spares for a day that needs them. The colours live
+  in `ComicVocab.CATEGORY_COLOURS` and are the same everywhere: the kicker tag, the headline bar,
+  the frame stripe on a non-icon panel, the covered box, the cover ribbon and the shelf chips.
+- Panels are normally news icon panels (`scene: icon`); set `tint` to the category colour (any
+  `tint` is accepted; an icon panel without one takes its category's). A scene panel is allowed
+  and gets a category stripe along its top edge.
+- A page `title` like "DEC 6 · 1 OF 5" (<= 32) shows on the next-page card.
+- Same content rules as news: our own words, neutral, every source listed, no real person drawn.
+
+The cover is lettered "THE WAKE DAILY" with the date ("SUN DEC 6") and a ribbon of the
+categories inside. A **category kicker in a news issue** also gets the coloured tag and headline
+bar now; other kickers draw as before.
+
+**Collecting.** Reading a daily to the end collects it: a red COLLECTED stamp slams onto the cover
+on the end card ("No. 12 - SUN DEC 6"), with the collection count and a 14-day strip. Stored per
+rower in their records: `comic.daily-<date>.done` (times finished, hidden from RECORDS like every
+`comic.` key) and `comics.dailies`, the number of different dailies collected, which RECORDS shows
+as "Comics - daily papers collected". A rower switch shows that rower's collection.
+
+**On the shelf** the left column is THE DAILY: a TODAY / YESTERDAY / date pill on the Pacific
+date, COLLECTED N, the newest daily's cover (tap it or row three strokes when it is the glowing
+one - an uncollected daily is offered first, after anything in progress), its categories, and a
+2 x 7 strip of the last 14 days: filled = collected, outlined in yellow = on the tablet and not
+yet read (with a progress bar if started; tap to read), faint = missed. OLDER / NEWER page back to
+42 days. The right side is the comic shelf as before - stories and the two newest news issues;
+dailies never take a place there.
+
+**Delivery and pruning.** Dailies arrive like any issue (drop `daily-<date>.json` into
+`server/comics/`, validate, the tablet fetches it on laptop discovery). The laptop only offers
+dailies dated within the last 30 days (Pacific); the tablet deletes downloaded dailies older than
+**45 days** at load and after each sync and never fetches one that old, whatever the laptop lists.
+A daily shipped in the APK's assets is not deleted (it simply drops off the strip). Collected
+dates stay in the records after the file is gone.
+
+**Who writes them.** A local scheduled task on the laptop (`wake-daily-news-comic`, about 05:40
+every day) researches and writes `server/comics/daily-<date>.json`. Daily files are gitignored:
+they carry local news. The tablet syncs at launch and hourly while WAKE is in front.
+
+**Issues that arrive while COMICS is open** appear without a relaunch: every sync that saves or
+prunes an issue bumps `ComicLibrary.changes()`, and `ComicGame.checkLibrary()` compares it once a
+frame and reloads the list off the UI thread. Only the shelf and the daily column are rebuilt; an
+issue being read keeps its own copy, and a cover the rower is part-way through rowing open stays
+selected.
 
 ## Vocabulary
 
@@ -152,7 +234,9 @@ mode - PENCIL, INK, COLOUR - so the reveal can wipe from one to the next. Rules:
   ~1.6, a ship or rocket ~2.5 (cropped by the panel is fine). Held props use the same function
   with the hand as the ground line and a smaller figureH.
 - News icon panels: icon centred at (0.22w, 0.42h) in a 0.56h square; kicker top-left, caption
-  in the right column from 0.46w, headline banner over the bottom ~28%.
+  in the right column from 0.46w, headline banner over the bottom ~28%. A category kicker is
+  lettered larger as a solid tag in its colour (`ComicLetters.categoryTag`), white text with an
+  ink outline, so it reads on a background of the same colour.
 - Bold black outlines, flat colour, spot blacks for deep shadow. Halftone `dots` sparingly.
 - **No regular patterns** (WAKE's lesson from Canyon: even spacing reads as man-made). Vary widths,
   cluster, leave gaps.

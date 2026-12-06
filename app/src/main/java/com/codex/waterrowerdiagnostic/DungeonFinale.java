@@ -736,6 +736,26 @@ final class DungeonFinale extends DungeonFloor {
         }
     }
 
+    private static final int[] STUDIO_JUNK = {DungeonSwing.J_CHICKEN, DungeonSwing.J_BRICK, DungeonSwing.J_FINGER,
+            DungeonSwing.J_CHICKEN};
+
+    /**
+     * Visual only: with nothing on the belt in reach, the studio lobs a rubber chicken or a foam brick
+     * for him to bat into the audience, so the swing always has something to hit. Read-only checks.
+     */
+    @Override
+    void onCatch() {
+        if (w == 0 || stunt != 0 || left() < 8
+                || DungeonSwing.threat(mobs, heroX0 + 18f * u * lunge, 40f * u, 330f * u)) {
+            return;
+        }
+        float s = 1.05f * u;
+        float bx = heroX0 + 18f * u * lunge + g.swing.contactDX(s);
+        float by = groundY + g.swing.contactDY(s);
+        int kind = STUDIO_JUNK[(int) (Math.random() * STUDIO_JUNK.length)];
+        g.swing.pitch(kind, Math.min(w + 40f * u, bx + 760f * u), groundY - 400f * u, bx, by, 110f * u);
+    }
+
     @Override
     void onSwing(float power) {
         if (w == 0) {
@@ -747,6 +767,9 @@ final class DungeonFinale extends DungeonFloor {
         }
         boolean crit = power >= 1.15f;
         float hy = groundY - 120f * u;
+        // Visual only: where the blade landed, and how hard what it hit leaves.
+        g.swing.fling(mobs, u);
+        g.swing.impact(mobs.lastHitX - 10f * u, groundY - 96f * u);
         if (mobs.lastHitWounded) {
             g.fly("DENT!", DungeonGame.NO_NUM, mobs.lastHitX, hy - 120f * u, 0xFFFFFFFF, 24f);
             g.countHit();
@@ -1010,6 +1033,9 @@ final class DungeonFinale extends DungeonFloor {
         float x = mobs.x[i];
         float y = groundY + mobs.y[i];
         float s = u * (0.95f + mobs.seed[i] * 0.15f);
+        if (st == DungeonMobs.FLY) {
+            g.swing.streaks(c, x, y - 80f * s, mobs.vx[i], mobs.vy[i], mobs.t[i]);
+        }
         c.save();
         if (st == DungeonMobs.FLY) {
             c.translate(x, y - 80f * s);
@@ -1022,7 +1048,7 @@ final class DungeonFinale extends DungeonFloor {
         } else {
             float wob = (float) Math.sin(t * 5 + mobs.seed[i] * 6) * 3f;
             c.translate(x, y);
-            c.rotate(wob + (mobs.hurt[i] > 0 ? 12f : 0f));
+            c.rotate(wob + 30f * mobs.hurt[i] / 0.35f);
         }
         switch (mobs.type[i]) {
             case 0:
@@ -1176,7 +1202,7 @@ final class DungeonFinale extends DungeonFloor {
             x = heroX0 + (doorX - 10f * u - heroX0) * exitK;
         }
         float foot = groundY;
-        int arms = DungeonHero.ARMS_OAR;
+        int arms = DungeonHero.ARMS_WEAPON;
         float run = Math.min(1f, g.speed / 3f);
         float swing = g.phase;
         float lean = 0.10f + 0.10f * run + 0.16f * lunge;
@@ -1194,6 +1220,9 @@ final class DungeonFinale extends DungeonFloor {
             run = 0.6f;
         }
         boolean yelling = mobs.latched() > 0 || g.phase > 0.55f || stuntPhase == 2;
+        if (arms == DungeonHero.ARMS_WEAPON) {
+            g.swing.pose(g.hero, g.heroCeiling(x));
+        }
         g.hero.runner(c, x, foot, s, stride, run, swing, arms, lean, 0f, yelling ? 0.85f : 0.1f, cape, t);
     }
 

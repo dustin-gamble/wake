@@ -27,3 +27,5 @@ node_modules/
 server/agent-share.local.json
 # The gist token on its way to the tablet (server/tablet-gist.js); deleted once handed over
 server/tablet-gist.local.json
+# Daily news issues carry local news; written each morning on this laptop, never committed.
+server/comics/daily-*.json

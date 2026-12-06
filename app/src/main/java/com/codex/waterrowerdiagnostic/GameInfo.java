@@ -46,7 +46,7 @@ final class GameInfo {
             {"COACH", "3.26"},
             {"TUG OF WAR", "3.27"}, {"NIGHT GRID", "3.27"}, {"CANYON", "3.27"}, {"RACE", "3.27"},
             {"WAVE RIDER", "3.27"},
-            {"COMICS", "3.31"},
+            {"COMICS", "3.33"}, {"STARSHIP", "3.33"}, {"DUNGEON", "3.33"}, {"COAST FLIGHT", "3.33"},
     };
 
     /** Cards that are new games rather than redraws: their pill says NEW, not NEW LOOK. */
@@ -68,7 +68,13 @@ final class GameInfo {
     static String whatsNew(String title) {
         switch (title) {
             case "COMICS":
-                return "New: a comic that draws itself as you row - pencil, ink, colour, then the words. New issues arrive from the laptop.";
+                return "New: THE DAILY - a paper a day in four colour-coded sections; read it to the end to collect it. And every stroke now slides something: once a box is drawn, each pull slides the cover off the next one.";
+            case "STARSHIP":
+                return "Rebuilt for action: every stroke fires your guns - drones, boarders, rocks, sentries, wall junk and fighter waves come at you from the first second, and a harder pull hits harder.";
+            case "DUNGEON":
+                return "Your hero swings the oar on every drive - chop, uppercut, chop, kick - and a bigger pull knocks the monsters further.";
+            case "COAST FLIGHT":
+                return "More to see - farms, vineyards, cottages, ships, balloons, hang-gliders and dolphins. Clouds have shape, and fog lets the coast show through.";
             case "ZOMBIE RUN":
                 return "Your runner lunges on every drive - watch the gap stretch. The camera keeps the whole horde in view.";
             case "ROW RUNNER":
@@ -137,14 +143,14 @@ final class GameInfo {
         switch (title) {
             case "COMICS":
                 return new GameInfo(title,
-                        "Read a four-square comic that draws itself while you row - original stories, and the week's news told in panels.",
+                        "Read a four-square comic that draws itself while you row - original stories, the week's news, and a daily paper to collect.",
                         new String[]{
-                                "Strokes: three ink a box, two colour it, and each one after pops a caption, bubble or sound effect",
-                                "Distance: the next box lights after about 22 s at your typical speed - row harder and the story moves faster",
+                                "Strokes: three ink a box, two colour it, each one after slides in a caption, bubble or sound effect - then each slides the next box's cover back a notch",
+                                "Distance and reading time: the next box lights after about 22 s at your typical speed, and not before you have had time to read",
                                 "Power into a box against your own typical watts: some boxes have a POWER and an EASY version"},
                         new String[]{
-                                "Pick an issue from the shelf - tap a cover, or row 3 strokes to open the highlighted one",
-                                "Just row: each box inks, colours and talks as you pull; the page turns by itself",
+                                "Pick from the shelf - tap a cover, or row 3 strokes to open the highlighted one",
+                                "THE DAILY: today's paper, four sections a page - read to the end to collect it; tap a day in the strip for an older one",
                                 "When the strip says PULL HARD INTO THE NEXT BOX, your next strokes change the story",
                                 "SHELF keeps your place; WANT MORE? asks the laptop for more of a kind"});
             case "DUNGEON":
@@ -160,14 +166,14 @@ final class GameInfo {
                                 "No game over - get caught and your bag-shaped sidekick hauls you out"});
             case "STARSHIP":
                 return new GameInfo(title,
-                        "Row a stolen alien warship home, while the impossibly old brass doorstop that turned out to be awake does the talking.",
+                        "Fight a stolen alien warship home - every stroke fires its guns - while the impossibly old brass doorstop that turned out to be awake does the talking.",
                         new String[]{
-                                "Each stroke's power against your own typical watts - it charges the reactor and the jump drive",
+                                "Each stroke's power against your own typical watts - a typical pull downs a drone, a big one fires twice",
                                 "Power held for 8-10 s in challenges, and for 15 s at each SURGE-or-EASE decision",
                                 "How even your strokes are - in chapter 4 an uneven stroke makes noise"},
                         new String[]{
-                                "Just row: the story moves with rowing time - six chapters, about 39 minutes, saved where you stop",
-                                "When a challenge flashes up, hold your power until the bar fills",
+                                "Just row: every drive fires - chain kills inside 4.5 s for a bonus; six chapters, about 39 minutes, saved where you stop",
+                                "When a challenge flashes up, hold your power until the bar fills; in chapter 4 row steady or the searchlights find you",
                                 "At a decision, SURGE for 15 s for the bold route or row easy for the safe one - no game over"});
             case "SHUFFLE":
                 return new GameInfo(title,
@@ -413,6 +419,9 @@ final class GameInfo {
                 } else {
                     out.add("Open the first issue and ink your first box");
                 }
+                out.add(b.has("comics.dailies")
+                        ? round(b, "comics.dailies") + " daily papers collected - add today's"
+                        : "Read today's daily paper to the end to collect your first");
                 out.add("Pull hard into a POWER PANEL and see the other version");
                 break;
             case "DUNGEON":

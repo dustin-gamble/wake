@@ -93,6 +93,27 @@ nothing leaves the local network any more - not the library, not tiles, not a to
   the tablet stutters:** tree count and detail distance, surf distance (6.5 km), view distance
   (9.3 km) and fog end, rain/speed streaks/lamp beams/waterfall mist, water mesh density, gulls (up
   to 36) and cars, fog-bank billows, the lowest resolution scale (0.42).
+- **3.33 (the rower: "more detail... clouds more volumetric... better transparency in fog"),
+  measured against a tablet already at its 0.42 resolution floor (page p50 24-32 ms, Mali-T860):**
+  - More to look at, all merged into each km's existing mesh (no new draw calls): farmsteads,
+    vineyards, boulder knots, cottages, rock shelves, beach huts, palms, beach life (near only),
+    and moving sights in the one moving-object draw - ships with wakes, balloons, hang-gliders,
+    dolphin pods.
+  - Each chunk now has three index sets (near split into 32 bands, mid, far), picked by distance
+    (`NEAR_LOD` 1200 m, `MID_LOD` 3000 m). Triangles fell 10-30% everywhere measured (redwoods
+    111k -> 92k); draws unchanged at 19-23, 8 inside a cloud. Chunks hidden by fog are skipped.
+  - Clouds look volumetric by shading, not overdraw: each cloud vertex carries its height through
+    the cloud in alpha (191-254); the lit shader whitens tops, greys bellies, lets thin edges take
+    the sky and adds a silver lining. The fog deck's crest is mottled.
+  - Fog is in the shaders: exponential, only along the part of the sight line under the deck
+    (`deckAt(x,z)`), brighter above the camera than below, three drifting noise phases. Near
+    shapes show as silhouettes instead of the old flat whiteout. `state.fog` / `fogTopAt` (game
+    rules) are untouched; `fly.js` keeps a visual copy (`fogView`), so "IN THE FOG" and the drawn
+    deck can disagree by ~20 m where it swells.
+  - **Cut first, in order:** mist streaks in fog, ship wakes and dolphin splashes, the moving
+    sights, beach life, the fog-patch noise (`fogAmt`), `buildCountry` features, `NEAR_LOD`/`MID_LOD`
+    1200/3000 -> 900/2000, the cloud shading path. Watch for: heavier lit shader per vertex, four
+    buffer uploads per chunk (Mali upload stalls), chunk build ~35% more script time.
 - **White things in this world need leaned normals.** Lit honestly, the marine-layer deck was a grey
   slab and its billows were slate-bellied icosahedra that read as boulders on snow. Both now tip
   their normals up and toward the sun (`puff(..., lean)` / `FOG_LEAN`). Fog, surf and snow are the
@@ -220,7 +241,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.32.2-debug
+3.33.0-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1207,9 +1228,21 @@ and vocabulary are in [COMICS.md](COMICS.md) - read it before writing an issue o
 
 - **Play:** a shelf pops up (3 strokes open the glowing cover, or tap one), a cover, then a 2x2
   page under the vitals strip. The current box lights as pencil; strokes 1-3 wipe the ink, 4-5
-  flood the colour, then caption, bubbles and SFX pop one per stroke (SFX size follows that
+  wipe the colour, then caption, bubbles and SFX slide in one per stroke (SFX size follows that
   stroke's watts). The next box lights once the box is drawn, read time (0.45 s a word, 2.5-14 s)
   has passed and ~22 s of the rower's typical speed has been rowed. Resting holds the story.
+- **Every stroke slides something (3.33, "every row see some sort of slider thing happen").**
+  Once a box is drawn, each stroke slides a cover off the NEXT box (yellow handle, a notch per
+  stroke) to exactly `min(read, row)` of that real gate - `gateNow()` in `ComicGame` - so the
+  last notch lands as the box lights. Never let the curtain run ahead of the gate: it is the
+  instrument for "how far to the next box", the decay rule's cousin. After box 4 it uncovers a
+  next-page card in box 1's slot; the shelf cover lifts a notch per stroke; the end card fills five.
+- **THE DAILY (3.33):** kind `daily`, id `daily-YYYY-MM-DD`, one category per box (WORLD, LOCAL,
+  TECH, AI, AVIATION + spares), four different ones a page, fixed colours in
+  `ComicVocab.CATEGORY_COLOURS` - full rules in COMICS.md. Reading one to the end collects it
+  (stamp on the end card, `comics.dailies` in RECORDS); the shelf's left column shows today's
+  paper on the Pacific date and a 14-day collected / ready / missed strip. The laptop offers
+  dailies from the last 30 days; the tablet prunes downloads older than 45 days on its own clock.
 - **Effort changes the story:** a panel may carry `fast` / `easy` versions, picked by the average
   watts of the strokes rowed into the box before it (>= 1.1x typical, <= 0.85x). The strip warns
   ("PULL HARD INTO THE NEXT BOX") and the drawn box is tagged POWER PANEL / EASY PANEL.
@@ -1243,12 +1276,15 @@ and vocabulary are in [COMICS.md](COMICS.md) - read it before writing an issue o
   written in our own words, neutral, every source listed, no real person drawn (the validator
   rejects a `person` cast in a news issue). The shelf shows at most the two newest news issues.
 - **Keys:** `comic.<id>.page/.panel/.vars/.seen/.done` (hidden from RECORDS), `comic.req.<kind>`,
-  and the records `comics.panels` (boxes read, the home card's line) and `comics.issues`.
+  and the records `comics.panels` (boxes read, the home card's line), `comics.issues` and
+  `comics.dailies` (different dailies collected; the dates come from `comic.daily-*.done`).
 - **Automation:** `--es game "'COMICS'" --es comic <id> [--ei chapter <page>]` opens an issue
   straight from launch (page 0-based; omit it to resume the saved place).
 - **Cut first if the tablet stutters:** the selected cover's glow on the shelf, the page-turn
   rotation (slide only), the unlit box's pencil tease, the ink-wipe edge line, prebaking the
-  next page (bake on demand instead). Bake time is CPU on a background thread and does not touch
+  next page (bake on demand instead); since 3.33 also the curtain's motion streaks and handle
+  shadow, the colour-wipe edge glow, the letter slides' clipRect (pop in place), the lit-box
+  border flash and the end card's day-strip pulse. Bake time is CPU on a background thread and does not touch
   the frame rate; if a box lights late, cut `dots` halftone and hatching in the scenes first.
 
 ## GAUGES rework (3.30.0)
@@ -1357,6 +1393,31 @@ too much like a well-known character; keep checking for likeness, not just names
   panel over a big background title makes the title look struck through.
 - **Cards removed to make room:** DAILY ROW and COLLECTOR. Collector still deals in SHUFFLE;
   `DailyRowGame.java` is unreachable but kept, and their records still format in RECORDS.
+
+### 3.33: STARSHIP rebuilt for action, DUNGEON swings
+
+After a real row: "Starship story is boring, needs more action... got boring within seconds" (they
+quit after 42 s - the opening was 28 s of dialogue over a parked skiff, then a red ring and a PUSH
+bar) and "Dungeon... I want to see his staff or bow swinging as he's knocking away creatures".
+
+- **STARSHIP: every drive fires** (`onFire(k)` at mid-stroke, `k` = that stroke's power over the
+  rower's typical, 0.4-2). A typical stroke kills a basic enemy, a weak one wounds, a big one (1.2-1.3x)
+  fires twice; kills inside 4.5 s chain. Something is live within 3 s of the doors opening in every
+  chapter: ch1 drones, gunships and artillery; ch2 boarders cutting the conduit, zapped from the core;
+  ch3 lane rocks and hunters; ch4 sentry searchlights, a DETECTION ring fed by stroke NOISE, a
+  SPOTTED sprint; ch5 wall junk and slabs up the tunnel; ch6 fighter waves and missile volleys.
+  Narration cut (69 -> 53 beats, lines 4.2-5.8 s, filler every 50-80 s). Save keys, `enter(prog)`,
+  `chapterTitles()`, `cardLine()`, `debugJump()` unchanged; no game over; the ending tier still
+  comes from challenges won, not score. **Round 2 pending** (3.33.1): readable callouts (outline,
+  no overlap, never under the narration panel), bigger ch5 junk and ch6 fighters/missiles, first
+  ch6 wave within 3 s, brighter ch2.
+- **DUNGEON swing (`DungeonSwing`, visual only):** each catch starts the next move of chop,
+  uppercut, chop, front kick; wind-up over strokePhase 0-0.36, contact at 0.50 (exactly when
+  `floor.onSwing` already fires), follow-through to 0.64. Knock-back scales from the rower's low to
+  ~1.1x their high watts; the smear turns gold at crit (1.15x). The oar shortens and flattens under
+  HUD panels and banners. `DungeonMobs`/`DungeonLines`/`DungeonFloor` byte-identical; no scoring line
+  changed. Cut first: smear inner band, smear steps 12 -> 8, flash ring/glow, Market thrown props,
+  hit speed lines, floor sparks and sewer spray, kick speed lines.
 
 ## Home cards play a flipbook of the game (3.29.0)
 

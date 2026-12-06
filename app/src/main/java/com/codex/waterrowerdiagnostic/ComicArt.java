@@ -28,8 +28,10 @@ final class ComicArt {
         pen.clipRect(0, 0, w, h);
         pen.fillRect(0, 0, w, h, issue.palette.paper);
         try {
+            int category = ComicVocab.categoryColour(p.kicker);
             if (p.scene.equals("icon")) {
-                ComicIcons.panel(ink, p.icon, p.tint);
+                // A category panel with no tint of its own takes its category's colour.
+                ComicIcons.panel(ink, p.icon, p.tint != 0 ? p.tint : category);
             } else {
                 ComicScenes.background(ink, p.scene);
             }
@@ -62,6 +64,13 @@ final class ComicArt {
                 pen.save();
                 ComicScenes.weather(ink, p.scene);
                 pen.restore();
+                if (category != 0) {
+                    // A scene panel in a daily carries its category as a stripe along the top, in
+                    // every pass, so the colour shows from the moment the box lights. (An icon
+                    // panel's whole background is already the colour.)
+                    pen.fillRect(0, 0, w, h * 0.03f, category);
+                    pen.fillRect(0, h * 0.03f, w, h * 0.03f + 2.5f, issue.palette.ink);
+                }
             }
         } catch (RuntimeException e) {
             ink.anchors.put("__error", new float[]{0, 0, 0});

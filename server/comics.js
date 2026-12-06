@@ -6,7 +6,8 @@
 //   GET /api/comics/<id>.json  -> the issue
 //
 // Issues come from the APK's own folder (app/src/main/assets/comics) and from server/comics; a file
-// in server/comics wins for the same id. The tablet validates every issue before showing it.
+// in server/comics wins for the same id. Daily news issues (daily-YYYY-MM-DD.json, written each
+// morning by a scheduled agent) are gitignored - they carry local news - and offered for 30 days. The tablet validates every issue before showing it.
 //
 //   node server/comics.js            list issues and the rower's requests
 //
@@ -20,6 +21,14 @@ const ROOT = path.join(__dirname, '..');
 const DIRS = [path.join(ROOT, 'app', 'src', 'main', 'assets', 'comics'), path.join(__dirname, 'comics')];
 const REQUESTS = path.join(__dirname, 'data', 'comic-requests.jsonl');
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+const DAILY_DAYS = 30;
+
+// YYYY-MM-DD of the oldest daily still offered, on the Pacific calendar the tablet shows.
+function dailyCutoff() {
+  const d = new Date(Date.now() - DAILY_DAYS * 86400000);
+  return d.toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
+}
 
 function issues() {
   const byId = new Map();
@@ -36,10 +45,13 @@ function issues() {
         const bytes = fs.readFileSync(file);
         const o = JSON.parse(bytes.toString('utf8'));
         if (!ID.test(String(o.id || '')) || `${o.id}.json` !== name) continue;
+        // A daily is offered for DAILY_DAYS only. The tablet prunes downloaded dailies after 45 days;
+        // offering older ones would make it fetch them straight back on every launch.
+        if (o.kind === 'daily' && !(String(o.date || '') >= dailyCutoff())) continue;
         byId.set(o.id, {
           id: o.id,
           title: String(o.title || ''),
-          kind: o.kind === 'news' ? 'news' : 'story',
+          kind: o.kind === 'news' || o.kind === 'daily' ? o.kind : 'story',
           date: String(o.date || ''),
           sha1: crypto.createHash('sha1').update(bytes).digest('hex'),
           bytes: bytes.length,

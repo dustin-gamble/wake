@@ -86,9 +86,12 @@ final class StarshipGame extends GameView {
     private static final float T_OPEN = 1.0f;
     private static final float T_END_CARD = 17f;
 
-    /** A line stays up at least this long: read mid-effort from 1.2 m. */
-    private static final double MIN_SHOW = 5.5;
-    private static final double HOLD = 8.0;
+    /**
+     * A line stays up at least this long: read mid-effort from 1.2 m. 3.33: lines are short now and
+     * ride on top of the action, so they turn over faster and leave the screen sooner.
+     */
+    private static final double MIN_SHOW = 4.2;
+    private static final double HOLD = 5.8;
 
     private final PersonalBests bests;
     final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -195,16 +198,63 @@ final class StarshipGame extends GameView {
     private double nextFillAt;
 
     /* ---- flying text ---- */
-    private static final int FLY = 10;
+    private static final int FLY = 14;
     private final float[] flyX = new float[FLY];
     private final float[] flyY = new float[FLY];
     private final float[] flyT = new float[FLY];
+    private final float[] flyZ = new float[FLY];
     private final int[] flyC = new int[FLY];
     private final String[] flyS = new String[FLY];
     private int flyNext;
     private static final String[] PLUS = new String[101];
 
     private final char[] chars = new char[32];
+
+    /* ---- the drive: catch and fire from the paddle, as DUNGEON swings ---- */
+    private float lastPhase;
+    private boolean catchArmed = true;
+    private boolean fireArmed = true;
+    private double lastFireAt = -100;
+    private double lastPhaseFireAt = -100;
+    private double fireRateMean;
+    private int fireCount;
+    /** The rower's session-average stroke power over typical, for scaling the live estimate. */
+    private float sessionK = 1f;
+    /** The last shot's power over typical. */
+    float lastFireK = 1f;
+    private double lastActionSayAt = -100;
+
+    /* ---- action: explosions, debris and shock rings drawn over the scene ---- */
+    private static final int DEBRIS = 48;
+    private final float[] dbX = new float[DEBRIS];
+    private final float[] dbY = new float[DEBRIS];
+    private final float[] dbVx = new float[DEBRIS];
+    private final float[] dbVy = new float[DEBRIS];
+    private final float[] dbRot = new float[DEBRIS];
+    private final float[] dbVr = new float[DEBRIS];
+    private final float[] dbS = new float[DEBRIS];
+    private final float[] dbT = new float[DEBRIS];
+    private final float[] dbLife = new float[DEBRIS];
+    private final int[] dbC = new int[DEBRIS];
+    private int dbNext;
+    private static final int RINGS = 10;
+    private final float[] rgX = new float[RINGS];
+    private final float[] rgY = new float[RINGS];
+    private final float[] rgR = new float[RINGS];
+    private final float[] rgT = new float[RINGS];
+    private final float[] rgLen = new float[RINGS];
+    private final float[] rgSq = new float[RINGS];
+    private final int[] rgC = new int[RINGS];
+    private int rgNext;
+    private static final int FLASHES = 10;
+    private final float[] flX = new float[FLASHES];
+    private final float[] flY = new float[FLASHES];
+    private final float[] flR = new float[FLASHES];
+    private final float[] flT = new float[FLASHES];
+    private final float[] flLen = new float[FLASHES];
+    private final int[] flC = new int[FLASHES];
+    private int flNext;
+    private final Paint actionPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     /* ---- testing ---- */
     private boolean debugPending;
@@ -294,6 +344,16 @@ final class StarshipGame extends GameView {
         for (int i = 0; i < FLY; i++) {
             flyT[i] = 0;
         }
+        clearAction();
+        lastPhase = 0;
+        catchArmed = true;
+        fireArmed = true;
+        lastFireAt = -100;
+        lastPhaseFireAt = -100;
+        fireRateMean = 0;
+        fireCount = 0;
+        sessionK = 1f;
+        lastActionSayAt = -100;
         resetChapterState();
         skipBeatsTo((float) (chapterSec / DURATION[chapter]));
         mode = M_INTRO;
@@ -347,7 +407,7 @@ final class StarshipGame extends GameView {
         chapterBestW = 0;
         easyRun = 0;
         lastReactAt = sessionSeconds;
-        nextFillAt = sessionSeconds + 20;
+        nextFillAt = sessionSeconds + 45;
         waitSaid = false;
     }
 
@@ -467,6 +527,8 @@ final class StarshipGame extends GameView {
         lastStrokeAt = now;
         strokesSeen++;
         powerK = strokesSeen == 1 ? k : powerK * 0.6f + k * 0.4f;
+        sessionK = strokesSeen == 1 ? Math.max(0.5f, Math.min(1.6f, k))
+                : sessionK * 0.9f + Math.max(0.3f, Math.min(2f, k)) * 0.1f;
         recentK[recentNext] = k;
         recentNext = (recentNext + 1) % recentK.length;
         recentN = Math.min(recentK.length, recentN + 1);
@@ -479,8 +541,12 @@ final class StarshipGame extends GameView {
                 evHard++;
             }
         }
-        if (mode == M_PLAY && scene != null && sceneChapter == chapter) {
+        if (sceneLive()) {
             scene.onStroke(watts, k);
+        }
+        // No paddle pulses, so no stroke phase: the stroke itself is the shot.
+        if (now - lastPhaseFireAt > 8 && now - lastFireAt > 1.2) {
+            fire(Math.max(0.4f, Math.min(2f, k)));
         }
         if (wasStopped) {
             stoppedSaid = false;
@@ -496,7 +562,7 @@ final class StarshipGame extends GameView {
 
     /** Wedge reacts to the rower's real numbers - not every stroke, and never over a challenge. */
     private void react(double watts, float k, double now) {
-        if (mode != M_PLAY || evKind != 0 || now - lastReactAt < 15 || strokesSeen < 4) {
+        if (mode != M_PLAY || evKind != 0 || now - lastReactAt < 22 || strokesSeen < 4) {
             return;
         }
         if (rnd.nextFloat() > 0.55f) {
@@ -555,6 +621,11 @@ final class StarshipGame extends GameView {
     }
 
     void fly(String text, float x, float y, int colour) {
+        pop(text, x, y, colour, 26f);
+    }
+
+    /** A word that pops at (x, y) and drifts up: BOOM, NEAR MISS, +30. {@code sizeDp} before the text curve. */
+    void pop(String text, float x, float y, int colour, float sizeDp) {
         int i = flyNext;
         flyNext = (flyNext + 1) % FLY;
         flyS[i] = text;
@@ -562,6 +633,7 @@ final class StarshipGame extends GameView {
         flyY[i] = y;
         flyT[i] = 1.6f;
         flyC[i] = colour;
+        flyZ[i] = sizeDp;
     }
 
     static String plus(int v) {
@@ -573,6 +645,281 @@ final class StarshipGame extends GameView {
             return PLUS[i];
         }
         return "+" + v;
+    }
+
+    /* ================================================================ the drive ===== */
+
+    private boolean sceneLive() {
+        return mode == M_PLAY && scene != null && sceneChapter == chapter;
+    }
+
+    /**
+     * The catch and the shot, from the paddle's real acceleration ({@link #strokePhase()}), the way
+     * DUNGEON swings: the catch arms on the recovery and fires as the drive begins; the shot fires
+     * half way through the drive, so the gun goes off while the rower is pulling, not a second later.
+     */
+    private void stepDrive() {
+        float ph = strokePhase();
+        boolean rising = ph > lastPhase + 0.0001f;
+        if (ph < 0.12f) {
+            catchArmed = true;
+        }
+        if (catchArmed && rising && ph > 0.03f) {
+            catchArmed = false;
+            if (sceneLive()) {
+                scene.onCatch();
+            }
+        }
+        if (ph < 0.25f) {
+            fireArmed = true;
+        }
+        if (fireArmed && ph >= 0.5f) {
+            fireArmed = false;
+            lastPhaseFireAt = sessionSeconds;
+            fire(liveK());
+        }
+        lastPhase = ph;
+    }
+
+    /**
+     * This stroke's power over typical, while it is still being pulled. A stroke's measured watts only
+     * arrive at the NEXT catch, so the shot would show the previous stroke. Instead: the paddle's speed
+     * at mid-drive against its own running mean, cubed (drag power goes as speed cubed), scaled by the
+     * rower's session level - blended with the measured strokes so a noisy reading cannot run away.
+     */
+    private float liveK() {
+        float k = strokesSeen > 0 && powerK > 0.3f ? Math.min(1.8f, powerK) : 1f;
+        double rate = status != null ? status.meter.paddleRate : 0;
+        if (rate > 5) {
+            if (fireRateMean <= 0) {
+                fireRateMean = rate;
+            }
+            double r = rate / fireRateMean;
+            float kr = (float) Math.max(0.4, Math.min(2.2, r * r * r));
+            fireRateMean += (rate - fireRateMean) * 0.15;
+            fireCount++;
+            if (fireCount > 3) {
+                k = 0.6f * kr * sessionK + 0.4f * k;
+            }
+        }
+        return Math.max(0.4f, Math.min(2.0f, k));
+    }
+
+    private void fire(float k) {
+        lastFireAt = sessionSeconds;
+        lastFireK = k;
+        if (sceneLive()) {
+            scene.onFire(k);
+        }
+    }
+
+    /** Seconds since the last shot, for a muzzle flash. */
+    double sinceFire() {
+        return sessionSeconds - lastFireAt;
+    }
+
+    /**
+     * A reaction to the action (a kill, a gunship down) - at most every {@code gap} seconds, and never
+     * over a line that is still being read or one waiting its turn.
+     */
+    boolean sayAction(int pool, double gap) {
+        double now = sessionSeconds;
+        if (mode != M_PLAY || now - lastActionSayAt < gap || qSize > 0 || (cur != null && now - curAt < MIN_SHOW)) {
+            return false;
+        }
+        if (sayPool(pool, PR_REACT, 0)) {
+            lastActionSayAt = now;
+            lastReactAt = now;
+            return true;
+        }
+        return false;
+    }
+
+    /* ================================================================ explosions ===== */
+
+    /**
+     * An explosion at (x, y), {@code size} its radius in pixels: a white flash, a shock ring, fire and
+     * smoke from the particle pool, tumbling chunks of {@code chunkColour}, and a shake that scales
+     * with it. Everything is pooled; nothing is allocated.
+     */
+    void boom(float x, float y, float size, int chunkColour) {
+        flash(x, y, size * 1.8f, 0.32f, 0xFFFFE6B0);
+        ring(x, y, size * 2.4f, 0.45f, 1f, 0xFFFFD8A0);
+        int n = (int) Math.max(8, Math.min(22, size / 5f));
+        for (int i = 0; i < n; i++) {
+            double a = rnd.nextFloat() * Math.PI * 2;
+            float s = size * (2.5f + rnd.nextFloat() * 5f);
+            int col = i % 3 == 0 ? 0xFFFFF2C0 : i % 3 == 1 ? 0xFFFFA040 : 0xFFE0501C;
+            fx.spawn(x, y, (float) Math.cos(a) * s, (float) Math.sin(a) * s - size * 1.2f,
+                    0.3f + rnd.nextFloat() * 0.45f, size * (0.07f + rnd.nextFloat() * 0.07f), col, false);
+        }
+        for (int i = 0; i < 3; i++) {
+            fx.spawn(x + (rnd.nextFloat() - 0.5f) * size, y + (rnd.nextFloat() - 0.5f) * size * 0.5f,
+                    (rnd.nextFloat() - 0.5f) * size, -size * (0.6f + rnd.nextFloat()), 1.0f + rnd.nextFloat() * 0.5f,
+                    size * (0.22f + rnd.nextFloat() * 0.12f), 0x70302828, false);
+        }
+        int chunks = (int) Math.max(3, Math.min(8, size / 16f));
+        for (int i = 0; i < chunks; i++) {
+            debris(x, y, (rnd.nextFloat() - 0.5f) * size * 10f, -size * (2.5f + rnd.nextFloat() * 5f),
+                    size * (0.07f + rnd.nextFloat() * 0.08f), chunkColour);
+        }
+        shake.kick(Math.min(dp(22f), size * 0.09f));
+    }
+
+    /** A blast in the dirt: a flat shock ring, a column of earth thrown up and falling back. */
+    void groundBoom(float x, float y, float size) {
+        flash(x, y - size * 0.4f, size * 1.6f, 0.3f, 0xFFFFC880);
+        ring(x, y, size * 3f, 0.5f, 0.28f, 0xFFFFD8A0);
+        for (int i = 0; i < 14; i++) {
+            boolean fire = i % 4 == 0;
+            fx.spawn(x + (rnd.nextFloat() - 0.5f) * size * 0.6f, y, (rnd.nextFloat() - 0.5f) * size * 5f,
+                    -size * (4f + rnd.nextFloat() * 6f), 0.6f + rnd.nextFloat() * 0.5f,
+                    size * (fire ? 0.08f : 0.06f + rnd.nextFloat() * 0.08f), fire ? 0xFFFFA040 : 0xE05A3A24, true);
+        }
+        for (int i = 0; i < 3; i++) {
+            fx.spawn(x + (rnd.nextFloat() - 0.5f) * size * 0.8f, y - size * 0.3f, (rnd.nextFloat() - 0.5f) * size * 0.6f,
+                    -size * (0.8f + rnd.nextFloat()), 1.4f, size * (0.3f + rnd.nextFloat() * 0.15f), 0x60281C18, false);
+        }
+        for (int i = 0; i < 4; i++) {
+            debris(x, y, (rnd.nextFloat() - 0.5f) * size * 8f, -size * (5f + rnd.nextFloat() * 5f),
+                    size * (0.06f + rnd.nextFloat() * 0.06f), 0xFF2A1A12);
+        }
+        shake.kick(Math.min(dp(20f), size * 0.08f));
+    }
+
+    /** A spray of sparks: a hit that did not kill, a bolt off a shield. */
+    void sparks(float x, float y, int n, float speed, int colour) {
+        for (int i = 0; i < n; i++) {
+            double a = rnd.nextFloat() * Math.PI * 2;
+            float s = speed * (0.4f + rnd.nextFloat() * 0.6f);
+            fx.spawn(x, y, (float) Math.cos(a) * s, (float) Math.sin(a) * s - speed * 0.3f, 0.35f + rnd.nextFloat() * 0.3f,
+                    dp(2.5f), colour, true);
+        }
+    }
+
+    void flash(float x, float y, float r, float len, int colour) {
+        int i = flNext;
+        flNext = (flNext + 1) % FLASHES;
+        flX[i] = x;
+        flY[i] = y;
+        flR[i] = r;
+        flT[i] = len;
+        flLen[i] = len;
+        flC[i] = colour;
+    }
+
+    /** An expanding shock ring; {@code squash} flattens it (0.3 for one lying on the ground). */
+    void ring(float x, float y, float r, float len, float squash, int colour) {
+        int i = rgNext;
+        rgNext = (rgNext + 1) % RINGS;
+        rgX[i] = x;
+        rgY[i] = y;
+        rgR[i] = r;
+        rgT[i] = len;
+        rgLen[i] = len;
+        rgSq[i] = squash;
+        rgC[i] = colour;
+    }
+
+    /** One tumbling chunk with gravity. */
+    void debris(float x, float y, float vx, float vy, float size, int colour) {
+        int i = dbNext;
+        dbNext = (dbNext + 1) % DEBRIS;
+        dbX[i] = x;
+        dbY[i] = y;
+        dbVx[i] = vx;
+        dbVy[i] = vy;
+        dbRot[i] = rnd.nextFloat() * 360f;
+        dbVr[i] = (rnd.nextFloat() - 0.5f) * 1400f;
+        dbS[i] = Math.max(dp(3f), size);
+        float life = 1.0f + rnd.nextFloat() * 0.6f;
+        dbT[i] = life;
+        dbLife[i] = life;
+        dbC[i] = colour;
+    }
+
+    private void clearAction() {
+        for (int i = 0; i < DEBRIS; i++) {
+            dbT[i] = 0;
+        }
+        for (int i = 0; i < RINGS; i++) {
+            rgT[i] = 0;
+        }
+        for (int i = 0; i < FLASHES; i++) {
+            flT[i] = 0;
+        }
+    }
+
+    private void stepAction(float dt) {
+        float grav = dp(1500f);
+        for (int i = 0; i < DEBRIS; i++) {
+            if (dbT[i] <= 0) {
+                continue;
+            }
+            dbT[i] -= dt;
+            dbX[i] += dbVx[i] * dt;
+            dbY[i] += dbVy[i] * dt;
+            dbVy[i] += grav * dt;
+            dbVx[i] *= 1f - Math.min(1f, dt * 0.8f);
+            dbRot[i] += dbVr[i] * dt;
+        }
+        for (int i = 0; i < RINGS; i++) {
+            rgT[i] -= dt;
+        }
+        for (int i = 0; i < FLASHES; i++) {
+            flT[i] -= dt;
+        }
+    }
+
+    private void drawAction(Canvas c) {
+        for (int i = 0; i < FLASHES; i++) {
+            if (flT[i] <= 0) {
+                continue;
+            }
+            float f = 1f - flT[i] / flLen[i];
+            float a = (1f - f) * (1f - f);
+            Fx.glow(c, flX[i], flY[i], flR[i] * (0.7f + 0.5f * f), ((int) (235 * a) << 24) | (flC[i] & 0xFFFFFF));
+            Fx.glow(c, flX[i], flY[i], flR[i] * 0.35f, ((int) (255 * a) << 24) | 0xFFFFFF);
+        }
+        Paint p = actionPaint;
+        p.setShader(null);
+        p.setStyle(Paint.Style.STROKE);
+        for (int i = 0; i < RINGS; i++) {
+            if (rgT[i] <= 0) {
+                continue;
+            }
+            float f = 1f - rgT[i] / rgLen[i];
+            float e = 1f - (1f - f) * (1f - f);
+            float r = rgR[i] * (0.15f + 0.85f * e);
+            p.setColor(((int) (220 * (1f - f)) << 24) | (rgC[i] & 0xFFFFFF));
+            p.setStrokeWidth(dp(2f) + dp(10f) * (1f - f));
+            rect.set(rgX[i] - r, rgY[i] - r * rgSq[i], rgX[i] + r, rgY[i] + r * rgSq[i]);
+            c.drawOval(rect, p);
+        }
+        p.setStyle(Paint.Style.FILL);
+    }
+
+    private void drawDebris(Canvas c) {
+        Paint p = actionPaint;
+        p.setStyle(Paint.Style.FILL);
+        for (int i = 0; i < DEBRIS; i++) {
+            if (dbT[i] <= 0) {
+                continue;
+            }
+            float f = dbT[i] / dbLife[i];
+            int a = f < 0.3f ? (int) (255 * f / 0.3f) : 255;
+            float s = dbS[i];
+            c.save();
+            c.rotate(dbRot[i], dbX[i], dbY[i]);
+            p.setColor((a << 24) | (dbC[i] & 0xFFFFFF));
+            c.drawRect(dbX[i] - s, dbY[i] - s * 0.55f, dbX[i] + s, dbY[i] + s * 0.55f, p);
+            if (f > 0.7f) {
+                // Still glowing from the blast.
+                p.setColor(((int) (255 * (f - 0.7f) / 0.3f) << 24) | 0xFFA040);
+                c.drawRect(dbX[i] - s * 0.5f, dbY[i] - s * 0.25f, dbX[i] + s * 0.5f, dbY[i] + s * 0.25f, p);
+            }
+            c.restore();
+        }
     }
 
     /* ================================================================ challenges ===== */
@@ -863,7 +1210,7 @@ final class StarshipGame extends GameView {
             // Highest priority first; stale reactions (waited 7 s) are dropped.
             int best = -1;
             for (int i = 0; i < qSize; i++) {
-                if (qPrio[i] <= PR_REACT && now - qAt[i] > 7) {
+                if (qPrio[i] <= PR_REACT && now - qAt[i] > 5) {
                     removeQueued(i);
                     i--;
                     continue;
@@ -904,8 +1251,8 @@ final class StarshipGame extends GameView {
             say(StarshipLines.WAIT[chapter], PR_REACT, 0);
         }
         // Filler when nothing has been said for a while and the rower is working.
-        if (rowedRecently && evKind == 0 && now > nextFillAt && now - curAt > 14 && qSize == 0) {
-            nextFillAt = now + 22 + rnd.nextFloat() * 14;
+        if (rowedRecently && evKind == 0 && now > nextFillAt && now - curAt > 25 && qSize == 0) {
+            nextFillAt = now + 50 + rnd.nextFloat() * 30;
             sayPool(StarshipLines.AMBIENT, PR_FILL, 0);
         }
     }
@@ -1039,8 +1386,9 @@ final class StarshipGame extends GameView {
         }
     }
 
+    /** 3.33: the cold open was 12 s of closed doors; the story is told under the action now. */
     private float introLength() {
-        return introKind == INTRO_PROLOGUE ? 12f : introKind == INTRO_NG ? 9f : 4.5f;
+        return introKind == INTRO_PROLOGUE ? 6.5f : introKind == INTRO_NG ? 5f : 3.2f;
     }
 
     /** 0 open .. 1 closed, from the mode clock. */
@@ -1080,14 +1428,13 @@ final class StarshipGame extends GameView {
         double t = sessionSeconds - modeAt;
         if (mode == M_INTRO) {
             if (!prologueSaid) {
-                if (introKind == INTRO_PROLOGUE && t > 4.2) {
+                if (introKind == INTRO_PROLOGUE && t > 2.4) {
                     prologueSaid = true;
                     say(StarshipLines.PROLOGUE_A, PR_DECISION, 0);
-                    say(StarshipLines.PROLOGUE_B, PR_DECISION, 0);
-                } else if (introKind == INTRO_NG && t > 2.0) {
+                } else if (introKind == INTRO_NG && t > 1.5) {
                     prologueSaid = true;
                     say(StarshipLines.NG_PROLOGUE_A, PR_DECISION, 0);
-                } else if (introKind == INTRO_RESUME && t > 0.6) {
+                } else if (introKind == INTRO_RESUME && t > 0.4) {
                     prologueSaid = true;
                     say(StarshipLines.PREVIOUSLY[chapter], PR_BEAT + 1, 0);
                 }
@@ -1205,6 +1552,7 @@ final class StarshipGame extends GameView {
         stepMode();
         stepDecisions();
         stepEvent(dt);
+        stepDrive();
         stepNarration();
 
         double mt = sessionSeconds - modeAt;
@@ -1215,7 +1563,8 @@ final class StarshipGame extends GameView {
             scene.step(sdt, sceneChapter == chapter ? progress() : 1f);
         }
         shake.step(dt);
-        fx.step(dt, dp(700f));
+        fx.step(sdt, dp(700f));
+        stepAction(sdt);
 
         if (scene != null && close < 0.999f) {
             scene.draw(c);
@@ -1225,7 +1574,9 @@ final class StarshipGame extends GameView {
         }
         c.save();
         c.translate(shake.dx, shake.dy);
+        drawAction(c);
         fx.draw(c);
+        drawDebris(c);
         c.restore();
         if (mode == M_PLAY && scene != null) {
             scene.drawHud(c);
@@ -1506,7 +1857,7 @@ final class StarshipGame extends GameView {
             flyT[i] -= dt;
             flyY[i] -= dp(60f) * dt;
             float k = flyT[i] / 1.6f;
-            float size = 26f * (k > 0.85f ? 1f + (k - 0.85f) * 3f : 1f);
+            float size = flyZ[i] * (k > 0.85f ? 1f + (k - 0.85f) * 3f : 1f);
             int a = (int) (255 * Math.min(1f, k * 2.5f));
             bold(c, flyS[i], flyX[i], flyY[i], size, (a << 24) | (flyC[i] & 0x00FFFFFF), Paint.Align.CENTER);
         }
@@ -1567,7 +1918,7 @@ final class StarshipGame extends GameView {
             c.restore();
             String[] lines = introKind == INTRO_NG ? StarshipLines.NG_PROLOGUE : StarshipLines.PROLOGUE;
             for (int i = 0; i < lines.length; i++) {
-                double at = 0.8 + i * 1.1;
+                double at = 0.4 + i * 0.85;
                 if (since < at) {
                     break;
                 }

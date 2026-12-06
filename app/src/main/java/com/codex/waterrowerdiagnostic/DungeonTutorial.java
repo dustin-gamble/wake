@@ -390,6 +390,9 @@ final class DungeonTutorial extends DungeonFloor {
         }
         boolean crit = power >= 1.15f;
         float hy = groundY - 130f * u;
+        // Visual only: where the blade landed, and how hard what it hit leaves.
+        g.swing.fling(mobs, u);
+        g.swing.impact(mobs.lastHitX - 10f * u, groundY - 96f * u);
         if (mobs.lastHitWounded) {
             g.fly("HIT!", DungeonGame.NO_NUM, mobs.lastHitX, hy - 120f * u, 0xFFFFFFFF, 26f);
             g.parts.burst(mobs.lastHitX, hy - 40f * u, 10, 380f * u, 0.6f, 5f * u, 0xFFDDE6F0, true);
@@ -441,7 +444,17 @@ final class DungeonTutorial extends DungeonFloor {
         if (w > 0 && g.speed > 1f) {
             g.parts.spawn(heroX - 10f * u, groundY - 4f * u, -120f * u, -60f * u, 0.5f, 7f * u, 0x804A5068, false);
         }
+        // Nobody in reach: the office throws something at him to bat away, so every stroke lands.
+        if (w > 0 && g.isPlaying() && !DungeonSwing.threat(mobs, heroX + 18f * u * lunge, 40f * u, 330f * u)) {
+            float bx = heroX + g.swing.contactDX(u);
+            float by = groundY + g.swing.contactDY(u);
+            int kind = OFFICE_JUNK[(int) (Math.random() * OFFICE_JUNK.length)];
+            g.swing.pitch(kind, Math.min(w + 40f * u, bx + 820f * u), groundY - 330f * u, bx, by, 90f * u);
+        }
     }
+
+    private static final int[] OFFICE_JUNK = {DungeonSwing.J_PAPER, DungeonSwing.J_MUG, DungeonSwing.J_STAPLER,
+            DungeonSwing.J_PAPER};
 
     // ---------------------------------------------------------------- decision
 
@@ -520,7 +533,8 @@ final class DungeonTutorial extends DungeonFloor {
         }
         float run = Math.min(1f, g.speed / 3f);
         boolean yelling = mobs.latched() > 0 || g.phase > 0.55f;
-        g.hero.runner(c, heroX + 18f * u * lunge, groundY, u, stride, run, g.phase, DungeonHero.ARMS_OAR,
+        g.swing.pose(g.hero, g.heroCeiling(heroX));
+        g.hero.runner(c, heroX + 18f * u * lunge, groundY, u, stride, run, g.phase, DungeonHero.ARMS_WEAPON,
                 0.10f + 0.10f * run + 0.16f * lunge, 0f, yelling ? 0.8f : 0f, g.runs > 0, g.now);
         for (int i = 0; i < DungeonMobs.MAX; i++) {
             if (mobs.state[i] == DungeonMobs.LATCH) {
@@ -562,6 +576,9 @@ final class DungeonTutorial extends DungeonFloor {
         float x = mobs.x[i];
         float y = groundY + mobs.y[i];
         float s = u * (0.95f + mobs.seed[i] * 0.15f) * (mobs.type[i] == 1 ? 1.55f : 1f);
+        if (st == DungeonMobs.FLY) {
+            g.swing.streaks(c, x, y - 70f * s, mobs.vx[i], mobs.vy[i], mobs.t[i]);
+        }
         c.save();
         if (st == DungeonMobs.FLY) {
             c.translate(x, y - 70f * s);
@@ -574,6 +591,10 @@ final class DungeonTutorial extends DungeonFloor {
             s *= 0.85f;
         } else {
             c.translate(x, y);
+            if (mobs.hurt[i] > 0) {
+                // Rocked back on its heels by a hit that did not finish it.
+                c.rotate(30f * mobs.hurt[i] / 0.35f);
+            }
         }
         c.scale(-1f, 1f); // they face left, toward the hero
         if (mobs.type[i] == 1) {

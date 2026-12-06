@@ -2,6 +2,7 @@ package com.codex.waterrowerdiagnostic;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.LightingColorFilter;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
@@ -13,14 +14,30 @@ import android.graphics.Shader;
  * <p>The camera rides behind the ship down a bending tunnel of violet and teal rings. The rings
  * stream past at the boat's coasted speed, every catch fires a bright pulse ring off the bow down the
  * tunnel, and the engines flare on the drive. Behind, the COLLAPSE gains on anything below your usual
- * pace: the nearest rings crack white-hot and the edges of the screen close in. Throats - rings that
- * pinch shut - are held-power challenges; at the fork the legs choose the gold shortcut or the long
- * main throat.
+ * pace: the nearest rings crack white-hot and the edges of the screen close in.
+ *
+ * <p>The action loop: chunks of broken tunnel wall tumble up the pipe at you, most of them on a
+ * collision course. Every drive fires a bow bolt down the tunnel at the most dangerous one - a typical
+ * stroke shatters a chunk, a weak one only cracks it, a big one (1.3x typical) fires a second bolt.
+ * A chunk that gets through hits the hull and costs ground to the collapse. Every 16-24 s a WALL SLAB
+ * comes down that takes two good strokes. Throats - rings that pinch shut - are held-power challenges
+ * (and each drive's bolt pries at the clamps); at the fork the legs choose the gold shortcut or the
+ * long main throat.
  */
 final class StarshipWormhole extends StarshipScene {
 
     private static final int EV_THROAT = 1;
-    private static final float[] THROAT_AT = {0.12f, 0.25f, 0.38f, 0.62f, 0.78f, 0.90f};
+    private static final float[] THROAT_AT = {0.11f, 0.22f, 0.34f, 0.58f, 0.66f, 0.78f, 0.90f};
+    private static final String[] SMASH_WORDS = {"SHATTERED!", "SMASH!", "CRACK-BOOM!", "SHARDS!", "SPLINTERED!",
+            "GRAVEL!"};
+    private static final String[] CHAIN = {"", "", "DOUBLE!", "TRIPLE!", "CHAIN x4", "CHAIN x5", "CHAIN x6",
+            "CHAIN x7", "UNSTOPPABLE!"};
+    /* tunnel junk: z, offset from the tunnel's centre in tunnel radii, size in tunnel radii */
+    private static final int JN = 6;
+    private static final int BN = 6;
+    private static final float BOLT_V = 85f;
+    private static final int T_FREE = -1;
+    private static final int T_CLAMP = 100;
     private static final int RINGS = 16;
     private static final float SP = 2.6f;
     private static final float Z0 = 0.5f;
@@ -35,6 +52,11 @@ final class StarshipWormhole extends StarshipScene {
 
     private Bitmap back;
     private Bitmap shipBmp;
+    private final Bitmap[] junkBmp = new Bitmap[3];
+    private static LightingColorFilter shardTint;
+    private static LightingColorFilter goldTint;
+    private static LightingColorFilter slabTint;
+    private static LightingColorFilter hitTint;
     private float vpX;
     private float vpY;
     private float focal;
@@ -76,6 +98,43 @@ final class StarshipWormhole extends StarshipScene {
     private double scrapeAt = -10;
     private float exitK;
     private float prog;
+    private float thKick;
+    private boolean wasPlay;
+    private double nextJunkAt;
+    private double nextSlabAt;
+    private double hitAt = -10;
+    private double impactSaidAt = -100;
+    private double muzzleAt = -10;
+    private float muzzleK = 1f;
+    private int smashed;
+    private int combo;
+    private double lastSmashAt = -100;
+    private int clampNext;
+
+    private final boolean[] jOn = new boolean[JN];
+    private final boolean[] jSlab = new boolean[JN];
+    private final boolean[] jAimed = new boolean[JN];
+    private final boolean[] jPassed = new boolean[JN];
+    private final float[] jZ = new float[JN];
+    private final float[] jOx = new float[JN];
+    private final float[] jOy = new float[JN];
+    private final float[] jR = new float[JN];
+    private final float[] jRot = new float[JN];
+    private final float[] jSpin = new float[JN];
+    private final float[] jHp = new float[JN];
+    private final float[] jHitT = new float[JN];
+    private final int[] jSkin = new int[JN];
+
+    private final boolean[] bOn = new boolean[BN];
+    private final int[] bT = new int[BN];
+    private final float[] bZ = new float[BN];
+    private final float[] bZ0 = new float[BN];
+    private final float[] bOx = new float[BN];
+    private final float[] bOy = new float[BN];
+    private final float[] bOx0 = new float[BN];
+    private final float[] bOy0 = new float[BN];
+    private final float[] bK = new float[BN];
+    private int bNext;
 
     StarshipWormhole(StarshipGame g) {
         super(g);
@@ -88,12 +147,24 @@ final class StarshipWormhole extends StarshipScene {
         focal = 900f * u;
         back = buildBack();
         shipBmp = StarshipArt.shipRear(Math.round(520f * u));
+        junkBmp[0] = StarshipArt.asteroid(Math.round(300f * u), 31);
+        junkBmp[1] = StarshipArt.asteroid(Math.round(300f * u), 47);
+        junkBmp[2] = StarshipArt.asteroid(Math.round(440f * u), 53);
+        if (shardTint == null) {
+            shardTint = new LightingColorFilter(0xFFB8A4FF, 0x1C0A34);
+            goldTint = new LightingColorFilter(0xFFFFD890, 0x342000);
+            slabTint = new LightingColorFilter(0xFFE8B8FF, 0x3A0A1E);
+            hitTint = new LightingColorFilter(0xFFFFFFFF, 0x806040);
+        }
     }
 
     @Override
     void release() {
         back = null;
         shipBmp = null;
+        junkBmp[0] = null;
+        junkBmp[1] = null;
+        junkBmp[2] = null;
     }
 
     @Override
@@ -113,8 +184,22 @@ final class StarshipWormhole extends StarshipScene {
             throatNext++;
         }
         thActive = false;
+        thKick = 0;
         piece = 0;
         exitK = 0;
+        smashed = 0;
+        combo = 0;
+        wasPlay = false;
+        nextJunkAt = g.now() + 0.3;
+        nextSlabAt = g.now() + 14;
+        for (int i = 0; i < JN; i++) {
+            jOn[i] = false;
+        }
+        for (int i = 0; i < BN; i++) {
+            bOn[i] = false;
+        }
+        // A chunk is already tumbling up the pipe when the doors open.
+        spawnJunk(false, ZMAX - 6f);
     }
 
     /* ================================================================ simulation ===== */
@@ -123,6 +208,12 @@ final class StarshipWormhole extends StarshipScene {
     void step(float dt, float prog) {
         this.prog = prog;
         double now = g.now();
+        boolean play = g.inPlay();
+        if (play && !wasPlay) {
+            nextJunkAt = now + 1.2;
+            nextSlabAt = now + 14;
+        }
+        wasPlay = play;
         float speed = g.boatSpeed();
         float d = g.drive();
         push += (d - push) * Math.min(1f, dt * (d > push ? 8f : 2.2f));
@@ -205,17 +296,341 @@ final class StarshipWormhole extends StarshipScene {
                 throatNext++;
             }
         }
+        thKick = Math.max(0f, thKick - dt * 0.9f);
         if (g.eventId() == EV_THROAT) {
             float f = g.eventFrac();
             float target = lerp(0.78f, 0.33f, clamp01((g.eventLive() - 0.7f) / 0.35f));
             thShrink += (target - thShrink) * Math.min(1f, dt * 2f);
             thZ = lerp(ZMAX - 1f, SHIP_Z - 0.2f, f);
-            thR = 1f - thShrink * smooth(f);
+            thR = Math.min(1f, 1f - thShrink * smooth(f) + thKick);
         } else if (thActive) {
             thZ -= flow * dt;
             if (thZ < 0.7f) {
                 thActive = false;
             }
+        }
+        // Hot debris from the collapse overtakes us when it is close.
+        float ck = clamp01((45f - gap) / 35f);
+        if (ck > 0 && rnd.nextFloat() < dt * 14f * ck) {
+            float a = rnd.nextFloat() * 6.2832f;
+            float ex = vpX + (float) Math.cos(a) * w * 0.62f;
+            float ey = vpY + (float) Math.sin(a) * h * 0.62f;
+            g.fx.spawn(ex, ey, (vpX - ex) * 1.6f, (vpY - ey) * 1.6f, 0.45f, (4f + 4f * rnd.nextFloat()) * u,
+                    rnd.nextBoolean() ? 0xFFFFC890 : 0xFFE0B0FF, false);
+        }
+        stepJunk(dt, now, flow, play, gold);
+        stepBolts(dt, now);
+    }
+
+    /* ================================================================ junk ===== */
+
+    private float scaleAt(float z) {
+        return R * focal / z;
+    }
+
+    private float shipOx(float z) {
+        return (shipX() - cx(z)) / scaleAt(z);
+    }
+
+    private float shipOy(float z, float dy) {
+        return (shipY() + dy - cy(z)) / (scaleAt(z) * OVAL);
+    }
+
+    private float jx(int i) {
+        return cx(jZ[i]) + jOx[i] * scaleAt(jZ[i]);
+    }
+
+    private float jy(int i) {
+        return cy(jZ[i]) + jOy[i] * scaleAt(jZ[i]) * OVAL;
+    }
+
+    private void spawnJunk(boolean slab, float z) {
+        int i = -1;
+        for (int k = 0; k < JN; k++) {
+            if (!jOn[k]) {
+                i = k;
+                break;
+            }
+        }
+        if (i < 0) {
+            return;
+        }
+        jOn[i] = true;
+        jSlab[i] = slab;
+        jZ[i] = z;
+        jPassed[i] = false;
+        jHitT[i] = 0;
+        jAimed[i] = slab || rnd.nextFloat() < 0.7f;
+        if (jAimed[i]) {
+            // On a collision course with where the ship sits in the pipe.
+            jOx[i] = shipOx(SHIP_Z) + (rnd.nextFloat() - 0.5f) * 0.22f;
+            jOy[i] = shipOy(SHIP_Z, 0) + (rnd.nextFloat() - 0.5f) * 0.14f;
+        } else {
+            double a = rnd.nextFloat() * Math.PI * 2;
+            float rr = 0.3f + rnd.nextFloat() * 0.4f;
+            jOx[i] = (float) Math.cos(a) * rr;
+            jOy[i] = (float) Math.sin(a) * rr;
+        }
+        jR[i] = slab ? 0.30f : 0.09f + rnd.nextFloat() * 0.06f;
+        int ng = Math.min(2, g.ng());
+        jHp[i] = slab ? 1.9f + 0.35f * ng : ng > 0 ? 1.05f : 0.8f;
+        jRot[i] = rnd.nextFloat() * 360f;
+        jSpin[i] = (rnd.nextBoolean() ? 1f : -1f) * (40f + rnd.nextFloat() * 90f) * (slab ? 0.4f : 1f);
+        jSkin[i] = slab ? 2 : rnd.nextInt(2);
+    }
+
+    private void stepJunk(float dt, double now, float flow, boolean play, boolean gold) {
+        boolean calm = play && !g.decisionActive() && !(piece != 0 && now - pieceAt < 5) && exitK == 0
+                && prog < 0.97f;
+        boolean throat = g.eventId() == EV_THROAT;
+        int alive = 0;
+        for (int i = 0; i < JN; i++) {
+            if (jOn[i]) {
+                alive++;
+            }
+        }
+        int max = (throat ? 1 : 3) + (g.ng() > 0 ? 1 : 0);
+        if (calm && now >= nextSlabAt && alive < JN && !throat) {
+            nextSlabAt = now + lerp(24f, 16f, prog) + rnd.nextFloat() * 4f;
+            spawnJunk(true, ZMAX - 1.5f);
+            g.pop("SLAB INCOMING!", vpX, Math.max(h * 0.30f, g.bandHeight() + 190f * u), 0xFFFF8A5A, 40f);
+            g.sayAction(StarshipLines.EV_D, 30);
+        } else if (calm && now >= nextJunkAt && alive < max) {
+            nextJunkAt = now + lerp(3.4f, 2.3f, prog) + rnd.nextFloat() * 1.1f;
+            spawnJunk(false, ZMAX - 1.5f);
+        }
+        float close = 5f + 0.18f * flow;
+        float bw = shipBmp.getWidth();
+        float bh = shipBmp.getHeight();
+        for (int i = 0; i < JN; i++) {
+            if (!jOn[i]) {
+                continue;
+            }
+            jZ[i] -= close * (jSlab[i] ? 0.72f : 1f) * dt;
+            jRot[i] += jSpin[i] * dt;
+            jHitT[i] = Math.max(0f, jHitT[i] - dt);
+            if (!jPassed[i] && jZ[i] <= SHIP_Z + 0.4f) {
+                jPassed[i] = true;
+                float x = jx(i);
+                float y = jy(i);
+                float rr = jR[i] * scaleAt(jZ[i]);
+                float dx = Math.abs(x - shipX());
+                float dy = Math.abs(y - shipY());
+                if (dx < bw * 0.40f + rr * 0.5f && dy < bh * 0.42f + rr * 0.5f) {
+                    impact(i, x, y);
+                    continue;
+                } else if (dx < bw * 0.9f && dy < bh * 0.9f && play) {
+                    g.pop("NEAR MISS!", x, Math.max(y - rr, g.bandHeight() + 190f * u), 0xFFE6EDF7, 28f);
+                }
+            }
+            if (jZ[i] < 1.3f) {
+                jOn[i] = false;
+            }
+        }
+    }
+
+    private void impact(int i, float x, float y) {
+        double now = g.now();
+        boolean slab = jSlab[i];
+        jOn[i] = false;
+        hitAt = now;
+        g.boom(x, y, (slab ? 150f : 80f) * u, 0xFF6A4A9A);
+        g.damage(slab ? 3f : 1.2f);
+        gap = Math.max(8f, gap - (slab ? 12f : 6f));
+        g.hitStop = Math.max(g.hitStop, slab ? 0.14f : 0.07f);
+        g.shake.kick((slab ? 20f : 12f) * u);
+        g.pop(slab ? "SLAB HIT!" : "IMPACT!", x, Math.max(y - 120f * u, g.bandHeight() + 190f * u), 0xFFF0655D,
+                slab ? 44f : 36f);
+        if (now - impactSaidAt > 25 && !g.eventActive()) {
+            impactSaidAt = now;
+            g.say(StarshipLines.EV_C, StarshipGame.PR_REACT);
+        }
+    }
+
+    /** The chunk the next bolt should go for: whatever is about to hit us, slabs first. */
+    private int pickJunk(int skip) {
+        int best = -1;
+        float bestScore = -1e9f;
+        for (int i = 0; i < JN; i++) {
+            if (!jOn[i] || jPassed[i] || i == skip || jZ[i] > ZMAX - 2.5f) {
+                continue;
+            }
+            float pending = 0;
+            for (int b = 0; b < BN; b++) {
+                if (bOn[b] && bT[b] == i) {
+                    pending += bK[b];
+                }
+            }
+            if (pending >= jHp[i]) {
+                continue;
+            }
+            float score = (jAimed[i] ? 1000f : 0f) + (jSlab[i] ? 400f : 0f) - jZ[i] * 10f;
+            if (score > bestScore) {
+                bestScore = score;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /* ================================================================ the stroke ===== */
+
+    @Override
+    void onFire(float k) {
+        if (!g.inPlay() || exitK > 0) {
+            return;
+        }
+        double now = g.now();
+        float kk = Math.min(2f, k);
+        muzzleAt = now;
+        muzzleK = kk;
+        g.shake.kick((2f + 2.5f * kk) * u);
+        boolean throat = g.eventId() == EV_THROAT && thActive;
+        int t = pickJunk(-1);
+        if (t >= 0 && (!throat || jZ[t] < 16f || jSlab[t])) {
+            fireBolt(t, kk);
+            if (kk >= 1.3f) {
+                int t2 = pickJunk(t);
+                fireBolt(t2 >= 0 ? t2 : throat ? T_CLAMP + (clampNext++ & 3) : t, kk * 0.7f);
+            }
+        } else if (throat) {
+            // Nothing close: the bolts pry at the clamps squeezing the throat.
+            fireBolt(T_CLAMP + (clampNext++ & 3), kk);
+            if (kk >= 1.3f) {
+                fireBolt(T_CLAMP + (clampNext++ & 3), kk * 0.7f);
+            }
+        } else {
+            // A shot into the light - and something up the pipe comes loose sooner.
+            fireBolt(T_FREE, kk);
+            if (!g.decisionActive()) {
+                nextJunkAt = Math.min(nextJunkAt, now + 1.4);
+            }
+        }
+    }
+
+    private void fireBolt(int t, float k) {
+        int i = -1;
+        for (int j = 0; j < BN; j++) {
+            if (!bOn[j]) {
+                i = j;
+                break;
+            }
+        }
+        if (i < 0) {
+            i = bNext;
+            bNext = (bNext + 1) % BN;
+        }
+        float bh = shipBmp.getHeight();
+        float z0 = SHIP_Z + 0.25f;
+        bOn[i] = true;
+        bT[i] = t;
+        bK[i] = k;
+        bZ[i] = z0;
+        bZ0[i] = z0;
+        bOx0[i] = shipOx(z0) + (k >= 1.3f && (bNext & 1) == 1 ? 0.04f : 0f);
+        bOy0[i] = shipOy(z0, -bh * 0.30f);
+        bOx[i] = bOx0[i];
+        bOy[i] = bOy0[i];
+    }
+
+    private void stepBolts(float dt, double now) {
+        for (int i = 0; i < BN; i++) {
+            if (!bOn[i]) {
+                continue;
+            }
+            bZ[i] += BOLT_V * dt;
+            int t = bT[i];
+            float tz;
+            float tox;
+            float toy;
+            if (t >= 0 && t < JN && jOn[t] && !jPassed[t]) {
+                tz = jZ[t];
+                tox = jOx[t];
+                toy = jOy[t];
+            } else if (t >= T_CLAMP && thActive) {
+                float th = (t - T_CLAMP) * 1.5708f + 0.785f + spin * 2f;
+                tz = Math.max(0.7f, thZ);
+                tox = (float) Math.cos(th) * thR;
+                toy = (float) Math.sin(th) * thR;
+            } else {
+                if (bT[i] != T_FREE) {
+                    // Its target is gone: fly on into the light from here.
+                    bT[i] = T_FREE;
+                    bZ0[i] = bZ[i] - 0.01f;
+                    bOx0[i] = bOx[i];
+                    bOy0[i] = bOy[i];
+                }
+                tz = ZMAX;
+                tox = bOx0[i] * 0.5f;
+                toy = bOy0[i] * 0.5f;
+            }
+            float f = clamp01((bZ[i] - bZ0[i]) / Math.max(0.5f, tz - bZ0[i]));
+            bOx[i] = lerp(bOx0[i], tox, f);
+            bOy[i] = lerp(bOy0[i], toy, f);
+            if (bZ[i] < tz) {
+                continue;
+            }
+            bOn[i] = false;
+            float x = cx(tz) + tox * scaleAt(tz);
+            float y = cy(tz) + toy * scaleAt(tz) * OVAL;
+            if (bT[i] == T_FREE) {
+                g.sparks(x, y, 4, 120f * u, 0xFFDFFBFF);
+            } else if (bT[i] >= T_CLAMP) {
+                thKick = Math.min(0.25f, thKick + 0.07f * bK[i]);
+                g.sparks(x, y, 10, 300f * u, 0xFFFFC070);
+                g.pop("PRY!", x, Math.max(y - 40f * u, g.bandHeight() + 190f * u), 0xFFFFD27A, 24f);
+            } else {
+                hitJunk(t, bK[i], x, y);
+            }
+        }
+    }
+
+    private void hitJunk(int t, float k, float x, float y) {
+        double now = g.now();
+        float rr = jR[t] * scaleAt(jZ[t]);
+        jHp[t] -= k;
+        jHitT[t] = 0.12f;
+        float py = Math.max(y - rr - 40f * u, g.bandHeight() + 190f * u);
+        if (jHp[t] > 0) {
+            // Cracked, not broken: it spins harder and keeps coming.
+            jSpin[t] *= 1.6f;
+            g.sparks(x, y, 10, 360f * u, 0xFFE0C8FF);
+            g.pop(jSlab[t] ? "CRACKED!" : "CHIPPED", x, py, 0xFFE0C8FF, jSlab[t] ? 30f : 24f);
+            return;
+        }
+        boolean slab = jSlab[t];
+        boolean gold = piece == 1 && now - pieceAt < 30;
+        jOn[t] = false;
+        smashed++;
+        combo = now - lastSmashAt < 4.5 ? combo + 1 : 1;
+        lastSmashAt = now;
+        g.boom(x, y, Math.max(34f * u, rr * (slab ? 1.1f : 0.9f)), gold ? 0xFFFFD070 : 0xFF8A6AD0);
+        for (int j = 0; j < (slab ? 10 : 5); j++) {
+            double a = rnd.nextFloat() * Math.PI * 2;
+            float sp0 = (300f + rnd.nextFloat() * 500f) * u;
+            g.debris(x, y, (float) Math.cos(a) * sp0, (float) Math.sin(a) * sp0, (5f + rnd.nextFloat() * 7f) * u,
+                    gold ? 0xFFE8C060 : 0xFF7A62B0);
+        }
+        g.hitStop = Math.max(g.hitStop, slab ? 0.12f : 0.04f);
+        g.shake.kick((slab ? 14f : 4f + 2f * k) * u);
+        int pts = slab ? 80 : jZ[t] < 12f ? 30 : 20;
+        if (gold) {
+            pts *= 2;
+        }
+        g.addScore(pts, -1, 0);
+        if (slab) {
+            g.pop("SLAB DOWN!", x, py, 0xFFFFD27A, 44f);
+            g.say(StarshipLines.BIG_HIT, StarshipGame.PR_REACT);
+        } else {
+            g.pop(jZ[t] < 12f ? "CLOSE CALL!" : SMASH_WORDS[rnd.nextInt(SMASH_WORDS.length)], x, py,
+                    gold ? 0xFFFFD070 : 0xFFD8C8FF, jZ[t] < 12f ? 34f : 30f);
+            if (rnd.nextInt(3) == 0) {
+                g.sayAction(StarshipLines.HIT, 16);
+            }
+        }
+        if (combo >= 2) {
+            g.pop(CHAIN[Math.min(combo, CHAIN.length - 1)], x, py + 46f * u, 0xFF7CF29A, 28f);
+            g.addScore(Math.min(50, 10 * combo), -1, 0);
         }
     }
 
@@ -315,6 +730,8 @@ final class StarshipWormhole extends StarshipScene {
         if (thActive) {
             drawThroat(c, now);
         }
+        drawJunk(c, now, gold);
+        drawBolts(c);
         drawShip(c, now);
         if (ck > 0.05f) {
             drawFracture(c, now, ck);
@@ -441,6 +858,88 @@ final class StarshipWormhole extends StarshipScene {
         }
     }
 
+    private void drawJunk(Canvas c, double now, boolean gold) {
+        boolean blink = (now % 0.3) < 0.18;
+        // Far to near, so a near chunk sits over a far one.
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < JN; i++) {
+                if (!jOn[i] || (jZ[i] > 14f) != (pass == 0)) {
+                    continue;
+                }
+                float z = jZ[i];
+                float rr = jR[i] * scaleAt(z);
+                if (rr < 2f * u) {
+                    continue;
+                }
+                float x = jx(i);
+                float y = jy(i);
+                float fade = clamp01((ZMAX - 1f - z) / 4f);
+                boolean slab = jSlab[i];
+                int glow = slab ? 0xFF7A40 : gold ? 0xFFD070 : 0xB080FF;
+                Fx.glow(c, x, y, rr * (slab ? 1.9f : 1.6f), ((int) ((slab ? 170 : 120) * fade) << 24) | glow);
+                Bitmap bmp = junkBmp[jSkin[i]];
+                c.save();
+                c.rotate(jRot[i], x, y);
+                rf.set(x - rr, y - rr, x + rr, y + rr);
+                bp.setColorFilter(jHitT[i] > 0 ? hitTint : slab ? slabTint : gold ? goldTint : shardTint);
+                bp.setAlpha((int) (255 * fade));
+                c.drawBitmap(bmp, null, rf, bp);
+                bp.setAlpha(255);
+                bp.setColorFilter(null);
+                c.restore();
+                if (jAimed[i] && !jPassed[i] && z < 16f) {
+                    // Incoming: brackets that tighten as it closes.
+                    float br = rr * 1.25f + 10f * u;
+                    float arm = Math.max(10f * u, br * 0.35f);
+                    sp.setColor(blink ? 0xFFFF5A40 : 0xC0FFB070);
+                    sp.setStrokeWidth(4f * u);
+                    for (int q = 0; q < 4; q++) {
+                        float sx = (q & 1) == 0 ? -1f : 1f;
+                        float sy = (q & 2) == 0 ? -1f : 1f;
+                        float cxq = x + sx * br;
+                        float cyq = y + sy * br;
+                        c.drawLine(cxq, cyq, cxq - sx * arm, cyq, sp);
+                        c.drawLine(cxq, cyq, cxq, cyq - sy * arm, sp);
+                    }
+                }
+                if (slab && !jPassed[i]) {
+                    // Hit points: a bar under the slab.
+                    float full = 1.9f + 0.35f * Math.min(2, g.ng());
+                    float bw = Math.max(80f * u, rr * 1.4f);
+                    float by = y + rr + 14f * u;
+                    p.setStyle(Paint.Style.FILL);
+                    p.setColor(0xC0100818);
+                    c.drawRect(x - bw / 2f - 2f * u, by - 2f * u, x + bw / 2f + 2f * u, by + 10f * u, p);
+                    p.setColor(0xFFFF7A50);
+                    c.drawRect(x - bw / 2f, by, x - bw / 2f + bw * clamp01(jHp[i] / full), by + 8f * u, p);
+                }
+            }
+        }
+    }
+
+    private void drawBolts(Canvas c) {
+        for (int i = 0; i < BN; i++) {
+            if (!bOn[i]) {
+                continue;
+            }
+            float z = bZ[i];
+            float zt = Math.max(SHIP_Z + 0.25f, z - 3.5f);
+            float x = cx(z) + bOx[i] * scaleAt(z);
+            float y = cy(z) + bOy[i] * scaleAt(z) * OVAL;
+            float tx = cx(zt) + bOx[i] * scaleAt(zt);
+            float ty = cy(zt) + bOy[i] * scaleAt(zt) * OVAL;
+            float k = Math.min(2f, bK[i]);
+            float wid = Math.max(3f * u, 0.12f * focal / z * (0.7f + 0.4f * k));
+            sp.setColor(0xB0A8F0FF);
+            sp.setStrokeWidth(wid * 2.2f);
+            c.drawLine(tx, ty, x, y, sp);
+            sp.setColor(0xFFFFFFFF);
+            sp.setStrokeWidth(wid);
+            c.drawLine(tx, ty, x, y, sp);
+            Fx.glow(c, x, y, Math.max(16f * u, wid * 3f), 0xD0BFF6FF);
+        }
+    }
+
     private void drawFork(Canvas c, float ex, float ey, double now) {
         float pulse = 0.85f + 0.15f * (float) Math.sin(now * 4);
         // Wide apart so both branches show either side of the decision panel, and on the same sides
@@ -476,7 +975,9 @@ final class StarshipWormhole extends StarshipScene {
             Fx.glow(c, ex, ey, (60 + 120 * thrust) * u * scale, ((int) (120 + 110 * thrust) << 24) | hue);
         }
         rf.set(sx - bw / 2f, sy - bh / 2f, sx + bw / 2f, sy + bh / 2f);
+        bp.setColorFilter(now - hitAt < 0.14 ? hitTint : null);
         c.drawBitmap(shipBmp, null, rf, bp);
+        bp.setColorFilter(null);
         p.setStyle(Paint.Style.FILL);
         for (int i = 0; i < 3; i++) {
             float ex = sx - bw / 2f + bw * StarshipArt.REAR_ENGINES[i * 2];
@@ -492,6 +993,11 @@ final class StarshipWormhole extends StarshipScene {
             float f = (float) (since / 0.7);
             Fx.glow(c, sx - bw * 0.45f, sy, 120 * u, ((int) (220 * (1 - f)) << 24) | 0xFFC060);
             Fx.glow(c, sx + bw * 0.45f, sy, 120 * u, ((int) (220 * (1 - f)) << 24) | 0xFFC060);
+        }
+        double mz = now - muzzleAt;
+        if (mz < 0.18) {
+            float f = (float) (1 - mz / 0.18);
+            Fx.glow(c, sx, sy - bh * 0.30f, (60f + 50f * muzzleK) * u * f, ((int) (240 * f) << 24) | 0xDFFBFF);
         }
         double ok = now - thDoneAt;
         if (thOk && ok < 0.5) {
@@ -605,8 +1111,13 @@ final class StarshipWormhole extends StarshipScene {
         path.close();
         c.drawPath(path, p);
         Fx.glow(c, shipCx - 18 * u, (bt + bb) / 2f, (14 + 12 * push) * u, 0xE0C890FF);
-        g.label(c, "hold your usual pace to stay ahead", l + 16 * u, t + ph - 9 * u, 12f, 0xFF8D9BB0,
-                Paint.Align.LEFT);
+        g.label(c, "hold your usual pace", l + 16 * u, t + ph - 9 * u, 12f, 0xFF8D9BB0, Paint.Align.LEFT);
+        g.label(c, "SMASHED", l + pw - 70 * u, t + ph - 9 * u, 12f, 0xFF8D9BB0, Paint.Align.RIGHT);
+        n = StarshipGame.putInt(chars, 0, smashed);
+        g.textPaint.setColor(0xFFF2F4FA);
+        g.textPaint.setTextSize(g.dp(StarshipGame.textDp(18f)));
+        g.textPaint.setTextAlign(Paint.Align.RIGHT);
+        c.drawText(chars, 0, n, l + pw - 16 * u, t + ph - 8 * u, g.textPaint);
     }
 
     @Override

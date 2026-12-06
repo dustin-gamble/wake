@@ -793,6 +793,7 @@ final class DungeonCollapse extends DungeonFloor {
         g.countHit();
         g.addFans(Math.round(300 * Math.max(0.6f, g.lastRel)), heroX + 60f * u, groundY - 330f * u);
         g.fly("SMASH!", DungeonGame.NO_NUM, heroX + 120f * u, groundY - 260f * u, 0xFFFFD34A, 36f);
+        g.swing.impact(bx - len + 30f * u, groundY - 80f * u);
     }
 
     private void stepFallingTiles(float dt, double t) {
@@ -857,6 +858,37 @@ final class DungeonCollapse extends DungeonFloor {
                 g.fly("SPRINT!", DungeonGame.NO_NUM, heroX + 40f * u, groundY - 300f * u, 0xFFFFE08A, 22f);
             }
         }
+    }
+
+    private static final int[] RUBBLE = {DungeonSwing.J_ROCK, DungeonSwing.J_BRICK, DungeonSwing.J_ROCK,
+            DungeonSwing.J_SKULL};
+
+    /**
+     * Visual only: on an open run the crumbling ceiling drops a rock (now and then a skull) into the
+     * path of the swing, which bats it away. Not when the drive is about to smash a pillar or jump a
+     * chasm - those are the swing's real work. The checks below only read the floor, never change it.
+     */
+    @Override
+    void onCatch() {
+        if (w == 0 || state != RUN || atDoor || blocked) {
+            return;
+        }
+        if (obsState == 2) {
+            double obsStart = obsCol * COL_SP + COL_OFF - COL_LEN * u / ppx;
+            if (obsStart - heroPos < 5) {
+                return;
+            }
+        }
+        for (int i = 0; i < NF; i++) {
+            if (fKind[i] == F_CHASM && !fDone[i] && fStart[i] - heroPos < 4) {
+                return;
+            }
+        }
+        float s = 1.05f * u;
+        float bx = heroX + g.swing.contactDX(s);
+        float by = groundY + g.swing.contactDY(s);
+        int kind = RUBBLE[(int) (Math.random() * RUBBLE.length)];
+        g.swing.pitch(kind, bx + 60f * u, groundY - 560f * u, bx, by, 0f);
     }
 
     @Override
@@ -1346,7 +1378,8 @@ final class DungeonCollapse extends DungeonFloor {
         float foot = groundY + sag(heroPos) - bound;
         float x = atDoor ? sx(stairPos) - 70f * u : heroX + g.driveBlend * g.phase * 22f * u;
         boolean swinging = t - actionAt < 0.5;
-        int arms = swinging ? DungeonHero.ARMS_OAR : atDoor ? DungeonHero.ARMS_POSE : DungeonHero.ARMS_PUMP;
+        // On the run the oar is a weapon every stroke (it smashes the pillars on the same swing).
+        int arms = atDoor ? DungeonHero.ARMS_POSE : DungeonHero.ARMS_WEAPON;
         float swing = swinging ? smooth((float) ((t - actionAt) / 0.3)) : g.phase;
         float lean = 0.16f + 0.14f * run + 0.12f * panic + (t < stumbleUntil ? 0.35f : 0f);
         float mouth = panic > 0.3f || g.phase > 0.5f ? 0.9f : 0.1f;
@@ -1358,6 +1391,9 @@ final class DungeonCollapse extends DungeonFloor {
                 float off = (float) ((t * 900 + k * 137) % 200) * u;
                 line(c, x - 80f * u - off, yy, x - 80f * u - off - len, yy, 4f * u, 0x88FFFFFF);
             }
+        }
+        if (arms == DungeonHero.ARMS_WEAPON) {
+            g.swing.pose(g.hero, g.heroCeiling(x));
         }
         g.hero.runner(c, x, foot, s, stride, run, swing, arms, lean, 0f, mouth, cape, t);
     }

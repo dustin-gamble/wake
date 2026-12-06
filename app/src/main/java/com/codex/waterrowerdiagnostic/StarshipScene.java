@@ -88,6 +88,18 @@ abstract class StarshipScene {
     void onStroke(double watts, double k) {
     }
 
+    /** The catch, from the paddle's real acceleration: the drive has just begun. */
+    void onCatch() {
+    }
+
+    /**
+     * Mid-drive: the moment the hero ACTS - a gun fires, a pulse goes out, a zap lands. {@code k} is
+     * this stroke's power over the rower's typical (live from the paddle, about 0.4..2), so a big
+     * pull looks big. Fires once per stroke, with or without pulses (the counter is the fallback).
+     */
+    void onFire(float k) {
+    }
+
     /** A challenge the scene started has been settled. */
     void onEvent(int id, boolean ok) {
     }
@@ -189,6 +201,48 @@ abstract class StarshipScene {
         p.setColor(0xFFFFFFFF);
         rf.set(x - len * 0.3f, y - thick * 0.3f, x + thick * 0.2f, y + thick * 0.3f);
         c.drawOval(rf, p);
+    }
+
+    /**
+     * A beam: a fat coloured line with a white-hot core, from (x0, y0) to (x1, y1). Two draws.
+     */
+    final void beam(Canvas c, float x0, float y0, float x1, float y1, float width, int colour) {
+        sp.setShader(null);
+        sp.setStyle(Paint.Style.STROKE);
+        sp.setColor(colour);
+        sp.setStrokeWidth(width);
+        c.drawLine(x0, y0, x1, y1, sp);
+        sp.setColor(0xFFFFFFFF);
+        sp.setStrokeWidth(Math.max(1.5f, width * 0.36f));
+        c.drawLine(x0, y0, x1, y1, sp);
+    }
+
+    /**
+     * Writes a jagged lightning bolt from (x0, y0) to (x1, y1) into {@code buf} as line segments for
+     * {@link Canvas#drawLines}, starting at {@code n}; returns the new count. {@code seed} re-rolls the
+     * jag, so a bolt that is re-seeded a dozen times a second crackles without allocating.
+     */
+    static int lightning(float[] buf, int n, float x0, float y0, float x1, float y1, int segs, float amp, int seed) {
+        float px = x0;
+        float py = y0;
+        float dx = x1 - x0;
+        float dy = y1 - y0;
+        float len = (float) Math.sqrt(dx * dx + dy * dy);
+        float nx = len > 0 ? -dy / len : 0;
+        float ny = len > 0 ? dx / len : 0;
+        for (int i = 1; i <= segs && n + 4 <= buf.length; i++) {
+            float t = i / (float) segs;
+            float off = i == segs ? 0f : (hash(seed * 31 + i * 7) - 0.5f) * 2f * amp * (float) Math.sin(t * Math.PI);
+            float qx = x0 + dx * t + nx * off;
+            float qy = y0 + dy * t + ny * off;
+            buf[n++] = px;
+            buf[n++] = py;
+            buf[n++] = qx;
+            buf[n++] = qy;
+            px = qx;
+            py = qy;
+        }
+        return n;
     }
 
     /** Stars for a backdrop bitmap: mostly faint, a few bright with a cross. */

@@ -18,6 +18,11 @@ final class DungeonHero {
     static final int ARMS_OAR = 0;
     static final int ARMS_PUMP = 1;
     static final int ARMS_POSE = 2;
+    /**
+     * Both hands on the oar, swung as a weapon at {@link #weaponAngle} - set from {@link DungeonSwing}
+     * just before the draw. Also reads the kick and the HUD ceiling from the fields below.
+     */
+    static final int ARMS_WEAPON = 3;
 
     static final int SKIN = 0xFFE7B48C;
     static final int SKIN_DARK = 0xFFC08D69;
@@ -48,6 +53,18 @@ final class DungeonHero {
     float headY;
     float handX;
     float handY;
+
+    /** ARMS_WEAPON inputs, written by DungeonSwing.pose() before each runner() call. */
+    float weaponAngle = DungeonSwing.GUARD;
+    /** Highest y the weapon may reach, in the canvas space it is drawn in; -infinity for none. */
+    float weaponCeiling = Float.NEGATIVE_INFINITY;
+    float weaponLean;
+    float weaponDash;
+    float kickLift;
+    float kickExt;
+    float kickWhoosh;
+    /** Where the smear of a fast swing is recorded and drawn; null draws none. */
+    DungeonSwing swinger;
 
     // IK scratch
     private float ex;
@@ -127,12 +144,30 @@ final class DungeonHero {
                 float lean, float glow, float mouth, boolean cape, double t) {
         float thigh = 58f * s;
         float shin = 56f * s;
+        boolean weapon = arms == ARMS_WEAPON;
+        float kick = weapon ? Math.max(0f, Math.min(1f, kickLift)) : 0f;
+        if (weapon) {
+            lean += weaponLean;
+            x += weaponDash * 30f * s;
+        }
         for (int i = 0; i < 2; i++) {
             double phi = stride + i * Math.PI;
             float sn = (float) Math.sin(phi);
             float cs = (float) Math.cos(phi);
             float at = 0.62f * run * sn;
             float bend = run * (cs > 0 ? 0.25f + 1.15f * cs : 0.2f * -cs) + (1f - run) * 0.08f;
+            if (kick > 0f) {
+                if (i == 0) {
+                    // The near leg chambers (knee up, foot tucked) then snaps out straight at hip height.
+                    float ext = Math.max(0f, Math.min(1f, kickExt));
+                    at += (1.30f + 0.18f * ext - at) * kick;
+                    bend += (2.1f - 2.02f * ext - bend) * kick;
+                } else {
+                    // The standing leg plants, a little behind.
+                    at += (-0.14f - at) * kick;
+                    bend += (0.12f - bend) * kick;
+                }
+            }
             float as = at - bend;
             kx[i] = (float) Math.sin(at) * thigh;
             ky[i] = (float) Math.cos(at) * thigh;
@@ -172,7 +207,47 @@ final class DungeonHero {
         float gy = 0;
         float dirX = 1;
         float dirY = 0;
-        if (arms == ARMS_OAR) {
+        float pvX = 0;
+        float pvY = 0;
+        float reach = 0;
+        boolean floored = false;
+        float wAng = weaponAngle;
+        if (weapon) {
+            // Two hands on the oar near its butt, swung round a point just below the shoulder. Under a
+            // low ceiling (a HUD panel or banner) the shaft is foreshortened, and if that is not
+            // enough it is laid flatter; through the floor it is foreshortened and scrapes.
+            dirX = (float) Math.cos(wAng);
+            dirY = (float) Math.sin(wAng);
+            pvX = shX + 6f * s;
+            pvY = shY + 14f * s;
+            reach = 232f * s;
+            float minReach = 150f * s;
+            if (dirY < -0.05f) {
+                float room = pvY - weaponCeiling;
+                if (reach * -dirY > room) {
+                    float fit = room / -dirY;
+                    if (fit >= minReach) {
+                        reach = fit;
+                    } else {
+                        reach = minReach;
+                        float flat = (float) Math.asin(Math.max(-1f, Math.min(0f, -room / minReach)));
+                        float want = dirX >= 0f ? flat : (float) (-Math.PI - flat);
+                        float now = (float) Math.atan2(dirY, dirX);
+                        wAng += want - now;
+                        dirX = (float) Math.cos(wAng);
+                        dirY = (float) Math.sin(wAng);
+                    }
+                }
+            }
+            float floorRoom = footY + 4f * s - pvY;
+            if (dirY > 0.05f && floorRoom / dirY < reach) {
+                reach = Math.max(120f * s, floorRoom / dirY);
+                floored = true;
+            }
+            gx = pvX + dirX * 62f * s;
+            gy = pvY + dirY * 62f * s;
+            drawArm(c, shX - 6f * s, shY + 2f * s, gx - dirX * 22f * s, gy - dirY * 22f * s, s, skinDark, 1f);
+        } else if (arms == ARMS_OAR) {
             float e = smooth(swing);
             float alpha = -2.3f + 2.65f * e;
             dirX = (float) Math.cos(alpha);
@@ -207,7 +282,26 @@ final class DungeonHero {
         drawLeg(c, hipX + 4f * s, hipY, 0, s, skin, SHORTS, 1f);
 
         // Oar before the head and the near arm, so the hands close over the shaft.
-        if (arms == ARMS_OAR || arms == ARMS_POSE) {
+        if (weapon) {
+            if (swinger != null) {
+                swinger.trail(c, pvX, pvY, wAng, reach, s, floored, t, footY + 4f * s, weaponCeiling);
+            }
+            float tx = pvX + dirX * reach;
+            float ty = pvY + dirY * reach;
+            float bx = gx - dirX * 36f * s;
+            float by = gy - dirY * 36f * s;
+            line(c, bx, by, tx, ty, 9f * s, WOOD);
+            float bl = Math.min(64f * s, reach * 0.34f);
+            float b0x = tx - dirX * bl;
+            float b0y = ty - dirY * bl;
+            line(c, b0x, b0y, tx, ty, 28f * s, BLADE);
+            line(c, b0x + dirX * 10f * s, b0y + dirY * 10f * s, tx - dirX * 4f * s, ty - dirY * 4f * s, 7f * s,
+                    0xFFE9FFFB);
+            // A red grip band, so the weapon reads as a held thing at a glance.
+            line(c, gx - dirX * 30f * s, gy - dirY * 30f * s, gx + dirX * 8f * s, gy + dirY * 8f * s, 12f * s, BAND);
+            bladeX = tx - dirX * bl * 0.45f;
+            bladeY = ty - dirY * bl * 0.45f;
+        } else if (arms == ARMS_OAR || arms == ARMS_POSE) {
             float bx = gx - dirX * 46f * s;
             float by = gy - dirY * 46f * s;
             float tx = gx + dirX * 176f * s;
@@ -224,7 +318,23 @@ final class DungeonHero {
 
         drawHead(c, hx, hy, s, skin, mouth, run, t);
 
-        if (arms == ARMS_OAR) {
+        if (weapon) {
+            drawArm(c, shX + 4f * s, shY + 4f * s, gx, gy, s, skin, 1f);
+            handX = gx;
+            handY = gy;
+            float kfx = hipX + 4f * s + fx[0] + 16f * s;
+            float kfy = hipY + fy[0];
+            if (kickWhoosh > 0.02f) {
+                // Speed lines streaming back from the kicking foot.
+                int al = (int) (Math.min(1f, kickWhoosh) * 230f);
+                for (int k = 0; k < 3; k++) {
+                    float oy = (k - 1) * 14f * s;
+                    float len = (k == 1 ? 90f : 60f) * s * kickWhoosh;
+                    line(c, kfx - 34f * s, kfy + oy, kfx - 34f * s - len, kfy + oy + 6f * s, 6f * s,
+                            (al << 24) | 0xFFFFFF);
+                }
+            }
+        } else if (arms == ARMS_OAR) {
             drawArm(c, shX + 4f * s, shY + 4f * s, gx, gy, s, skin, 1f);
             handX = gx;
             handY = gy;

@@ -11,21 +11,25 @@ import android.graphics.Shader;
 
 /**
  * Chapter 2, WAKE THE BEAST: inside the dead warship. Wedge has wired a crew exercise frame to the
- * reactor, so you row it awake.
+ * reactor, so you row it awake - while Varrak boarders pour through the breached hatch on the right
+ * and walk at the conduit to cut it.
  *
- * <p>You are big on the frame at the left (the stroke is the story here), Wedge watches from its
- * console, and the reactor ring fills the right of the chamber. Every catch flashes the flywheel
- * housing at your feet, and every stroke sends a pulse of light down the fat conduit into the ring, which swells and brightens; the plasma spins
- * faster as the charge climbs; each eighth of charge brings another section of the ship online and
- * the chamber lights come up with it. Varrak boarders cut through the hatch on the right - feed the
- * turret - and the reactor stalls twice and needs a kick.
+ * <p>The action loop: every catch sends a pulse of light down the conduit into the ring, and half way
+ * through the drive the reactor <b>zaps the nearest boarder</b> with a bolt of lightning from its core.
+ * A typical stroke fries one and throws it back across the room; a weak one only stuns it; a big one
+ * chains to a second. A boarder that reaches the conduit cuts it - sparks, lost charge, a scratched
+ * hull - until it is zapped. A shielded brute comes through the hatch four times (hold the power to
+ * charge the big zap), and the reactor stalls three times and needs three hard kicks.
  */
 final class StarshipReactor extends StarshipScene {
 
     private static final int EV_DOOR = 1;
     private static final int EV_STALL = 2;
-    private static final float[] DOOR_AT = {0.19f, 0.62f, 0.84f};
-    private static final float[] STALL_AT = {0.34f, 0.74f};
+    private static final float[] DOOR_AT = {0.14f, 0.40f, 0.66f, 0.86f};
+    private static final float[] STALL_AT = {0.27f, 0.55f, 0.78f};
+    private static final String[] ZAP_WORDS = {"ZAP!", "FRIED!", "CRISPY!", "BZZT!", "ZORCH!", "SIZZLE!"};
+    private static final float[] HUD_W = {0.08f, 0.13f, 0.14f, 0.12f, 0.14f, 0.13f, 0.14f, 0.12f};
+    private static final float[] HUD_H = {0.55f, 0.8f, 0.9f, 1f, 1f, 0.9f, 0.75f, 0.5f};
 
     private Bitmap back;
     private float ringX;
@@ -38,19 +42,21 @@ final class StarshipReactor extends StarshipScene {
     private float doorX;
     private float doorY;
     private float doorR;
-    private float turretX;
-    private float turretY;
     private float aiX;
     private float aiY;
     private float aiS;
     private float heroS;
     private float flyR;
-    private float lastDrive;
+    private float footY;
+    private float hackX;
+    private float cutX;
+    private float cutY;
     private double catchAt = -10;
     private final float[] cable = new float[40];
     private final float[] cableLines = new float[19 * 4];
     private final float[] strips = new float[40];
     private final float[] bolt = new float[64];
+    private final float[] zapBuf = new float[12 * 4 * 2];
     private double boltAt;
 
     /* simulation */
@@ -63,11 +69,61 @@ final class StarshipReactor extends StarshipScene {
     private int stallNext;
     private final float[] pulseT = new float[6];
     private int pulseNext;
-    private double breachAt = -100;
-    private boolean breachOk;
     private double flareAt = -100;
     private boolean hot;
     private double kickAt = -100;
+    private float coreFlash;
+    private float zoomKick;
+    private boolean wasPlay;
+    private double nextSpawn;
+    private double nextSteam;
+    private double nextSpark;
+    private int kills;
+    private int combo;
+    private double lastKillAt = -100;
+    private double cutSaidAt = -100;
+    private double lastCutAt = -100;
+
+    /* boarders: 0 off, 1 walking, 2 cutting the conduit, 3 thrown by a zap */
+    private static final int BN = 7;
+    private final int[] bState = new int[BN];
+    private final boolean[] bBrute = new boolean[BN];
+    private final float[] bX = new float[BN];
+    private final float[] bLift = new float[BN];
+    private final float[] bVx = new float[BN];
+    private final float[] bVy = new float[BN];
+    private final float[] bRot = new float[BN];
+    private final float[] bVr = new float[BN];
+    private final float[] bHp = new float[BN];
+    private final float[] bFlash = new float[BN];
+    private final float[] bStun = new float[BN];
+    private final float[] bT = new float[BN];
+    private final float[] bScale = new float[BN];
+    private final float[] bPh = new float[BN];
+    private final float[] bCut = new float[BN];
+    private final float[] bSmoke = new float[BN];
+
+    /* the brute's challenge */
+    private int brute = -1;
+    private float shieldHit;
+    private int shieldHits;
+    private double punchAt = -100;
+    private boolean punched;
+    private double megaAt = -100;
+
+    /* zaps: a lightning bolt that lives for a moment, re-rolled as it crackles */
+    private static final int ZN = 5;
+    private final boolean[] zOn = new boolean[ZN];
+    private final float[] zAge = new float[ZN];
+    private final float[] zLen = new float[ZN];
+    private final float[] zX0 = new float[ZN];
+    private final float[] zY0 = new float[ZN];
+    private final float[] zX1 = new float[ZN];
+    private final float[] zY1 = new float[ZN];
+    private final float[] zK = new float[ZN];
+    private final int[] zSeed = new int[ZN];
+    private int zNext;
+    private int seedTick;
 
     StarshipReactor(StarshipGame g) {
         super(g);
@@ -89,11 +145,10 @@ final class StarshipReactor extends StarshipScene {
         doorX = w * 0.935f;
         doorY = h * 0.63f;
         doorR = 120f * u;
-        turretX = w * 0.90f;
-        turretY = h * 0.33f;
         aiX = w * 0.11f;
         aiY = h * 0.60f;
         aiS = 2.6f * u;
+        footY = h * 0.86f;
         // The conduit: out of the flywheel housing, down across the floor, up into the ring.
         float x0 = flyX + flyR * 0.8f;
         float y0 = flyY + flyR * 0.4f;
@@ -115,6 +170,10 @@ final class StarshipReactor extends StarshipScene {
             cableLines[i * 4 + 2] = cable[i * 2 + 2];
             cableLines[i * 4 + 3] = cable[i * 2 + 3];
         }
+        // Where a boarder stands to cut the conduit, and the spot it cuts.
+        cutX = cable[16 * 2];
+        cutY = cable[16 * 2 + 1] - 14 * u;
+        hackX = cutX + 70 * u;
         // Wall light strips: a row high on the left wall, a short one right of the ring.
         for (int i = 0; i < 10; i++) {
             boolean left = i < 5;
@@ -135,6 +194,7 @@ final class StarshipReactor extends StarshipScene {
 
     @Override
     void enter(float prog) {
+        double now = g.now();
         // Resumed part-way: assume the work was done at a typical pace.
         charge = Math.min(100f, prog * 100f / 0.9f);
         sections = Math.min(8, (int) (charge / 12.5f));
@@ -147,22 +207,50 @@ final class StarshipReactor extends StarshipScene {
         while (stallNext < STALL_AT.length && STALL_AT[stallNext] < prog) {
             stallNext++;
         }
-        breachAt = -100;
         flareAt = -100;
         for (int i = 0; i < pulseT.length; i++) {
             pulseT[i] = -1;
         }
+        for (int i = 0; i < BN; i++) {
+            bState[i] = 0;
+        }
+        for (int i = 0; i < ZN; i++) {
+            zOn[i] = false;
+        }
+        brute = -1;
+        punchAt = -100;
+        megaAt = -100;
+        kills = 0;
+        combo = 0;
+        lastKillAt = -100;
+        // One already through the hatch and walking, so the first stroke has a target.
+        int b = spawnBoarder(false);
+        if (b >= 0) {
+            bX[b] = doorX - 200 * u;
+        }
+        nextSpawn = now + 2.5;
+        nextSteam = now + 4;
+        nextSpark = now + 6;
+        wasPlay = false;
     }
+
+    /* ================================================================ simulation ===== */
 
     @Override
     void step(float dt, float prog) {
         double now = g.now();
         float d = g.drive();
         push += (d - push) * Math.min(1f, dt * (d > push ? 9f : 2.5f));
-        if (d > 0.12f && lastDrive <= 0.12f) {
-            catchAt = now;
+        boolean play = g.inPlay();
+        if (play && !wasPlay) {
+            nextSpawn = now + 2.5;
+            nextSteam = now + 4;
+            nextSpark = now + 6;
         }
-        lastDrive = d;
+        wasPlay = play;
+        coreFlash = Math.max(0f, coreFlash - dt * 3f);
+        zoomKick = Math.max(0f, zoomKick - dt * 4f);
+        shieldHit = Math.max(0f, shieldHit - dt * 4f);
         boolean rowing = now - g.lastStrokeAt < 5;
         if (!rowing) {
             charge = Math.max(0f, charge - dt * 0.05f);
@@ -173,7 +261,7 @@ final class StarshipReactor extends StarshipScene {
         wheel += dt * g.boatSpeed() * 220f;
         for (int i = 0; i < pulseT.length; i++) {
             if (pulseT[i] >= 0) {
-                pulseT[i] += dt / 0.9f;
+                pulseT[i] += dt / 0.45f;
                 if (pulseT[i] > 1f) {
                     pulseT[i] = -1;
                 }
@@ -182,17 +270,22 @@ final class StarshipReactor extends StarshipScene {
         int lit = Math.min(8, (int) (charge / 12.5f));
         if (lit > sections) {
             sections = lit;
-            if (g.inPlay()) {
+            if (play) {
                 g.sayNext(StarshipLines.EV_D, StarshipGame.PR_EVENT);
-                g.addScore(40, w * 0.86f, h * 0.30f);
+                g.addScore(40, ringX, ringY - ringR * 0.5f);
                 flareAt = now;
             }
         }
         // Challenges.
         if (doorNext < DOOR_AT.length && prog >= DOOR_AT[doorNext]) {
-            if (g.startEvent(EV_DOOR, "BOARDERS AT THE HATCH", 12f, 0.6f, StarshipGame.EV_AVG, 0,
+            if (g.startEvent(EV_DOOR, "BRUTE AT THE HATCH", 12f, 0.6f, StarshipGame.EV_AVG, 0,
                     StarshipLines.WARN, StarshipLines.OK, StarshipLines.FAIL)) {
                 doorNext++;
+                brute = spawnBoarder(true);
+                shieldHits = 0;
+                punched = false;
+                punchAt = -100;
+                g.pop("BRUTE!", doorX - 160 * u, h * 0.46f, 0xFFFF5A40, 44f);
             } else if (!g.decisionActive() && !g.eventActive()) {
                 doorNext++;
             }
@@ -205,19 +298,39 @@ final class StarshipReactor extends StarshipScene {
                 stallNext++;
             }
         }
-        // Torch sparks while they cut.
-        if (g.eventId() == EV_DOOR) {
-            double a = Math.toRadians(-90 + 360 * g.eventFrac());
-            float sx = doorX + (float) Math.cos(a) * doorR;
-            float sy = doorY + (float) Math.sin(a) * doorR;
-            if (rnd.nextFloat() < 0.7f) {
-                g.fx.spawn(sx, sy, (rnd.nextFloat() - 0.7f) * 260 * u, -rnd.nextFloat() * 200 * u, 0.5f,
-                        2.2f * u, 0xFFFFD080, true);
-            }
-        }
         if (now - boltAt > 0.07) {
             boltAt = now;
             makeBolt();
+            seedTick++;
+        }
+        stepBoarders(dt, now, prog, play);
+        stepBrute(now);
+        for (int i = 0; i < ZN; i++) {
+            if (zOn[i]) {
+                zAge[i] += dt;
+                if (zAge[i] > zLen[i]) {
+                    zOn[i] = false;
+                }
+            }
+        }
+        // The ship complains: steam from the pipes, sparks from the wall panels.
+        if (play && now >= nextSteam) {
+            nextSteam = now + 4 + rnd.nextFloat() * 4;
+            int pipe = rnd.nextInt(4);
+            float sx = w * (0.40f + rnd.nextFloat() * 0.10f);
+            float sy = (58 + pipe * 22) * u + pipe * 6 * u;
+            for (int i = 0; i < 12; i++) {
+                g.fx.spawn(sx, sy, (rnd.nextFloat() - 0.5f) * 220 * u, (40 + rnd.nextFloat() * 180) * u,
+                        1.1f, (8 + rnd.nextFloat() * 10) * u, 0x60E8F0F8, false);
+            }
+        }
+        if (play && now >= nextSpark) {
+            nextSpark = now + 5 + rnd.nextFloat() * 5;
+            int i = rnd.nextInt(5);
+            float px = w * (0.03f + i * 0.065f) + (i % 2) * 10 * u + 35 * u;
+            float py = h * (0.25f + (i % 3) * 0.05f) + 20 * u;
+            g.sparks(px, py, 14, 320 * u, 0xFFFFD080);
+            g.flash(px, py, 50 * u, 0.15f, 0xFFFFD080);
         }
     }
 
@@ -241,6 +354,310 @@ final class StarshipReactor extends StarshipScene {
         }
     }
 
+    /* ---------------------------------------------------------------- boarders ----- */
+
+    private int spawnBoarder(boolean isBrute) {
+        int idx = -1;
+        for (int i = 0; i < BN; i++) {
+            if (bState[i] == 0) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0) {
+            return -1;
+        }
+        bState[idx] = 1;
+        bBrute[idx] = isBrute;
+        bX[idx] = doorX - 30 * u;
+        bLift[idx] = 0;
+        bVx[idx] = 0;
+        bVy[idx] = 0;
+        bRot[idx] = 0;
+        bVr[idx] = 0;
+        bHp[idx] = isBrute ? 99f : g.ng() > 0 ? 1.05f : 0.8f;
+        bFlash[idx] = 0;
+        bStun[idx] = 0;
+        bT[idx] = 0;
+        bScale[idx] = isBrute ? 1.55f : 1f;
+        bPh[idx] = rnd.nextFloat() * 6f;
+        bCut[idx] = 0;
+        bSmoke[idx] = 0;
+        g.flash(doorX, doorY, doorR * 1.1f, 0.3f, 0xFFFF5A30);
+        return idx;
+    }
+
+    private void stepBoarders(float dt, double now, float prog, boolean play) {
+        int walking = 0;
+        for (int i = 0; i < BN; i++) {
+            if ((bState[i] == 1 || bState[i] == 2) && !bBrute[i]) {
+                walking++;
+            }
+        }
+        int max = (prog < 0.5f ? 3 : 4) + Math.min(1, g.ng());
+        if (brute >= 0) {
+            max = 2;
+        }
+        if (play && now >= nextSpawn && walking < max) {
+            spawnBoarder(false);
+            nextSpawn = now + lerp(3.6f, 2.6f, prog) + rnd.nextFloat() * 1.0f;
+        }
+        if (play && walking == 0 && brute < 0 && nextSpawn > now + 0.8) {
+            nextSpawn = now + 0.8;
+        }
+        float walk = (95f + 8f * Math.min(2, g.ng())) * u;
+        for (int i = 0; i < BN; i++) {
+            if (bState[i] == 0) {
+                continue;
+            }
+            bT[i] += dt;
+            bFlash[i] = Math.max(0f, bFlash[i] - dt);
+            if (bState[i] == 1) {
+                if (bStun[i] > 0) {
+                    bStun[i] -= dt;
+                    bX[i] += bVx[i] * dt;
+                    bVx[i] *= (float) Math.exp(-dt * 6);
+                } else if (!bBrute[i] || punchAt < 0) {
+                    bX[i] -= (bBrute[i] ? 36f * u : walk) * dt;
+                }
+                bX[i] = Math.min(bX[i], doorX - 20 * u);
+                float stop = bBrute[i] ? hackX + 80 * u : hackX;
+                if (bX[i] <= stop) {
+                    bX[i] = stop;
+                    if (!bBrute[i]) {
+                        bState[i] = 2;
+                        bCut[i] = 0.6f;
+                        if (now - cutSaidAt > 14 && play) {
+                            cutSaidAt = now;
+                            g.pop("CUTTING!", hackX, h * 0.55f, 0xFFFF5A40, 34f);
+                            g.sayAction(StarshipLines.BIG_HIT, 12);
+                        }
+                    }
+                }
+            } else if (bState[i] == 2) {
+                // At the conduit with a cutter: sparks, lost charge, a scratched hull.
+                if (rnd.nextFloat() < dt * 20f) {
+                    g.fx.spawn(cutX, cutY, (rnd.nextFloat() - 0.6f) * 320 * u, -rnd.nextFloat() * 260 * u, 0.45f,
+                            2.4f * u, 0xFFFFD080, true);
+                }
+                bCut[i] += dt;
+                if (bCut[i] >= 1.2f && play) {
+                    bCut[i] -= 1.2f;
+                    charge = Math.max(0f, charge - 1.5f);
+                    g.damage(0.5f);
+                    g.shake.kick(3 * u);
+                    g.sparks(cutX, cutY, 14, 380 * u, 0xFFFFD080);
+                    lastCutAt = now;
+                }
+            } else {
+                // Thrown by a zap: across the room, a bounce, then smoke.
+                bX[i] += bVx[i] * dt;
+                bLift[i] += bVy[i] * dt;
+                bVy[i] += 1500f * u * dt;
+                bRot[i] += bVr[i] * dt;
+                bVx[i] *= (float) Math.exp(-dt * (bLift[i] >= 0 ? 4f : 0.3f));
+                if (bLift[i] >= 0 && bVy[i] > 0) {
+                    bLift[i] = 0;
+                    if (bVy[i] > 300 * u) {
+                        bVy[i] = -bVy[i] * 0.3f;
+                        bVr[i] *= 0.4f;
+                        g.fx.spawn(bX[i], footY, 0, -60 * u, 0.6f, 10 * u, 0x60404850, false);
+                    } else {
+                        bVy[i] = 0;
+                        bVr[i] = 0;
+                    }
+                }
+                bSmoke[i] -= dt;
+                if (bSmoke[i] <= 0) {
+                    bSmoke[i] = 0.1f;
+                    g.fx.spawn(bX[i], footY + bLift[i] - 50 * u * bScale[i], (rnd.nextFloat() - 0.5f) * 30 * u,
+                            -70 * u, 0.9f, 8 * u, 0x60303438, false);
+                }
+                if (bT[i] > 1.7f || bX[i] > w + 200 * u) {
+                    bState[i] = 0;
+                }
+            }
+        }
+    }
+
+    private void stepBrute(double now) {
+        if (brute < 0 || !bBrute[brute] || bState[brute] == 0) {
+            return;
+        }
+        if (bState[brute] == 3) {
+            if (bT[brute] > 1.6f) {
+                brute = -1;
+            }
+            return;
+        }
+        if (punchAt > 0) {
+            double t = now - punchAt;
+            if (t < 0.35) {
+                // The lunge at the conduit.
+                bX[brute] = lerp(bX[brute], hackX + 40 * u, 0.25f);
+            } else if (!punched) {
+                punched = true;
+                g.boom(cutX, cutY, 50 * u, 0xFF2A3440);
+                g.sparks(cutX, cutY, 24, 520 * u, 0xFFFFD080);
+                charge = Math.max(0f, charge - 4f);
+                g.damage(4f);
+                g.shake.kick(16 * u);
+                g.hitStop = 0.1f;
+                lastCutAt = now;
+            } else if (t > 1.0) {
+                // Then the reactor has its say.
+                zap(ringX, ringY, chestX(brute), chestY(brute), 1.6f, 0.35f);
+                killBoarder(brute, 1.6f);
+                punchAt = -100;
+            }
+        }
+        if (megaAt > 0 && now - megaAt > 0.45 && bState[brute] != 3) {
+            g.boom(chestX(brute), chestY(brute), 95 * u, 0xFF5A2A1E);
+            for (int i = 0; i < 16; i++) {
+                g.fx.spawn(chestX(brute) - 60 * u, chestY(brute), -(150 + rnd.nextFloat() * 400) * u,
+                        (rnd.nextFloat() - 0.6f) * 500 * u, 0.8f, (3 + rnd.nextFloat() * 4) * u, 0xFFFF9A50, true);
+            }
+            killBoarder(brute, 2f);
+            g.pop("MEGA ZAP!", chestX(brute), h * 0.42f, 0xFF8FF4FF, 46f);
+            megaAt = -100;
+        }
+    }
+
+    float chestX(int i) {
+        return bX[i] - 6 * u * bScale[i];
+    }
+
+    float chestY(int i) {
+        return footY + bLift[i] - 105 * u * bScale[i];
+    }
+
+    /** Cutters first, then whoever is nearest the conduit, the brute last; -1 if nobody is in the room. */
+    private int zapTarget(int exclude) {
+        int best = -1;
+        float bestScore = 1e9f;
+        for (int i = 0; i < BN; i++) {
+            if (i == exclude || (bState[i] != 1 && bState[i] != 2) || bX[i] > w - 10 * u) {
+                continue;
+            }
+            float s = bX[i] - (bState[i] == 2 ? 10000f : 0f) + (bBrute[i] ? 20000f : 0f);
+            if (s < bestScore) {
+                bestScore = s;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    @Override
+    void onCatch() {
+        catchAt = g.now();
+        pulseT[pulseNext] = 0;
+        pulseNext = (pulseNext + 1) % pulseT.length;
+    }
+
+    @Override
+    void onFire(float k) {
+        double now = g.now();
+        coreFlash = 1f;
+        zoomKick = Math.min(1.4f, 0.6f + 0.5f * k);
+        boolean stalled = g.eventId() == EV_STALL;
+        int t = zapTarget(-1);
+        if (t < 0) {
+            // Nobody in the room: the bolt cracks into the hatch frame, and the next one comes sooner.
+            float tx = doorX - doorR * 0.85f;
+            float ty = doorY + (rnd.nextFloat() - 0.5f) * doorR;
+            zap(ringX, ringY, tx, ty, k * (stalled ? 0.6f : 1f), 0.22f);
+            g.sparks(tx, ty, 10, 380 * u, 0xFFBFF8FF);
+            nextSpawn = Math.min(nextSpawn, now + 0.8);
+            return;
+        }
+        zap(ringX, ringY, chestX(t), chestY(t), k, 0.22f);
+        hitBoarder(t, k);
+        if (k >= 1.25f) {
+            int t2 = zapTarget(t);
+            if (t2 >= 0) {
+                zap(chestX(t), chestY(t), chestX(t2), chestY(t2), k * 0.75f, 0.24f);
+                hitBoarder(t2, k * 0.75f);
+            }
+        }
+    }
+
+    private void zap(float x0, float y0, float x1, float y1, float k, float len) {
+        int i = zNext;
+        zNext = (zNext + 1) % ZN;
+        zOn[i] = true;
+        zAge[i] = 0;
+        zLen[i] = len;
+        zX0[i] = x0;
+        zY0[i] = y0;
+        zX1[i] = x1;
+        zY1[i] = y1;
+        zK[i] = k;
+        zSeed[i] = rnd.nextInt(1000);
+        g.flash(x1, y1, (60 + 40 * Math.min(1.6f, k)) * u, 0.18f, 0xFFBFF8FF);
+    }
+
+    private void hitBoarder(int t, float k) {
+        float x = chestX(t);
+        float y = chestY(t);
+        if (bBrute[t]) {
+            // The shield takes it - for now.
+            bFlash[t] = 0.12f;
+            shieldHit = 1f;
+            shieldHits++;
+            bStun[t] = 0.25f;
+            g.sparks(x - 70 * u, y, 14, 420 * u, 0xFFFFB070);
+            return;
+        }
+        bHp[t] -= k;
+        if (bHp[t] <= 0f) {
+            killBoarder(t, k);
+            return;
+        }
+        bFlash[t] = 0.15f;
+        bStun[t] = 0.8f;
+        bVx[t] = 260f * u * k;
+        if (bState[t] == 2) {
+            bState[t] = 1;
+        }
+        g.sparks(x, y, 10, 380 * u, 0xFFBFF8FF);
+        g.pop("STUNNED", x, y - 110 * u, 0xFFBFF8FF, 26f);
+    }
+
+    private void killBoarder(int t, float k) {
+        double now = g.now();
+        float kk = Math.min(1.6f, k);
+        float x = chestX(t);
+        float y = chestY(t);
+        bState[t] = 3;
+        bT[t] = 0;
+        bVx[t] = (300 + 200 * kk) * u * (bBrute[t] ? 0.6f : 1f);
+        bVy[t] = -(420 + 220 * kk) * u * (bBrute[t] ? 0.7f : 1f);
+        bVr[t] = 260 + rnd.nextFloat() * 300;
+        bFlash[t] = 0.2f;
+        bSmoke[t] = 0;
+        g.ring(x, y, 120 * u, 0.35f, 1f, 0xFF8FF4FF);
+        g.sparks(x, y, 18, 520 * u, 0xFFDFFFFF);
+        g.shake.kick((3 + 3 * kk) * u);
+        kills++;
+        if (bBrute[t]) {
+            return;
+        }
+        combo = now - lastKillAt < 4.5 ? combo + 1 : 1;
+        lastKillAt = now;
+        boolean heavy = k >= 1.3f;
+        float py = Math.min(y - 120 * u, h * 0.62f);
+        g.addScore(heavy ? 35 : 25, x, py + 46 * u);
+        g.pop(ZAP_WORDS[rnd.nextInt(ZAP_WORDS.length)], x, py, heavy ? 0xFFFFFFFF : 0xFF8FF4FF, heavy ? 38f : 32f);
+        g.hitStop = Math.max(g.hitStop, 0.05f);
+        if (combo >= 3) {
+            g.addScore(Math.min(50, 10 * combo), -1, 0);
+        }
+        if (rnd.nextInt(3) == 0) {
+            g.sayAction(StarshipLines.HIT, 16);
+        }
+    }
+
     @Override
     void onStroke(double watts, double k) {
         float add = (float) (0.78 * Math.min(1.8, k));
@@ -252,34 +669,41 @@ final class StarshipReactor extends StarshipScene {
             }
         }
         charge = Math.min(100f, charge + add);
-        pulseT[pulseNext] = 0;
-        pulseNext = (pulseNext + 1) % pulseT.length;
     }
 
     @Override
     void onEvent(int id, boolean ok) {
         if (id == EV_DOOR) {
-            breachAt = g.now();
-            breachOk = ok;
-            g.shake.kick((ok ? 10 : 16) * u);
             if (ok) {
-                g.addScore(100, doorX - 120 * u, doorY - 160 * u);
-                for (int i = 0; i < 20; i++) {
-                    g.fx.spawn(doorX, doorY, (rnd.nextFloat() - 0.5f) * 700 * u, (rnd.nextFloat() - 0.6f) * 600 * u,
-                            0.8f, 3 * u, 0xFFBFFBFF, true);
+                // The big zap: three bolts at once, and the shield goes.
+                g.addScore(100, doorX - 200 * u, h * 0.40f);
+                if (brute >= 0 && bState[brute] != 0 && bState[brute] != 3) {
+                    megaAt = g.now();
+                    for (int i = 0; i < 3; i++) {
+                        zap(ringX, ringY, chestX(brute) + (i - 1) * 30 * u, chestY(brute) + (i - 1) * 40 * u, 2f, 0.5f);
+                    }
+                    coreFlash = 1f;
+                    zoomKick = 1.6f;
+                    g.shake.kick(12 * u);
                 }
             } else {
-                g.damage(4f);
-                charge = Math.max(0f, charge - 3f);
-                g.addScore(10, doorX - 120 * u, doorY - 160 * u);
+                g.addScore(10, doorX - 200 * u, h * 0.40f);
+                if (brute >= 0 && bState[brute] != 0 && bState[brute] != 3) {
+                    punchAt = g.now();
+                    punched = false;
+                } else {
+                    g.damage(4f);
+                    charge = Math.max(0f, charge - 3f);
+                }
             }
         } else if (id == EV_STALL) {
             if (ok) {
                 flareAt = g.now();
-                g.addScore(100, ringX, ringY - ringR - 10 * u);
+                g.addScore(100, ringX, ringY - ringR * 0.5f);
+                g.ring(ringX, ringY, ringR * 1.2f, 0.5f, 1f, 0xFF8FF4FF);
             } else {
                 charge = Math.max(0f, charge - 5f);
-                g.addScore(10, ringX, ringY - ringR - 10 * u);
+                g.addScore(10, ringX, ringY - ringR * 0.5f);
             }
         }
     }
@@ -316,27 +740,40 @@ final class StarshipReactor extends StarshipScene {
         boolean stalled = g.eventId() == EV_STALL;
         float flare = (float) Math.max(0, 1 - (now - flareAt) / 1.2);
         float kick = (float) Math.max(0, 1 - (now - kickAt) / 0.5);
+        float sway = (float) Math.sin(now * 0.6) * 3f * u;
         c.save();
-        c.translate(g.shake.dx, g.shake.dy);
+        c.translate(g.shake.dx + sway, g.shake.dy);
+        // The room lurches toward the reactor on every zap: the backdrop only, so nothing drifts off
+        // the particles drawn over it.
+        c.save();
+        float zoom = 1f + 0.014f * zoomKick;
+        c.scale(zoom, zoom, ringX, ringY);
         // The chamber, lit by how much of the ship is awake.
-        int level = 5 + Math.round(sections * 1.4f + push * 1.5f + flare * 3f);
+        int level = 5 + Math.round(sections * 1.4f + push * 1.5f + flare * 3f + coreFlash * 2f);
+        if (now - lastCutAt < 0.25) {
+            level -= 3;
+        }
         bp.setColorFilter(dim(level));
         c.drawBitmap(back, 0, 0, bp);
         bp.setColorFilter(null);
         drawStrips(c, now);
         drawRing(c, now, c01, stalled, flare, kick);
         drawCable(c);
+        c.restore();
         drawDoor(c, now);
-        drawTurret(c, now);
+        drawBoarders(c, now);
+        drawZaps(c, stalled);
         drawFrame(c, now);
         c.restore();
     }
 
     private void drawStrips(Canvas c, double now) {
         int on = Math.min(10, Math.round(sections * 1.25f));
+        // A cut to the conduit makes the lights stutter.
+        boolean stutter = now - lastCutAt < 0.4 && ((int) (now * 25) & 1) == 0;
         p.setStyle(Paint.Style.FILL);
         for (int i = 0; i < 10; i++) {
-            boolean lit = i < on;
+            boolean lit = i < on && !stutter;
             p.setColor(lit ? 0xFFBFF6FF : 0xFF1A222C);
             c.drawRect(strips[i * 4], strips[i * 4 + 1], strips[i * 4 + 2], strips[i * 4 + 3], p);
             if (lit && i % 2 == 0) {
@@ -346,16 +783,16 @@ final class StarshipReactor extends StarshipScene {
     }
 
     private void drawRing(Canvas c, double now, float c01, boolean stalled, float flare, float kick) {
-        float pump = 1f + 0.05f * push + 0.04f * flare + 0.03f * kick;
+        float pump = 1f + 0.05f * push + 0.04f * flare + 0.03f * kick + 0.03f * coreFlash;
         float rx = ringR * 0.80f * 0.92f * pump;
         float ry = ringR * 0.80f * pump;
         int hue = stalled ? 0xFF5A3A : 0x6FF0FF;
         // The core.
-        float core = (50 + 150 * c01 + 70 * push + 120 * flare) * u;
-        Fx.glow(c, ringX, ringY, core * 1.6f, ((int) (60 + 120 * Math.min(1f, c01 + flare)) << 24) | hue);
+        float core = (50 + 150 * c01 + 70 * push + 120 * flare + 90 * coreFlash) * u;
+        Fx.glow(c, ringX, ringY, core * 1.6f, ((int) (60 + 120 * Math.min(1f, c01 + flare + coreFlash)) << 24) | hue);
         p.setStyle(Paint.Style.FILL);
-        p.setColor(((int) (120 + 135 * Math.min(1f, c01 + push * 0.3f)) << 24) | 0xE8FFFF);
-        c.drawCircle(ringX, ringY, (14 + 40 * c01 + 14 * push) * u, p);
+        p.setColor(((int) (120 + 135 * Math.min(1f, c01 + push * 0.3f + coreFlash)) << 24) | 0xE8FFFF);
+        c.drawCircle(ringX, ringY, (14 + 40 * c01 + 14 * push + 16 * coreFlash) * u, p);
         // Plasma in the ring's channel: a broad glow band and a hot core line.
         sp.setStyle(Paint.Style.STROKE);
         sp.setColor(((int) (60 + 150 * Math.min(1f, c01 + 0.4f * push)) << 24) | hue);
@@ -387,7 +824,7 @@ final class StarshipReactor extends StarshipScene {
     }
 
     private void drawCable(Canvas c) {
-        // The conduit's core glows with the charge, and flashes along its length on the drive.
+        // The conduit's core glows with the charge, and a pulse runs along it from every catch.
         float c01 = charge / 100f;
         sp.setColor(((int) (70 + 120 * Math.min(1f, c01 + 0.5f * push)) << 24) | 0x6FF0FF);
         sp.setStrokeWidth((5 + 5 * push) * u);
@@ -399,7 +836,7 @@ final class StarshipReactor extends StarshipScene {
                 continue;
             }
             for (int k = 0; k < 3; k++) {
-                float tt = t - k * 0.05f;
+                float tt = t - k * 0.06f;
                 if (tt < 0) {
                     continue;
                 }
@@ -409,99 +846,148 @@ final class StarshipReactor extends StarshipScene {
                 float x = lerp(cable[j * 2], cable[j * 2 + 2], r);
                 float y = lerp(cable[j * 2 + 1], cable[j * 2 + 3], r);
                 if (k == 0) {
-                    Fx.glow(c, x, y, 70 * u, 0xD06FF0FF);
+                    Fx.glow(c, x, y, 80 * u, 0xD06FF0FF);
                 }
                 p.setColor(k == 0 ? 0xFFFFFFFF : 0xC0BFF6FF);
-                c.drawCircle(x, y, (13 - k * 3) * u, p);
+                c.drawCircle(x, y, (15 - k * 3) * u, p);
             }
         }
     }
 
     private void drawDoor(Canvas c, double now) {
-        boolean cutting = g.eventId() == EV_DOOR;
-        double since = now - breachAt;
-        if (cutting) {
-            float f = g.eventFrac();
-            Fx.glow(c, doorX, doorY, doorR * 1.3f, ((int) (40 + 90 * f) << 24) | 0xFF5A20);
-            sp.setColor(0xFFFFB050);
-            sp.setStrokeWidth(5 * u);
-            rf.set(doorX - doorR, doorY - doorR, doorX + doorR, doorY + doorR);
-            c.drawArc(rf, -90, 360 * f, false, sp);
-            double a = Math.toRadians(-90 + 360 * f);
-            Fx.glow(c, doorX + (float) Math.cos(a) * doorR, doorY + (float) Math.sin(a) * doorR, 30 * u, 0xF0FFE0A0);
-        } else if (since >= 0 && since < 6) {
-            // The hatch is open: the plate on the floor, red light beyond.
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(0xFF1A0606);
-            c.drawCircle(doorX, doorY, doorR * 0.92f, p);
-            Fx.glow(c, doorX, doorY, doorR, 0x80FF3020);
-            if (since < 4.5) {
-                float fall = (float) Math.min(1.0, since / 0.4);
-                c.save();
-                c.rotate(-80 * fall, doorX - doorR, doorY + doorR);
-                p.setColor(0xFF3A444F);
-                rf.set(doorX - doorR * 0.9f, doorY - doorR * 0.9f, doorX + doorR * 0.9f, doorY + doorR * 0.9f);
-                c.drawRoundRect(rf, 20 * u, 20 * u, p);
-                c.restore();
+        // The hatch is breached: the plate lies on the floor, red light beyond, and they keep coming.
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xFF1A0606);
+        c.drawCircle(doorX, doorY, doorR * 0.92f, p);
+        float throb = 0.7f + 0.3f * (float) Math.sin(now * 3.0);
+        Fx.glow(c, doorX, doorY, doorR * (1.0f + 0.15f * throb), ((int) (110 * throb) << 24) | 0xFF3020);
+        p.setColor(0xFF3A444F);
+        rf.set(doorX - doorR * 1.7f, footY - 10 * u, doorX - doorR * 0.3f, footY + 14 * u);
+        c.drawRoundRect(rf, 10 * u, 10 * u, p);
+        sp.setColor(0xFFE0B020);
+        sp.setStrokeWidth(6 * u);
+        c.drawLine(doorX - doorR * 1.4f, footY - 4 * u, doorX - doorR * 0.6f, footY - 4 * u, sp);
+    }
+
+    private void drawBoarders(Canvas c, double now) {
+        for (int i = 0; i < BN; i++) {
+            if (bState[i] == 0) {
+                continue;
             }
-            if (breachOk && since < 0.6) {
-                // The turret's bolt.
-                sp.setColor(0xFFDFFFFF);
-                sp.setStrokeWidth(7 * u);
-                float jx = (rnd.nextFloat() - 0.5f) * 30 * u;
-                c.drawLine(turretX, turretY + 30 * u, (turretX + doorX) / 2 + jx, (turretY + doorY) / 2, sp);
-                c.drawLine((turretX + doorX) / 2 + jx, (turretY + doorY) / 2, doorX, doorY, sp);
-                Fx.glow(c, doorX, doorY, doorR * 1.5f, 0xC0DFFFFF);
-            }
-            if (!breachOk && since < 4.0) {
-                // Two boarders step in; at 2.6 s the airlock takes them back out.
-                float out = since > 2.6 ? (float) ((since - 2.6) / 0.6) : 0f;
-                for (int i = 0; i < 2; i++) {
-                    float step = (float) Math.min(1.0, since / 1.2);
-                    float bx = doorX - (60 + 110 * step) * u - i * 90 * u + out * (220 + i * 90) * u;
-                    float sc = 1f - Math.min(1f, out) * 0.8f;
-                    if (sc > 0.15f) {
-                        boarder(c, bx, h * 0.86f, sc, now + i);
-                    }
-                }
+            float s = bScale[i];
+            float k = 150f * u * s;
+            float x = bX[i];
+            float foot = footY + bLift[i];
+            // Stepping out of the hatch: they grow from it over the first half second.
+            float grow = Math.min(1f, 0.55f + bT[i] * 0.9f);
+            int tint = bFlash[i] > 0 ? 1 : bState[i] == 3 ? 2 : 0;
+            float alpha = bState[i] == 3 ? clamp01((1.7f - bT[i]) / 0.5f) : 1f;
+            c.save();
+            c.rotate(bRot[i], x, foot - k * 0.5f);
+            c.scale(grow, grow, x, foot);
+            boolean cutting = bState[i] == 2;
+            boarder(c, x, foot, s, now + bPh[i], bState[i] == 1 && bStun[i] <= 0, cutting, tint, alpha);
+            c.restore();
+            if (bBrute[i] && bState[i] != 3) {
+                drawShield(c, i, now);
             }
         }
     }
 
-    private void boarder(Canvas c, float x, float foot, float s, double t) {
-        float k = 150f * u * s;
-        float walk = (float) Math.sin(t * 9) * 0.12f;
-        sp.setColor(0xFF2A1410);
-        sp.setStrokeWidth(k * 0.09f);
-        c.drawLine(x, foot - k * 0.45f, x - k * (0.15f + walk), foot, sp);
-        c.drawLine(x, foot - k * 0.45f, x + k * (0.15f + walk), foot, sp);
-        c.drawLine(x, foot - k * 0.45f, x - k * 0.25f, foot - k * 0.05f, sp);
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(0xFF5A2A1E);
-        rf.set(x - k * 0.16f, foot - k * 0.85f, x + k * 0.16f, foot - k * 0.40f);
-        c.drawOval(rf, p);
-        p.setColor(0xFF6A3424);
-        c.drawCircle(x - k * 0.04f, foot - k * 0.95f, k * 0.12f, p);
-        p.setColor(0xFFFF6A2A);
-        c.drawCircle(x - k * 0.10f, foot - k * 0.97f, k * 0.03f, p);
-        c.drawCircle(x + k * 0.01f, foot - k * 0.97f, k * 0.03f, p);
-        sp.setColor(0xFF1A1A1E);
-        sp.setStrokeWidth(k * 0.05f);
-        c.drawLine(x - k * 0.30f, foot - k * 0.62f, x + k * 0.05f, foot - k * 0.66f, sp);
+    private void drawShield(Canvas c, int i, double now) {
+        float k = 150f * u * bScale[i];
+        float x = bX[i];
+        float foot = footY + bLift[i];
+        float flick = 0.75f + 0.25f * (float) Math.sin(now * 17);
+        float hit = shieldHit;
+        float cx = x - k * 0.45f;
+        float cy = foot - k * 0.55f;
+        Fx.glow(c, cx, cy, k * 0.7f, ((int) (70 + 120 * hit) << 24) | 0xFF7A3A);
+        sp.setColor(hit > 0.05f ? 0xFFFFFFFF : (((int) (200 * flick) << 24) | 0xFF8A4A));
+        sp.setStrokeWidth((9 + 6 * hit) * u);
+        rf.set(cx - k * 0.32f, cy - k * 0.62f, cx + k * 0.32f, cy + k * 0.58f);
+        c.drawArc(rf, 110, 140, false, sp);
+        sp.setStrokeWidth(3 * u);
+        sp.setColor(((int) (140 * flick) << 24) | 0xFFD0A0);
+        rf.inset(10 * u, 14 * u);
+        c.drawArc(rf, 120, 120, false, sp);
     }
 
-    private void drawTurret(Canvas c, double now) {
-        float aim = g.eventId() == EV_DOOR ? 1f : 0.2f;
+    /**
+     * A Varrak boarder in armour, side view, walking left with a cutter. {@code tint} 0 normal, 1 the
+     * white flash of a zap, 2 charred; {@code alpha} fades a thrown one out.
+     */
+    private void boarder(Canvas c, float x, float foot, float s, double t, boolean walking, boolean cutting,
+                         int tint, float alpha) {
+        float k = 150f * u * s;
+        int a = (int) (255 * alpha) << 24;
+        float stride = walking ? (float) Math.sin(t * 9) * 0.16f : 0f;
+        int dark = tint == 1 ? 0xFFFFFF : tint == 2 ? 0x141210 : 0x3A1610;
+        int body = tint == 1 ? 0xFFFFFF : tint == 2 ? 0x2A2420 : 0xB0522E;
+        int helm = tint == 1 ? 0xFFFFFF : tint == 2 ? 0x221C18 : 0x7A3424;
+        if (tint == 0 && alpha > 0.9f) {
+            Fx.glow(c, x, foot - k * 0.55f, k * 0.75f, 0x40FF5A20);
+        }
+        // Legs.
+        sp.setColor(a | dark);
+        sp.setStrokeWidth(k * 0.11f);
+        c.drawLine(x, foot - k * 0.45f, x - k * (0.15f + stride), foot, sp);
+        c.drawLine(x, foot - k * 0.45f, x + k * (0.15f + stride), foot, sp);
+        // Body.
         p.setStyle(Paint.Style.FILL);
-        p.setColor(0xFF2C343E);
-        c.drawCircle(turretX, turretY, 30 * u, p);
-        sp.setColor(0xFF3C4652);
-        sp.setStrokeWidth(14 * u);
-        float ax = turretX + 70 * u * aim + 30 * u * (1 - aim);
-        float ay = turretY + 60 * u;
-        c.drawLine(turretX, turretY, ax, ay, sp);
-        boolean live = sections >= 2;
-        Fx.glow(c, turretX, turretY, 22 * u, live ? 0xC06FF0FF : 0x60FF3020);
+        p.setColor(a | body);
+        rf.set(x - k * 0.18f, foot - k * 0.88f, x + k * 0.18f, foot - k * 0.40f);
+        c.drawOval(rf, p);
+        p.setColor(a | dark);
+        rf.set(x - k * 0.20f, foot - k * 0.80f, x + k * 0.04f, foot - k * 0.70f);
+        c.drawRect(rf, p);
+        // Helmet and eyes.
+        p.setColor(a | helm);
+        c.drawCircle(x - k * 0.04f, foot - k * 0.98f, k * 0.13f, p);
+        if (tint == 0) {
+            p.setColor(a | 0xFFB040);
+            c.drawCircle(x - k * 0.11f, foot - k * 1.0f, k * 0.035f, p);
+            c.drawCircle(x + k * 0.0f, foot - k * 1.0f, k * 0.035f, p);
+        }
+        // Arms and the cutter, swinging at the conduit when it is cutting.
+        float swing = cutting ? (float) Math.sin(t * 14) * 0.08f : 0f;
+        float hx = x - k * (0.38f + swing);
+        float hy = foot - k * (0.60f - swing);
+        sp.setColor(a | dark);
+        sp.setStrokeWidth(k * 0.08f);
+        c.drawLine(x - k * 0.02f, foot - k * 0.74f, hx, hy, sp);
+        sp.setColor(a | 0x1A1A1E);
+        sp.setStrokeWidth(k * 0.06f);
+        c.drawLine(hx + k * 0.06f, hy + k * 0.02f, hx - k * 0.16f, hy - k * 0.02f, sp);
+        if (tint == 0) {
+            Fx.glow(c, hx - k * 0.17f, hy - k * 0.02f, k * (cutting ? 0.22f : 0.1f), cutting ? 0xF0FFD080 : 0xA0FF8A40);
+        }
+    }
+
+    private void drawZaps(Canvas c, boolean stalled) {
+        int seed = seedTick;
+        for (int i = 0; i < ZN; i++) {
+            if (!zOn[i]) {
+                continue;
+            }
+            float f = zAge[i] / zLen[i];
+            float a = 1f - f * f;
+            float k = Math.min(2f, zK[i]);
+            float len = (float) Math.hypot(zX1[i] - zX0[i], zY1[i] - zY0[i]);
+            float amp = Math.min(70f * u, len * 0.12f) * (0.8f + 0.3f * k);
+            int n = lightning(zapBuf, 0, zX0[i], zY0[i], zX1[i], zY1[i], 12, amp, zSeed[i] + seed * 7);
+            int n2 = lightning(zapBuf, n, zX0[i], zY0[i], zX1[i], zY1[i], 10, amp * 0.8f, zSeed[i] + seed * 13 + 5);
+            int hue = stalled ? 0xFF8A5A : 0x6FF0FF;
+            sp.setColor(((int) (150 * a) << 24) | hue);
+            sp.setStrokeWidth((10 + 8 * k) * u);
+            c.drawLines(zapBuf, 0, n2, sp);
+            sp.setColor(((int) (255 * a) << 24) | 0xFFFFFF);
+            sp.setStrokeWidth((3 + 2.5f * k) * u);
+            c.drawLines(zapBuf, 0, n, sp);
+            sp.setStrokeWidth((1.5f + k) * u);
+            c.drawLines(zapBuf, n, n2 - n, sp);
+            Fx.glow(c, zX1[i], zY1[i], (50 + 30 * k) * u * a, ((int) (220 * a) << 24) | 0xBFF8FF);
+        }
     }
 
     private void drawFrame(Canvas c, double now) {
@@ -553,12 +1039,10 @@ final class StarshipReactor extends StarshipScene {
         float x = l + 18 * u;
         float y = t + 62 * u;
         float full = pw - 36 * u;
-        float[] widths = {0.08f, 0.13f, 0.14f, 0.12f, 0.14f, 0.13f, 0.14f, 0.12f};
-        float[] heights = {0.55f, 0.8f, 0.9f, 1f, 1f, 0.9f, 0.75f, 0.5f};
         boolean blink = (g.now() % 0.8) < 0.4;
         for (int i = 0; i < 8; i++) {
-            float sw = full * widths[i];
-            float sh = 50 * u * heights[i];
+            float sw = full * HUD_W[i];
+            float sh = 50 * u * HUD_H[i];
             float top = y + (50 * u - sh) / 2f;
             boolean lit = i < sections;
             boolean next = i == sections;
@@ -570,9 +1054,15 @@ final class StarshipReactor extends StarshipScene {
         }
         g.label(c, DARK[Math.max(0, Math.min(8, sections))], l + 18 * u,
                 t + ph - 10 * u, 11f, 0xFF8D9BB0, Paint.Align.LEFT);
+        n = StarshipGame.putString(chars, 0, "ZAPPED ");
+        n = StarshipGame.putInt(chars, n, kills);
+        g.textPaint.setColor(0xFF8FE8F4);
+        g.textPaint.setTextSize(g.dp(StarshipGame.textDp(11f)));
+        g.textPaint.setTextAlign(Paint.Align.RIGHT);
+        c.drawText(chars, 0, n, l + pw - 18 * u, t + ph - 10 * u, g.textPaint);
     }
 
-    private final char[] chars = new char[8];
+    private final char[] chars = new char[16];
     private static final String[] DARK = {"8 SECTIONS DARK", "7 SECTIONS DARK", "6 SECTIONS DARK",
             "5 SECTIONS DARK", "4 SECTIONS DARK", "3 SECTIONS DARK", "2 SECTIONS DARK", "1 SECTION DARK",
             "ALL SECTIONS ONLINE"};

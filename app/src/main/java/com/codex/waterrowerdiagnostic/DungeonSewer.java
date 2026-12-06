@@ -46,6 +46,8 @@ final class DungeonSewer extends DungeonFloor {
     private float duckX;
     private boolean duckLive;
     private double nextDuckAt = 120;
+    /** Visual only: how hard this stroke's oar flicks up out of the water (1 with an eel in reach). */
+    private float flickAmt = 0.45f;
 
     private static final int BARRELS = 4;
     private final float[] barrelX = new float[BARRELS];
@@ -363,6 +365,9 @@ final class DungeonSewer extends DungeonFloor {
         }
         boolean crit = power >= 1.15f;
         float sx = sternX();
+        // Visual only: the flicked blade lands on the eel's head, and it leaves by the stroke's power.
+        g.swing.fling(mobs, u);
+        g.swing.impact(sx - mobs.lastHitX + 40f * u, waterY - 132f * u);
         if (mobs.lastHitWounded) {
             g.fly("WHACK!", DungeonGame.NO_NUM, sx - mobs.lastHitX, waterY - 200f * u, 0xFFFFFFFF, 26f);
             g.shake.kick(6f * u);
@@ -413,6 +418,8 @@ final class DungeonSewer extends DungeonFloor {
             float bx = tubX + 175f * u;
             g.parts.burst(bx, waterY - 2f * u, 6, 200f * u, 0.5f, 5f * u, 0xCCDFF5EA, true);
         }
+        // An eel in reach gets the full flick; otherwise the blade just snaps out with a spray.
+        flickAmt = DungeonSwing.threat(mobs, 0f, -60f * u, 300f * u) ? 1f : 0.45f;
     }
 
     // ---------------------------------------------------------------- decision
@@ -503,11 +510,15 @@ final class DungeonSewer extends DungeonFloor {
         c.rotate(tubPitch, tubX, waterY);
         c.scale(1.25f, 1.25f, tubX, waterY);
         DungeonHero hero = g.hero;
-        hero.rowerBody(c, base, hipY, s, g.phase, g.now);
-        float lift = (1f - g.driveBlend) * 40f * u;
+        // The swing, seated: a hard finish and the hands slammed into the lap flick the blade up out
+        // of the water and over the stern, where the eels are. Driven by DungeonSwing's strike, so the
+        // blade arrives as the hit lands.
+        float slap = g.swing.slap() * flickAmt;
+        hero.rowerBody(c, base, hipY, s, Math.max(g.phase, slap), g.now);
+        float lift = Math.max((1f - g.driveBlend) * 40f * u, slap * 57f * u);
         float pivotX = base - 30f * u;
         float pivotY = rim + 2f * u;
-        float hx = hero.handX;
+        float hx = hero.handX - slap * 16f * u;
         float hy = hero.handY + lift;
         // Far oar first (behind the tub), then the tub, then the near oar over the rim.
         hero.rowOar(c, hx + 10f * u, hy - 6f * u, pivotX + 18f * u, pivotY - 10f * u, s, false, 2.2f);
@@ -515,9 +526,28 @@ final class DungeonSewer extends DungeonFloor {
         drawTub(c, rim);
         hero.rowOar(c, hx, hy, pivotX, pivotY, s, true, 2.2f);
         hero.rowerArm(c, s, hx, hy, true);
+        float flickX = hero.bladeX;
+        float flickY = hero.bladeY;
         float bowX = tubX + 150f * u + bagLunge * 40f * u;
         g.hero.duffel(c, bowX - 30f * u, rim + 2f * u, 0.95f * u, Math.max(bagMouth, bagLunge), 0f, true, true, g.now);
         c.restore();
+        if (slap > 0.25f && g.swing.striking()) {
+            // Water flung off the blade as it whips up: a spray arc that traces the flick. The blade
+            // is mapped out of the tub's transform (lift, pitch, then the 1.25 scale) by hand.
+            float sxl = tubX + (flickX - tubX) * 1.25f;
+            float syl = waterY + (flickY - waterY) * 1.25f;
+            double pr = Math.toRadians(tubPitch);
+            float cs = (float) Math.cos(pr);
+            float sn = (float) Math.sin(pr);
+            float dx = sxl - tubX;
+            float dy = syl - waterY;
+            float bx = tubX + dx * cs - dy * sn;
+            float by = waterY + dx * sn + dy * cs - tubLift + (float) Math.sin(g.now * 1.7) * 3f * u;
+            for (int k = 0; k < 2; k++) {
+                g.parts.spawn(bx, by, (-160f - (float) Math.random() * 260f) * u, (-260f - (float) Math.random() * 220f) * u,
+                        0.55f, (4f + (float) Math.random() * 4f) * u, 0xDDDFF5EA, true);
+            }
+        }
     }
 
     private void drawTub(Canvas c, float rim) {
@@ -592,6 +622,9 @@ final class DungeonSewer extends DungeonFloor {
         float t = mobs.t[i];
         boolean gator = mobs.type[i] == 1;
         float s = u * (0.9f + mobs.seed[i] * 0.2f);
+        if (st == DungeonMobs.FLY) {
+            g.swing.streaks(c, x, waterY + mobs.y[i] - 60f * s, -mobs.vx[i], mobs.vy[i], mobs.t[i]);
+        }
         c.save();
         if (st == DungeonMobs.FLY) {
             c.translate(x, waterY + mobs.y[i] - 60f * s);
@@ -599,6 +632,10 @@ final class DungeonSewer extends DungeonFloor {
             c.translate(0, 60f * s);
         } else {
             c.translate(x, waterY);
+            if (mobs.hurt[i] > 0) {
+                // Rocked back away from the tub by a hit that did not finish it.
+                c.rotate(-28f * mobs.hurt[i] / 0.35f);
+            }
         }
         if (gator) {
             drawGator(c, i, s * 1.35f, st, t);

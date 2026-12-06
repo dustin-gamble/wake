@@ -671,6 +671,10 @@ function byte3(r, g, b) {
 }
 
 var tmpCol = [0, 0, 0];
+var FLOWER_ICE = [0.74, 0.40, 0.56];
+var FLOWER_POPPY = [0.93, 0.56, 0.20];
+var FLOWER_MUSTARD = [0.88, 0.80, 0.28];
+var FLOWER_LUPINE = [0.52, 0.48, 0.70];
 
 /** The ground's colour for one face: sea bed, sand, rock or grass, by height, slope and region. */
 function groundColour(u, h, ny, P, x, z, out) {
@@ -696,6 +700,15 @@ function groundColour(u, h, ny, P, x, z, out) {
     if (ny < 0.8) {
       r *= 0.75; g *= 0.75; b *= 0.8;
     }
+    // Kelp beds off the rocky shores and in the whales' bays: dark olive patches seen through the
+    // water, broken at the edges so they read as growth, not paint.
+    if (d > 3 && d < 24 && (P.cliffH > 28 || P.whales > 0.6)) {
+      var kn = vnoise(x * 0.0072 + 21.7, z * 0.0072 - 3.3) + (hash2(Math.floor(x * 0.04), Math.floor(z * 0.04)) - 0.5) * 0.5;
+      if (kn > 0.3) {
+        var kk = Math.min(0.62, (kn - 0.3) * 2.2);
+        r = lerp(r, 0.17, kk); g = lerp(g, 0.21, kk); b = lerp(b, 0.10, kk);
+      }
+    }
   } else if (h < 6.5 && u < P.beachW * 1.6 + 8 && ny > 0.8) {
     var wet = h < 1.2 ? 0.82 : 1;
     r = P.sand[0] * wet; g = P.sand[1] * wet; b = P.sand[2] * wet;
@@ -709,6 +722,18 @@ function groundColour(u, h, ny, P, x, z, out) {
     if (ny < 0.4) {
       r *= 0.9; g *= 0.9; b *= 0.92;
     }
+    if (h < 10 && u < P.beachW * 2 + 40) {
+      // The foot of the cliffs: wet and dark from the spray, and here and there a cave mouth.
+      var hc = hash2(Math.floor(x * 0.09) + 5, Math.floor(z * 0.033));
+      if (ny < 0.5 && h < 7 && hc < 0.09) {
+        r = 0.13; g = 0.12; b = 0.12;
+      } else {
+        r *= 0.78; g *= 0.78; b *= 0.8;
+      }
+    } else if (u < 400 && hash2(Math.floor(x * 0.05) - 3, Math.floor(z * 0.05) + 9) < 0.12) {
+      // Lichen on the sea-facing rock.
+      r = lerp(r, 0.74, 0.35); g = lerp(g, 0.56, 0.35); b = lerp(b, 0.30, 0.35);
+    }
   } else {
     r = P.grass[0]; g = P.grass[1]; b = P.grass[2];
     // Higher and drier goes gold; patches of darker scrub break it up.
@@ -721,6 +746,27 @@ function groundColour(u, h, ny, P, x, z, out) {
     }
     if (P.conifer > 0.6) {
       r *= 0.82; g *= 0.9; b *= 0.82;
+    }
+    // Wildflowers, in drifts: ice plant over the bluffs of the warm coast, poppies and mustard on
+    // the dry hills, lupine on the green ones. Sparse, clumped and ragged-edged, and only near the
+    // sea, where the faces are small enough to make a drift rather than a block.
+    if (ny > 0.75 && u < 1600) {
+      var fl = vnoise(x * 0.0047 + 40.1, z * 0.0047 + 7.7) + (hash2(Math.floor(x * 0.06) + 1, Math.floor(z * 0.045)) - 0.5) * 0.35;
+      var edge = P.beachW + P.cliffRun + 170;
+      var ice = (P.palm > 0.25 || P.town > 0.7) && u < edge;
+      var fth = ice ? 0.36 : 0.5;
+      if (fl > fth) {
+        var fk = Math.min(0.45, (fl - fth) * 2.6);
+        var fc;
+        if (ice) {
+          fc = FLOWER_ICE;
+        } else if (P.dry > 0.5) {
+          fc = vnoise(x * 0.002 + 3.0, z * 0.002) > 0 ? FLOWER_POPPY : FLOWER_MUSTARD;
+        } else {
+          fc = FLOWER_LUPINE;
+        }
+        r = lerp(r, fc[0], fk); g = lerp(g, fc[1], fk); b = lerp(b, fc[2], fk);
+      }
     }
     if (P.farms > 0.3 && ny > 0.9 && u > 250 && u < 3400) {
       // Fields: a patchwork that follows no grid you could rule, because the cell is skewed.
@@ -786,15 +832,37 @@ function rowPAt(zl) {
 }
 
 /**
- * Builds one kilometre: terrain, surf, landmarks, towns, rocks, clouds, trees - in that order,
- * so the trees come last in the index buffer and a far chunk can draw only a prefix of them.
- * A generator: the page runs it a few milliseconds a frame, so a kilometre never costs a hitch.
+ * Builds one kilometre, a few milliseconds a frame (a generator), so a kilometre never costs a
+ * hitch. Since 3.32 a chunk is one vertex buffer and three index lists, each drawn in one call:
+ *
+ *   near  the fine terrain and the small things (beach life, buoys, half the trees), interleaved
+ *         in 32 bands along the kilometre - the page starts the draw at the band the camera is
+ *         in, so the part of its own kilometre behind the lens is never sent - then everything
+ *         else, then the other half of the trees.
+ *   mid   the fine terrain, everything else, and a prefix of the second half of the trees.
+ *   far   a coarse terrain (every other row; away from the shore every other column) instead.
+ *
+ * "Everything else" - road, landmarks, towns, rocks, the sky, farms - is the same in all three.
+ * The coarse terrain and the near/far split are what pay for the detail added in 3.32: the fine
+ * terrain was ~3,100 triangles a kilometre at every distance, a third of the frame.
  */
+var bandItems = [];
+var rowStart = new Int32Array(ROWS + 1);
+var aRanges = [];
+var aLate = [];
+var bandCount = new Int32Array(ROWS);
+
+function bandItem(zl, s, e) {
+  if (e > s) {
+    bandItems.push(clamp(Math.floor(zl / RSTEP), 0, ROWS - 1), s, e);
+  }
+}
+
 function* chunkJob(ch) {
   var z0 = ch.z0;
   var zr0 = wrapZ(z0);
   if (!scratch) {
-    scratch = new R3.MeshBuilder(65000, 150000);
+    scratch = new R3.MeshBuilder(65000, 170000);
     surfScratch = new R3.MeshBuilder(6000, 9000);
   }
   var mb = scratch;
@@ -805,6 +873,12 @@ function* chunkJob(ch) {
   ch.gulls = [];
   ch.spray = [];
   ch.lamps = [];
+  ch.ships = [];
+  ch.balloons = [];
+  ch.gliders = [];
+  bandItems.length = 0;
+  aRanges.length = 0;
+  aLate.length = 0;
   var minY = -60;
   var maxY = 50;
 
@@ -833,48 +907,27 @@ function* chunkJob(ch) {
     }
   }
 
-  // ---- terrain faces ----
-  var col = [0, 0, 0];
+  // ---- fine terrain, a row at a time: the near list is banded by these rows ----
   for (var r2 = 0; r2 < ROWS; r2++) {
-    var za = rowZ[r2] - z0;
-    var zb = rowZ[r2 + 1] - z0;
-    var Pr = rowP[r2];
-    for (var c2 = 0; c2 < NC - 1; c2++) {
-      var u0 = UCOLS[c2];
-      var u1 = UCOLS[c2 + 1];
-      var xA = rowShore[r2] + u0;
-      var xB = rowShore[r2 + 1] + u0;
-      var xC = rowShore[r2] + u1;
-      var xD = rowShore[r2 + 1] + u1;
-      var hA = gridH[r2 * NC + c2];
-      var hB = gridH[(r2 + 1) * NC + c2];
-      var hC = gridH[r2 * NC + c2 + 1];
-      var hD = gridH[(r2 + 1) * NC + c2 + 1];
-      // Triangle A-B-C.
-      var n1 = faceNy(xA, hA, za, xB, hB, zb, xC, hC, za);
-      groundColour((u0 * 2 + u1) / 3, (hA + hB + hC) / 3, n1, Pr, (xA + xB + xC) / 3, z0 + (za * 2 + zb) / 3, col);
-      mb.face(xA, hA, za, xB, hB, zb, xC, hC, za, col);
-      // Triangle C-B-D.
-      var n2 = faceNy(xC, hC, za, xB, hB, zb, xD, hD, zb);
-      groundColour((u0 + u1 * 2) / 3, (hC + hB + hD) / 3, n2, Pr, (xC + xB + xD) / 3, z0 + (za + zb * 2) / 3, col);
-      mb.face(xC, hC, za, xB, hB, zb, xD, hD, zb, col);
-    }
+    rowStart[r2] = mb.ni;
+    terrainQuads(mb, z0, r2, r2 + 1, FINE_COLS);
     if (r2 % 6 === 5) {
       yield 0;
     }
   }
+  rowStart[ROWS] = mb.ni;
+  var fineEnd = mb.ni;
 
-  // ---- the road ----
+  // ---- shared by every level: road, landmarks, towns, rocks, sky, the countryside ----
   if (rowRoad[0] > -1e8 || rowRoad[ROWS] > -1e8) {
     buildRoad(mb, z0);
   }
   yield 0;
 
-  // ---- surf along the waterline ----
+  // Surf along the waterline (its own mesh and draw).
   buildSurf(surfScratch, z0);
   yield 0;
 
-  // ---- landmarks in this kilometre ----
   var lapZ = z0 - zr0;
   for (var li = 0; li < LANDMARKS.length; li++) {
     var L = LANDMARKS[li];
@@ -887,7 +940,6 @@ function* chunkJob(ch) {
     }
   }
 
-  // ---- villages, rocks and sea stacks ----
   var rng = new Rng(Math.floor(zr0 / CHUNK) * 7919 + 17);
   var Pm = rowP[ROWS >> 1];
   if (rng.next() < Pm.town * 0.55) {
@@ -899,19 +951,35 @@ function* chunkJob(ch) {
   buildRocks(mb, surfScratch, z0, rng);
   yield 0;
 
-  // ---- sky: clouds, the marine layer, weather fronts ----
   var cloudTop = buildSky(mb, ch, z0, rng);
   if (cloudTop > maxY) {
     maxY = cloudTop;
   }
   yield 0;
 
+  // The countryside and the shore's small change. Its own dice, so the clouds, boats and trees
+  // of every kilometre are exactly where they were before 3.32.
+  var drng = new Rng(Math.floor(zr0 / CHUNK) * 2711 + 91);
+  buildCountry(mb, surfScratch, z0, drng);
+  var sharedEnd = mb.ni;
+  yield 0;
+
+  // ---- the far list's terrain ----
+  for (var r3 = 0; r3 < ROWS; r3 += 2) {
+    terrainQuads(mb, z0, r3, r3 + 2, COARSE_COLS);
+  }
+  var coarseEnd = mb.ni;
+  yield 0;
+
+  // ---- near only: beach life and buoys, banded ----
+  buildBeachLife(mb, z0, drng);
+  yield 0;
+
   // Boats and birds for the actor pass: positions only, built here once.
   planLife(ch, z0, rng);
+  planSights(ch, z0, drng);
 
-  // ---- trees, last: the index count after each tenth is kept for distance LOD ----
-  ch.baseCount = mb.ni;
-  ch.treeCuts = [mb.ni];
+  // ---- trees, last: every other one goes to the near bands, the rest in tenths for distance ----
   var Pmid = rowP[ROWS >> 1];
   // At most ~760 a kilometre: the redwood stretch at the old 1,054 put 137k triangles on screen.
   var want = Math.round(clamp((Pmid.conifer + Pmid.oak + Pmid.cypress + Pmid.palm), 0, 1.4) * 620 * Pmid.trees);
@@ -919,35 +987,153 @@ function* chunkJob(ch) {
   var placed = 0;
   var tries = 0;
   var trng = new Rng(Math.floor(zr0 / CHUNK) * 104729 + 3);
-  var cut = Math.max(1, Math.floor(want / 10));
   while (placed < want && tries < want * 4 && mb.room(40, 60)) {
     tries++;
+    var ts = mb.ni;
     if (placeTree(mb, z0, trng)) {
       placed++;
-      if (placed % cut === 0) {
-        ch.treeCuts.push(mb.ni);
+      if (placed & 1) {
+        bandItem(lastTreeZ, ts, mb.ni);
+      } else {
+        aRanges.push(ts, mb.ni);
       }
     }
     if (tries % 120 === 0) {
       yield 0;
     }
   }
-  while (ch.treeCuts.length < 11) {
-    ch.treeCuts.push(mb.ni);
-  }
-  ch.treeCuts[10] = mb.ni;
   ch.trees = placed;
   yield 0;
 
-  // ---- upload ----
+  // ---- assemble the three index lists ----
+  var idx = mb.idx;
+  var sharedLen = sharedEnd - fineEnd;
+  var coarseLen = coarseEnd - sharedEnd;
+  var nA = aRanges.length / 2;
+  var cutA = new Int32Array(11);
+  var aLen = 0;
+  var ai = 0;
+  for (var k = 1; k <= 10; k++) {
+    var upto = Math.round((k * nA) / 10);
+    while (ai < upto) {
+      aLen += aRanges[ai * 2 + 1] - aRanges[ai * 2];
+      ai++;
+    }
+    cutA[k] = aLen;
+  }
+  // Late ranges (the promenade palms) come only with the full set.
+  for (var al = 0; al < aLate.length; al += 2) {
+    aLen += aLate[al + 1] - aLate[al];
+  }
+  cutA[10] = aLen;
+  var itemsLen = 0;
+  bandCount.fill(0);
+  for (var b = 0; b < bandItems.length; b += 3) {
+    itemsLen += bandItems[b + 2] - bandItems[b + 1];
+    bandCount[bandItems[b]]++;
+  }
+  var nearArr = new Uint16Array(fineEnd + itemsLen + sharedLen + aLen);
+  var bands = new Int32Array(ROWS + 1);
+  var o = 0;
+  for (var band = 0; band < ROWS; band++) {
+    bands[band] = o;
+    nearArr.set(idx.subarray(rowStart[band], rowStart[band + 1]), o);
+    o += rowStart[band + 1] - rowStart[band];
+    if (bandCount[band] > 0) {
+      for (var bi = 0; bi < bandItems.length; bi += 3) {
+        if (bandItems[bi] === band) {
+          nearArr.set(idx.subarray(bandItems[bi + 1], bandItems[bi + 2]), o);
+          o += bandItems[bi + 2] - bandItems[bi + 1];
+        }
+      }
+    }
+  }
+  bands[ROWS] = o;
+  o = copyTail(nearArr, o, idx, fineEnd, sharedEnd);
+  yield 0;
+  var midArr = new Uint16Array(fineEnd + sharedLen + aLen);
+  midArr.set(idx.subarray(0, sharedEnd), 0);
+  copyTail(midArr, sharedEnd, idx, sharedEnd, sharedEnd);
+  var farArr = new Uint16Array(coarseLen + sharedLen + aLen);
+  farArr.set(idx.subarray(sharedEnd, coarseEnd), 0);
+  farArr.set(idx.subarray(fineEnd, sharedEnd), coarseLen);
+  copyTail(farArr, coarseLen + sharedLen, idx, sharedEnd, sharedEnd);
+  yield 0;
+
+  // ---- upload: the vertices in one slice, the three index lists in the next ----
   var minX = Math.min(rowShore[0], rowShore[ROWS]) - 9000;
   var maxX = Math.max(rowShore[0], rowShore[ROWS]) + 7000;
   ch.box = [minX, minY, 0, maxX, maxY + 20, CHUNK];
-  ch.mesh = R3.upload(mb);
+  ch.mesh = R3.uploadVerts(mb);
+  yield 0;
+  ch.lod = {
+    near: R3.uploadIdx(nearArr), mid: R3.uploadIdx(midArr), far: R3.uploadIdx(farArr),
+    bands: bands, fineLen: fineEnd, sharedLen: sharedLen, coarseLen: coarseLen, cutA: cutA
+  };
   ch.surf = surfScratch.nv > 0 ? R3.upload(surfScratch) : null;
-  ch.tris = mb.ni / 3;
+  ch.tris = nearArr.length / 3;
   ch.verts = mb.nv;
   ch.ready = true;
+}
+
+/** Appends the shared range [s, e), then the A trees and the late A ranges, at `o`. */
+function copyTail(out, o, idx, s, e) {
+  if (e > s) {
+    out.set(idx.subarray(s, e), o);
+    o += e - s;
+  }
+  for (var a = 0; a < aRanges.length; a += 2) {
+    out.set(idx.subarray(aRanges[a], aRanges[a + 1]), o);
+    o += aRanges[a + 1] - aRanges[a];
+  }
+  for (var l = 0; l < aLate.length; l += 2) {
+    out.set(idx.subarray(aLate[l], aLate[l + 1]), o);
+    o += aLate[l + 1] - aLate[l];
+  }
+  return o;
+}
+
+/* Terrain columns: all of them near, and far off every other one away from the sea floor columns
+   (which are already sparse). The shoreline column (u = 0) is in both. */
+var FINE_COLS = [];
+var COARSE_COLS = [];
+(function () {
+  for (var c = 0; c < NC; c++) {
+    FINE_COLS.push(c);
+    if (UCOLS[c] <= -250 || (c - COL0) % 2 === 0 || c === NC - 1) {
+      COARSE_COLS.push(c);
+    }
+  }
+})();
+
+/** Terrain faces between grid rows ra and rb, across the given columns. */
+function terrainQuads(mb, z0, ra, rb, cols) {
+  var col = tmpCol;
+  var za = rowZ[ra] - z0;
+  var zb = rowZ[rb] - z0;
+  var Pr = rowP[(ra + rb) >> 1];
+  for (var k = 0; k < cols.length - 1; k++) {
+    var c0 = cols[k];
+    var c1 = cols[k + 1];
+    var u0 = UCOLS[c0];
+    var u1 = UCOLS[c1];
+    var xA = rowShore[ra] + u0;
+    var xB = rowShore[rb] + u0;
+    var xC = rowShore[ra] + u1;
+    var xD = rowShore[rb] + u1;
+    var hA = gridH[ra * NC + c0];
+    var hB = gridH[rb * NC + c0];
+    var hC = gridH[ra * NC + c1];
+    var hD = gridH[rb * NC + c1];
+    // Triangle A-B-C.
+    var n1 = faceNy(xA, hA, za, xB, hB, zb, xC, hC, za);
+    groundColour((u0 * 2 + u1) / 3, (hA + hB + hC) / 3, n1, Pr, (xA + xB + xC) / 3, z0 + (za * 2 + zb) / 3, col);
+    mb.face(xA, hA, za, xB, hB, zb, xC, hC, za, col);
+    // Triangle C-B-D.
+    var n2 = faceNy(xC, hC, za, xB, hB, zb, xD, hD, zb);
+    groundColour((u0 + u1 * 2) / 3, (hC + hB + hD) / 3, n2, Pr, (xC + xB + xD) / 3, z0 + (za + zb * 2) / 3, col);
+    mb.face(xC, hC, za, xB, hB, zb, xD, hD, zb, col);
+  }
 }
 
 function faceNy(ax, ay, az, bx, by, bz, cx, cy, cz) {
@@ -1420,8 +1606,11 @@ function palm(mb, x, y, z, H, v) {
 }
 
 /** One tree attempt somewhere in the chunk. Returns true if one was planted. */
+var lastTreeZ = 0;
+
 function placeTree(mb, z0, rng) {
   var zl = rng.next() * CHUNK;
+  lastTreeZ = zl;
   var P = rowPAt(zl);
   var land0 = P.beachW * 0.8 + 4;
   var u = land0 + Math.pow(rng.next(), 1.5) * 5200;
@@ -1567,24 +1756,30 @@ function stack(mb, x, z, H, R, rock, cap, seed) {
 
 var SUN_TMP = [0, 0, 0];
 var DECK_H = new Float32Array(11 * 12);
-var FOG_BELLY = [226, 231, 238];
 var CLOUD_WHITE = [250, 251, 253];
-var CLOUD_STORM = [112, 118, 130];
-var FOG_DECK = [238, 241, 245];
+var CLOUD_STORM = [118, 124, 136];
+var FOG_DECK = [240, 243, 247];
+var FOG_THIN = [200, 211, 224];
 var FOG_LEAN = [0, 1, 0, 0.7];
 
-var CLOUD_BELLY = [206, 214, 228];
-var STORM_BELLY = [78, 84, 98];
+var CLOUD_BELLY = [228, 233, 242];
+var STORM_BELLY = [84, 90, 104];
+var DECK_COLS = [-7000, -5200, -3800, -2700, -1900, -1300, -850, -500, -250, -80, 60, 180];
+var DECK_COL = [0, 0, 0];
 
 /**
- * A cloud lump: the blob's twelve corners shared, with normals that lean upward and colours that
- * grade from a white top to a blue-grey belly. Smooth shading and no dark undersides are what
- * keep a cloud from reading as a floating boulder (the flat-shaded blob did exactly that).
+ * A cloud lump: an icosahedron's twelve corners shared, with outward normals, colours that grade
+ * from a white top to a softer belly, and - since 3.32 - the height through the whole cloud in the
+ * vertex alpha (191 at the base .. 254 at the top). That alpha is what sends these vertices down
+ * the shader's cloud path: soft wrap lighting, a belly in the cloud's own shade, thin edges that
+ * take the sky's colour and a silver lining against the sun. A cloud reads as a volume because of
+ * those, not because of more triangles.
+ *
+ * lean (optional) [x, y, z, k]: tip every normal a share k toward one direction. The marine
+ * layer's billows pass the deck's up-and-sunward lean, or their shaded bellies read as grey
+ * boulders on snow; sky clouds keep their shape normals.
  */
-// lean (optional) [x, y, z, k]: tip every normal a share k toward one direction. The marine
-// layer's billows pass the deck's up-and-sunward lean, or their shaded bellies read as grey
-// boulders on snow; sky clouds keep their shape normals.
-function puff(mb, x, y, z, rx, ry, rz, seed, jitter, floorY, top, belly, lean) {
+function puff(mb, x, y, z, rx, ry, rz, seed, jitter, floorY, top, belly, lean, baseY, depth) {
   if (!mb.room(12, 60)) {
     return;
   }
@@ -1596,19 +1791,19 @@ function puff(mb, x, y, z, rx, ry, rz, seed, jitter, floorY, top, belly, lean) {
     var vy = ICO_V[i][1];
     var vz = ICO_V[i][2];
     var py = Math.max(floorY, y + vy * ry * j);
-    var k = smooth01((py - floorY) / Math.max(1, ry * 1.4));
+    var k = smooth01((py - baseY) / Math.max(1, depth));
     var c = [Math.round(lerp(belly[0], top[0], k)), Math.round(lerp(belly[1], top[1], k)),
       Math.round(lerp(belly[2], top[2], k))];
     P.push([x + vx * rx * j, py, z + vz * rz * j]);
     var ox = vx;
-    var oy = 0.45 + 0.55 * Math.abs(vy);
+    var oy = vy * 0.85 + 0.3;
     var oz = vz;
     if (lean) {
       ox = lerp(ox, lean[0], lean[3]);
       oy = lerp(oy, lean[1], lean[3]);
       oz = lerp(oz, lean[2], lean[3]);
     }
-    mb.vert(x + vx * rx * j, py, z + vz * rz * j, ox, oy, oz, c);
+    mb.vert(x + vx * rx * j, py, z + vz * rz * j, ox, oy, oz, c, 191 + Math.round(63 * k));
   }
   for (var f = 0; f < 20; f++) {
     var F = ICO_F[f];
@@ -1629,21 +1824,103 @@ function puff(mb, x, y, z, rx, ry, rz, seed, jitter, floorY, top, belly, lean) {
   }
 }
 
+/**
+ * A cumulus, built the way they grow: a flat base of wide lumps in a rough line, a heap of rounder
+ * ones over the middle, and one or two towers on top - the cauliflower. Sizes and spacing are
+ * drawn from the dice every time, so no two match.
+ */
 function cumulus(mb, ch, x, y, zl, z0, size, rng, colr) {
-  var n = 3 + Math.floor(rng.next() * 4);
+  var storm = colr === CLOUD_STORM;
+  var belly = storm ? STORM_BELLY : CLOUD_BELLY;
+  var depth = size * (storm ? 1.25 : 1.6);
   var lumps = [];
-  var belly = colr === CLOUD_STORM ? STORM_BELLY : CLOUD_BELLY;
-  for (var i = 0; i < n; i++) {
-    var ox = rng.range(-1, 1) * size * 0.9;
-    var oz = rng.range(-1, 1) * size * 0.6;
-    var r = size * rng.range(0.45, 0.8) * (i === 0 ? 1.25 : 1);
-    var oy = r * 0.35 + (i === 0 ? size * 0.2 : 0);
-    puff(mb, x + ox, y + oy, zl + oz, r, r * 0.72, r * 0.9, Math.floor(zl * 7 + i * 13 + x), 0.35, y,
-      colr, belly);
+  var ang = rng.range(0, Math.PI);
+  var ca = Math.cos(ang);
+  var sa = Math.sin(ang);
+  var len = size * rng.range(0.9, 1.8);
+  var seed = Math.floor(zl * 7 + x);
+  var nb = 3 + Math.floor(rng.next() * 3);
+  for (var i = 0; i < nb; i++) {
+    var t = (i / (nb - 1) - 0.5) * len + rng.range(-0.15, 0.15) * size;
+    var r = size * rng.range(0.42, 0.64);
+    var ox = ca * t + rng.range(-0.2, 0.2) * size;
+    var oz = sa * t * 0.8 + rng.range(-0.2, 0.2) * size;
+    var oy = r * 0.32;
+    puff(mb, x + ox, y + oy, zl + oz, r * 1.12, r * 0.72, r * 0.95, seed + i * 13, 0.35, y,
+      colr, belly, null, y, depth);
     lumps.push(x + ox, y + oy, z0 + zl + oz, r * 0.85);
   }
+  var nm = 2 + Math.floor(rng.next() * 2);
+  for (var m = 0; m < nm; m++) {
+    var tm = rng.range(-0.3, 0.3) * len;
+    var rm = size * rng.range(0.38, 0.56);
+    var mx = ca * tm + rng.range(-0.15, 0.15) * size;
+    var mz = sa * tm * 0.8 + rng.range(-0.15, 0.15) * size;
+    var my = size * rng.range(0.42, 0.62) * (storm ? 0.8 : 1);
+    puff(mb, x + mx, y + my, zl + mz, rm, rm * 0.86, rm, seed + 97 + m * 31, 0.3, y,
+      colr, belly, null, y, depth);
+    lumps.push(x + mx, y + my, z0 + zl + mz, rm * 0.85);
+  }
+  var nt = storm ? 1 : (rng.next() < 0.55 ? 1 : 2);
+  for (var q = 0; q < nt; q++) {
+    var rt = size * rng.range(0.27, 0.4);
+    var tx = rng.range(-0.25, 0.25) * len * ca;
+    var tz = rng.range(-0.25, 0.25) * len * sa;
+    var ty = size * rng.range(0.86, 1.06) * (storm ? 0.75 : 1);
+    puff(mb, x + tx, y + ty, zl + tz, rt, rt * 0.9, rt, seed + 211 + q * 17, 0.3, y,
+      colr, belly, null, y, depth);
+    lumps.push(x + tx, y + ty, z0 + zl + tz, rt * 0.85);
+  }
   ch.clouds.push(lumps);
-  return y + size * 1.4;
+  return y + depth;
+}
+
+/** Height of the marine layer's deck vertex at column c of a row at z with fog top tt. */
+function deckVertH(c, zz, tt) {
+  if (tt <= 0) {
+    return -40;
+  }
+  var u = DECK_COLS[c];
+  var swell = vnoise(u * 0.004 + 3.1, zz * 0.009) * 20;
+  // Thin out over the land: the marine layer stops at the cliffs. Far out to sea the top rolls
+  // in long swells; over the bird's own line it stays at the height the game tests against.
+  var landFade = u > 0 ? 1 - u / 260 : 1;
+  var jag = Math.abs(u) > 600 ? 1 + 0.3 * vnoise(u * 0.0011 + 5.3, zz * 0.0017) : 1;
+  return tt * landFade * jag - 6 + swell;
+}
+
+/**
+ * The top of the white deck at a world point, on the triangle that was drawn (or -40 in clear
+ * air). The page uses it to know how deep in the murk the camera really is, so the fog it draws
+ * starts where the deck the rower can see starts - not 20 m off, which is what made sinking into
+ * the deck a pop.
+ */
+function deckAt(x, z) {
+  var z0 = Math.floor(z / CHUNK) * CHUNK;
+  var zl = z - z0;
+  var r = Math.min(9, Math.floor(zl / 100));
+  var fz = clamp(zl / 100 - r, 0, 1);
+  var zA = z0 + r * 100;
+  var zB = zA + 100;
+  var tA = fogTopAt(zA);
+  var tB = fogTopAt(zB);
+  if (tA <= 0 && tB <= 0) {
+    return -40;
+  }
+  var u = x - shoreX(z);
+  var c = 0;
+  while (c < DECK_COLS.length - 2 && DECK_COLS[c + 1] < u) {
+    c++;
+  }
+  var fu = clamp((u - DECK_COLS[c]) / (DECK_COLS[c + 1] - DECK_COLS[c]), 0, 1);
+  var A = deckVertH(c, zA, tA);
+  var B = deckVertH(c, zB, tB);
+  var C = deckVertH(c + 1, zA, tA);
+  var D = deckVertH(c + 1, zB, tB);
+  if (fu + fz <= 1) {
+    return A + (B - A) * fz + (C - A) * fu;
+  }
+  return D + (B - D) * (1 - fu) + (C - D) * (1 - fz);
 }
 
 function buildSky(mb, ch, z0, rng) {
@@ -1658,7 +1935,7 @@ function buildSky(mb, ch, z0, rng) {
     var size = rng.range(70, 190);
     top = Math.max(top, cumulus(mb, ch, x, y, zl, z0, size, rng, CLOUD_WHITE));
   }
-  // The marine layer, where a fog bank lies: a faceted white deck over the sea, under the cliffs.
+  // The marine layer, where a fog bank lies: a white deck over the sea, under the cliffs.
   var any = false;
   var tops = [];
   for (var r = 0; r <= 10; r++) {
@@ -1671,9 +1948,9 @@ function buildSky(mb, ch, z0, rng) {
   if (any) {
     // One shared grid, every normal leaning up and toward the sun. Flat-shaded and lit honestly,
     // the deck came out as a grey slab and its leading edge as a dark wall; a marine layer is the
-    // brightest thing on the coast, so it is lit as if every facet caught the sun.
-    var cols = [-7000, -5200, -3800, -2700, -1900, -1300, -850, -500, -250, -80, 60, 180];
-    var nc = cols.length;
+    // brightest thing on the coast, so it is lit as if every facet caught the sun. Where it is
+    // thin (the bank's edges) it takes some of the sea's grey-blue, so it reads as a veil there.
+    var nc = DECK_COLS.length;
     sunAt(z0 + CHUNK / 2, SUN_TMP);
     var nx = SUN_TMP[0] * 0.7;
     var ny = 1 + SUN_TMP[1] * 0.7;
@@ -1685,49 +1962,32 @@ function buildSky(mb, ch, z0, rng) {
       var base = mb.nv;
       var H = DECK_H;
       for (var rr = 0; rr <= 10; rr++) {
-        var zz = rr * 100;
-        var tt = tops[rr];
         for (var c = 0; c < nc; c++) {
-          var swell = vnoise(cols[c] * 0.004 + 3.1, (z0 + zz) * 0.009) * 20;
-          // Thin out over the land: the marine layer stops at the cliffs. Far out to sea the
-          // top rolls in long swells; over the bird's own line it stays at the height the game
-          // tests against.
-          var landFade = cols[c] > 0 ? 1 - cols[c] / 260 : 1;
-          var jag = Math.abs(cols[c]) > 600 ? 1 + 0.3 * vnoise(cols[c] * 0.0011 + 5.3, (z0 + zz) * 0.0017) : 1;
-          H[rr * nc + c] = tt > 0 ? tt * landFade * jag - 6 + swell : -40;
+          H[rr * nc + c] = deckVertH(c, z0 + rr * 100, tops[rr]);
         }
       }
       for (var r1 = 0; r1 <= 10; r1++) {
         var rx = rowXAt(r1 * 100);
+        var thin = clamp(1 - tops[r1] / 150, 0, 1) * 0.75;
+        DECK_COL[0] = Math.round(lerp(FOG_DECK[0], FOG_THIN[0], thin));
+        DECK_COL[1] = Math.round(lerp(FOG_DECK[1], FOG_THIN[1], thin));
+        DECK_COL[2] = Math.round(lerp(FOG_DECK[2], FOG_THIN[2], thin));
         for (var c1 = 0; c1 < nc; c1++) {
           var h = H[r1 * nc + c1];
           var ca = Math.max(0, c1 - 1);
           var cb = Math.min(nc - 1, c1 + 1);
           var ra = Math.max(0, r1 - 1);
           var rb = Math.min(10, r1 + 1);
-          var gx = (H[r1 * nc + cb] - H[r1 * nc + ca]) / Math.max(1, cols[cb] - cols[ca]);
+          var gx = (H[r1 * nc + cb] - H[r1 * nc + ca]) / Math.max(1, DECK_COLS[cb] - DECK_COLS[ca]);
           var gz = (H[rb * nc + c1] - H[ra * nc + c1]) / Math.max(1, (rb - ra) * 100);
-          // The slope's own normal for the billows, then the lean toward the sun.
-          mb.vert(rx + cols[c1], h, r1 * 100, nx - gx * 2.5, ny, nz - gz * 2.5, FOG_DECK);
-        }
-      }
-      // The bank's leading and trailing edges: a smooth ramp out of the sea read as a white
-      // wall cut with a ruler. A row of billows along it makes it a fog bank.
-      var prng = new Rng(Math.floor(z0 / 100) + 17);
-      for (var r3 = 0; r3 <= 10; r3 += 2) {
-        var t3 = tops[r3];
-        var tn = tops[Math.min(10, r3 + 2)];
-        var tp = tops[Math.max(0, r3 - 2)];
-        if (t3 <= 0 || (t3 > 150 && tn > 150 && tp > 150)) {
-          continue;
-        }
-        var rx3 = rowXAt(r3 * 100);
-        for (var bx = -6800; bx < 120; bx += prng.range(380, 620)) {
-          var br = prng.range(90, 170) * (bx > -900 ? 0.7 : 1);
-          var lf = bx > 0 ? 1 - bx / 260 : 1;
-          var by = Math.max(10, t3 * lf * 0.75);
-          puff(mb, rx3 + bx, by, r3 * 100 + prng.range(-40, 40), br, br * 0.55 + t3 * 0.15, br * 0.8,
-            Math.floor(bx + z0 + r3), 0.4, by - br * 0.3, CLOUD_WHITE, FOG_BELLY, FOG_LEAN);
+          // The slope's own normal for the billows, then the lean toward the sun. The swell's
+          // crests carry the cloud path's full light and its troughs a share of a belly's shade
+          // (alpha 222..254), so from above the deck reads as heaped, not as a white sheet.
+          var zz = z0 + r1 * 100;
+          var crest = vnoise(DECK_COLS[c1] * 0.004 + 3.1, zz * 0.009) * 0.7
+            + vnoise(DECK_COLS[c1] * 0.013 + 8.3, zz * 0.021) * 0.3;
+          var dk = 0.5 + 0.5 * smooth01((crest + 0.55) / 1.1);
+          mb.vert(rx + DECK_COLS[c1], h, r1 * 100, nx - gx * 2.5, ny, nz - gz * 2.5, DECK_COL, 191 + Math.round(63 * dk));
         }
       }
       for (var r2 = 0; r2 < 10; r2++) {
@@ -1735,6 +1995,40 @@ function buildSky(mb, ch, z0, rng) {
           var i0 = base + r2 * nc + c2;
           mb.tri(i0, i0 + nc, i0 + 1);
           mb.tri(i0 + 1, i0 + nc, i0 + nc + 1);
+        }
+      }
+      // Billows. A smooth ramp out of the sea read as a white wall cut with a ruler, and a row of
+      // billows at an even pace read as a fence; so they come in clusters with open gaps, every
+      // size, along the edges and scattered over the top as well.
+      var prng = new Rng(Math.floor(z0 / 100) + 17);
+      for (var r3 = 0; r3 <= 10; r3++) {
+        var t3 = tops[r3];
+        if (t3 <= 0) {
+          continue;
+        }
+        var tn = tops[Math.min(10, r3 + 2)];
+        var tp = tops[Math.max(0, r3 - 2)];
+        var edge = !(t3 > 150 && tn > 150 && tp > 150);
+        // Edges every other row; the body of the bank only now and then.
+        if ((edge && (r3 & 1)) || (!edge && prng.next() > 0.3)) {
+          continue;
+        }
+        var rx3 = rowXAt(r3 * 100);
+        var bx = -6900 + prng.range(0, 500);
+        while (bx < 120) {
+          var cluster = 1 + Math.floor(prng.next() * (edge ? 4 : 2));
+          for (var q = 0; q < cluster && bx < 120; q++) {
+            var big = prng.next();
+            var br = (edge ? 70 : 50) + big * big * (edge ? 190 : 120);
+            br *= bx > -900 ? 0.7 : 1;
+            var lf = bx > 0 ? 1 - bx / 260 : 1;
+            var by = Math.max(10, t3 * lf * (edge ? 0.72 : 0.92) - 6);
+            puff(mb, rx3 + bx, by, r3 * 100 + prng.range(-45, 45), br * prng.range(0.85, 1.3),
+              br * 0.5 + t3 * (edge ? 0.15 : 0.04), br * prng.range(0.7, 1.0),
+              Math.floor(bx + z0 + r3), 0.45, by - br * 0.3, CLOUD_WHITE, FOG_DECK, FOG_LEAN, by - br * 0.3, br);
+            bx += br * prng.range(0.9, 1.5);
+          }
+          bx += prng.range(edge ? 500 : 900, edge ? 1800 : 2600);
         }
       }
     }
@@ -1775,6 +2069,485 @@ var FRONT_LIST = [];
     i++;
   }
 })();
+
+/* ---------------- the countryside and the shore's small change (3.32) ----------------
+
+   "More detail, more objects, more things to look at." Spread by weight and clustered, never on
+   a ruler: farmsteads and vineyards in the farm country, tors on the rough hills, cottages by the
+   road, tide-cut rock shelves under the cliffs, beach huts and palm promenades by the resort
+   towns, umbrellas and lifeguard towers on their beaches and buoys off the harbours. Everything is
+   a few dozen triangles of vertex colour merged into the kilometre's mesh: no new draw calls. The
+   beach life and buoys are near-only (in the bands, so they are trimmed behind the camera and
+   never drawn past ~1.2 km); the palms go with the trees' full set; the rest is shared. */
+
+var UMB_WHITE = [248, 248, 242];
+var UMBRELLA_COLS = [[222, 64, 52], [244, 204, 66], [44, 150, 204], [242, 124, 44], [64, 172, 124],
+  [232, 96, 152], [70, 96, 200]];
+var TOWEL_COLS = [[250, 250, 244], [244, 204, 66], [62, 120, 210], [232, 96, 152], [240, 130, 60],
+  [90, 190, 170]];
+var HUT_COLS = [[244, 186, 194], [172, 212, 238], [250, 232, 152], [184, 228, 194], [246, 246, 240],
+  [232, 194, 152], [204, 184, 232]];
+var HUT_ROOF = [[236, 236, 230], [214, 92, 70], [70, 120, 160]];
+var BARN_RED = [168, 50, 40];
+var BARN_ROOF = [116, 108, 100];
+var SILO = [204, 204, 198];
+var SILO_CAP = [150, 156, 160];
+var POND = [62, 108, 128];
+var VINE = [[70, 100, 48], [88, 114, 56]];
+var LIFEGUARD = [[214, 66, 50], [70, 140, 200], [240, 196, 60]];
+var STILT = [236, 232, 222];
+var BUOY = [[206, 52, 44], [44, 140, 80]];
+var BUOY_LAMP = [255, 214, 150];
+
+/** The beach's width at z - the same expression baseHeight uses. */
+function beachWidth(z, P) {
+  return P.beachW * (0.5 + 0.5 * (vnoise(z * 0.0011, 7.7) + 1));
+}
+
+/** The coast's heading at zl in the chunk (radians, as atan2(dx, dz)). */
+function coastDir(zl) {
+  var za = Math.max(0, zl - 30);
+  var zb = Math.min(CHUNK, zl + 30);
+  return Math.atan2(rowXAt(zb) - rowXAt(za), zb - za);
+}
+
+/** Ground height for a building at (u, zl), or -1e9 if it is wet, steep, on the road or carved. */
+function okGround(z0, u, zl, minH, maxSlope) {
+  if (zl < 8 || zl > CHUNK - 8) {
+    return -1e9;
+  }
+  if (carveAt(wrapZ(z0 + zl))) {
+    return -1e9;
+  }
+  var h = gridAt(u, zl);
+  if (h < minH || gridSlope(u, zl) > maxSlope) {
+    return -1e9;
+  }
+  var P = rowPAt(zl);
+  if (P.road > 0.5 && Math.abs(u - roadU(z0 + zl, P)) < 24) {
+    return -1e9;
+  }
+  return h;
+}
+
+/** A hipped cap over an upright box of w x d at height y, turned by rot. */
+function roofOver(mb, x, y, z, w, d, rot, peak, c) {
+  var cs = Math.cos(rot);
+  var sn = Math.sin(rot);
+  var ring = [];
+  var L = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  for (var i = 0; i < 4; i++) {
+    var lx = (L[i][0] * w) / 2 + L[i][0] * 0.5;
+    var lz = (L[i][1] * d) / 2 + L[i][1] * 0.5;
+    ring.push([x + lx * cs - lz * sn, y, z + lx * sn + lz * cs]);
+  }
+  capFan(mb, ring, [x, y + peak, z], c);
+}
+
+function buildCountry(mb, sb, z0, rng) {
+  // Generous: a farm kilometre adds ~1,500 vertices, and the trees that follow stop at the cap.
+  if (!mb.room(9000, 15000)) {
+    return;
+  }
+  var P = rowP[ROWS >> 1];
+  var k;
+  var tries;
+  // Farmsteads: a house, a red barn, a silo, a pond and a few oaks.
+  var nF = 0;
+  if (P.farms > 0.3) {
+    nF = 1 + Math.floor(rng.next() * 2.6);
+  } else if ((P.oak > 0.3 && P.dry > 0.5) || (P.cypress > 0.3 && P.town < 0.4)) {
+    nF = rng.next() < 0.45 ? 1 : 0;
+  }
+  for (k = 0; k < nF; k++) {
+    for (tries = 0; tries < 6; tries++) {
+      var fu = rng.range(260, 2400);
+      var fz = rng.range(50, CHUNK - 50);
+      var fh = okGround(z0, fu, fz, 4, 0.22);
+      if (fh > -1e8) {
+        farmstead(mb, fu, fz, fh, rng, P);
+        break;
+      }
+    }
+  }
+  // Vineyards on the warm slopes.
+  if (P.dry > 0.45 && P.oak > 0.15 && rng.next() < 0.6) {
+    vineyard(mb, z0, rng);
+  }
+  // Tors: knots of boulders on the rough hills.
+  if (P.rough >= 8 || P.cliffH > 90 || P.stacks > 0.55 || P.dry > 0.65) {
+    var nT = 1 + Math.floor(rng.next() * 2);
+    for (k = 0; k < nT; k++) {
+      tors(mb, z0, rng, P);
+    }
+  }
+  // Cottages along the road between the towns.
+  if (P.town < 0.45 && P.road > 0.5) {
+    var nCo = Math.floor(rng.next() * 3.4);
+    for (k = 0; k < nCo; k++) {
+      cottage(mb, z0, rng, P, k);
+    }
+  }
+  // Rock shelves at the foot of the cliffs, awash.
+  if (P.cliffH > 30) {
+    var nS = 1 + Math.floor(rng.next() * 2.5);
+    var shelfRock = col255(P.rock, 0.6);
+    for (k = 0; k < nS; k++) {
+      var sz = rng.range(40, CHUNK - 40);
+      var su = rng.range(-60, -18);
+      var rx = rng.range(16, 38);
+      var rz = rng.range(10, 24);
+      var sx = rowXAt(sz) + su;
+      blob(mb, sx, -0.5, sz, rx, 1.6, rz, shelfRock, k * 7 + Math.floor(z0 / 1000), 0.35, -3);
+      surfRing(sb, sx, sz, Math.max(rx, rz) * 0.92, 7);
+    }
+  }
+  // Beach huts in pastel rows behind the resort beaches.
+  if (P.town > 0.45 && P.beachW > 38 && rng.next() < 0.6) {
+    beachHuts(mb, z0, rng);
+  }
+  // Palm promenades: runs of palms along the back of the beach, with gaps.
+  if (P.palm > 0.4 && P.town > 0.5) {
+    promenade(mb, z0, rng);
+  }
+}
+
+function farmstead(mb, u, zl, h, rng, P) {
+  var rot = coastDir(zl) + (rng.next() < 0.5 ? 0 : Math.PI / 2) + rng.range(-0.15, 0.15);
+  var cs = Math.cos(rot);
+  var sn = Math.sin(rot);
+  var x = rowXAt(zl) + u;
+  house(mb, x, h, zl, 12, 9, 6, rot, col255(P.wall), col255(P.roof), true);
+  // The barn, a little way off and square to the house.
+  var bx = x + cs * 26 - sn * 9;
+  var bz = zl + sn * 26 + cs * 9;
+  if (bz > 6 && bz < CHUNK - 6) {
+    var bh = gridAt(bx - rowXAt(bz), bz);
+    if (bh > 3) {
+      house(mb, bx, bh, bz, 20, 13, 8, rot, BARN_RED, BARN_ROOF, false);
+      var sx = bx + cs * 16 + sn * 5;
+      var sz = bz + sn * 16 - cs * 5;
+      if (sz > 4 && sz < CHUNK - 4) {
+        var sh = gridAt(sx - rowXAt(sz), sz);
+        column(mb, sx, sh - 1, sz, sh + 15, 3.2, 3.2, 7, SILO);
+        capFan(mb, circle(sx, sh + 15, sz, 3.2, 7), [sx, sh + 18, sz], SILO_CAP);
+      }
+    }
+  }
+  // A pond on the flat below the yard.
+  var pz = zl - cs * 32;
+  var px = x + sn * 32 - cs * 10;
+  if (pz > 12 && pz < CHUNK - 12) {
+    var pu = px - rowXAt(pz);
+    if (gridSlope(pu, pz) < 0.07) {
+      var ph = gridAt(pu, pz) + 0.25;
+      var pr = rng.range(8, 13);
+      for (var s = 0; s < 6; s++) {
+        var a0 = (s / 6) * Math.PI * 2 + 0.4;
+        var a1 = ((s + 1) / 6) * Math.PI * 2 + 0.4;
+        var j0 = 1 + (hash2(s, Math.floor(pz)) - 0.5) * 0.5;
+        var j1 = 1 + (hash2((s + 1) % 6, Math.floor(pz)) - 0.5) * 0.5;
+        mb.face(px, ph, pz, px + Math.cos(a0) * pr * j0, ph, pz + Math.sin(a0) * pr * j0,
+          px + Math.cos(a1) * pr * j1, ph, pz + Math.sin(a1) * pr * j1, POND, undefined, px, ph - 5, pz);
+      }
+    }
+  }
+  // Oaks round the yard.
+  var nO = 2 + Math.floor(rng.next() * 2);
+  for (var o = 0; o < nO; o++) {
+    var ox = x + rng.range(-34, 34);
+    var oz = clamp(zl + rng.range(-34, 34), 4, CHUNK - 4);
+    var oh = gridAt(ox - rowXAt(oz), oz);
+    if (oh > 3 && (Math.abs(ox - x) > 10 || Math.abs(oz - zl) > 10)) {
+      oak(mb, ox, oh, oz, 15 * rng.range(0.85, 1.25), o + 1, P.dry > 0.5);
+    }
+  }
+}
+
+/** Rows of vines along the contour: the one place a ruled pattern is right, because it is. */
+function vineyard(mb, z0, rng) {
+  for (var tries = 0; tries < 6; tries++) {
+    var u0 = rng.range(250, 1900);
+    var zl0 = rng.range(30, CHUNK - 190);
+    var len = rng.range(90, 150);
+    var rows = 9 + Math.floor(rng.next() * 6);
+    var gap = 7;
+    var w = rows * gap;
+    if (okGround(z0, u0, zl0, 4, 0.32) < -1e8 || okGround(z0, u0 + w, zl0, 4, 0.32) < -1e8
+      || okGround(z0, u0, zl0 + len, 4, 0.32) < -1e8 || okGround(z0, u0 + w, zl0 + len, 4, 0.32) < -1e8
+      || okGround(z0, u0 + w / 2, zl0 + len / 2, 4, 0.32) < -1e8) {
+      continue;
+    }
+    for (var i = 0; i < rows; i++) {
+      var u = u0 + i * gap;
+      var c = VINE[i & 1];
+      for (var s = 0; s < 3; s++) {
+        var za = zl0 + (s * len) / 3;
+        var zb = zl0 + ((s + 1) * len) / 3;
+        var xa = rowXAt(za) + u;
+        var xb = rowXAt(zb) + u;
+        var ha = gridAt(u, za) + 0.1;
+        var hb = gridAt(u, zb) + 0.1;
+        // A low hedge: two sloped faces meeting along the top.
+        mb.face(xa - 1.4, ha, za, xb - 1.4, hb, zb, xa, ha + 2.0, za, c, undefined, xa + 2, ha + 0.5, za);
+        mb.face(xa, ha + 2.0, za, xb - 1.4, hb, zb, xb, hb + 2.0, zb, c, undefined, xb + 2, hb + 0.5, zb);
+        mb.face(xa + 1.4, ha, za, xb + 1.4, hb, zb, xa, ha + 2.0, za, c, undefined, xa - 2, ha + 0.5, za);
+        mb.face(xa, ha + 2.0, za, xb + 1.4, hb, zb, xb, hb + 2.0, zb, c, undefined, xb - 2, hb + 0.5, zb);
+      }
+    }
+    return;
+  }
+}
+
+function tors(mb, z0, rng, P) {
+  var rock = col255(P.rock, 0.95);
+  for (var tries = 0; tries < 5; tries++) {
+    var u = rng.range(300, 3800);
+    var zl = rng.range(40, CHUNK - 40);
+    var h = okGround(z0, u, zl, 25, 0.75);
+    if (h < -1e8) {
+      continue;
+    }
+    var x = rowXAt(zl) + u;
+    var n = 2 + Math.floor(rng.next() * 3);
+    for (var b = 0; b < n; b++) {
+      var s = rng.range(5, 13) * (b === 0 ? 1.5 : 1);
+      var bx = x + rng.range(-16, 16);
+      var bz = clamp(zl + rng.range(-16, 16), 3, CHUNK - 3);
+      var bh = gridAt(bx - rowXAt(bz), bz);
+      blob(mb, bx, bh + s * 0.3, bz, s, s * rng.range(0.7, 1.25), s * rng.range(0.7, 1.0), rock,
+        Math.floor(bx * 3 + bz), 0.45, bh - 2);
+    }
+    return;
+  }
+}
+
+function cottage(mb, z0, rng, P, k) {
+  var zl = rng.range(20, CHUNK - 20);
+  var Pz = rowPAt(zl);
+  var ru = roadU(z0 + zl, Pz);
+  var u = ru + (rng.next() < 0.5 ? -1 : 1) * rng.range(28, 75);
+  var h = okGround(z0, u, zl, 3, 0.4);
+  if (h < -1e8) {
+    return;
+  }
+  var x = rowXAt(zl) + u;
+  var rot = coastDir(zl) + rng.range(-0.25, 0.25);
+  house(mb, x, h, zl, rng.range(9, 13), rng.range(7, 10), rng.range(4.5, 6.5), rot, col255(P.wall),
+    col255(P.roof), rng.next() < 0.6);
+  var oz = clamp(zl + rng.range(-12, 12), 4, CHUNK - 4);
+  var ox = x + (rng.next() < 0.5 ? -1 : 1) * rng.range(10, 16);
+  var oh = gridAt(ox - rowXAt(oz), oz);
+  if (oh > 3) {
+    if (P.cypress > P.oak && rng.next() < 0.6) {
+      cypress(mb, ox, oh, oz, 14, k);
+    } else {
+      oak(mb, ox, oh, oz, 14 * rng.range(0.9, 1.2), k, P.dry > 0.5);
+    }
+  }
+}
+
+function beachHuts(mb, z0, rng) {
+  var zl = rng.range(60, CHUNK - 260);
+  var n = 5 + Math.floor(rng.next() * 7);
+  var roof = HUT_ROOF[Math.floor(rng.next() * HUT_ROOF.length)];
+  for (var i = 0; i < n && zl < CHUNK - 8; i++) {
+    var bw = beachWidth(z0 + zl, rowPAt(zl));
+    if (bw > 30) {
+      var u = bw * rng.range(0.8, 0.9);
+      var h = gridAt(u, zl);
+      if (h > 1.2) {
+        house(mb, rowXAt(zl) + u, h, zl, 5.4, 4.6, 3.4, coastDir(zl),
+          HUT_COLS[Math.floor(rng.next() * HUT_COLS.length)], roof, false);
+      }
+    }
+    zl += rng.range(7, 10.5) * (rng.next() < 0.18 ? 3 : 1);
+  }
+}
+
+function promenade(mb, z0, rng) {
+  var zl = rng.range(10, 140);
+  while (zl < CHUNK - 10) {
+    var run = 3 + Math.floor(rng.next() * 6);
+    for (var i = 0; i < run && zl < CHUNK - 10; i++) {
+      var bw = beachWidth(z0 + zl, rowPAt(zl));
+      var u = bw + rng.range(3, 10);
+      var h = gridAt(u, zl);
+      if (h > 2 && gridSlope(u, zl) < 0.5) {
+        var s = mb.ni;
+        palm(mb, rowXAt(zl) + u, h, zl, 18 * rng.range(0.85, 1.15), i + Math.floor(zl));
+        aLate.push(s, mb.ni);
+      }
+      zl += rng.range(13, 22);
+    }
+    zl += rng.range(110, 280);
+  }
+}
+
+/** A beach umbrella: six panels, every other one white, on a pole too thin to draw. */
+function umbrella(mb, x, y, z, r, c, rot) {
+  var h = 2.8;
+  var ay = y + h + r * 0.42;
+  for (var k = 0; k < 6; k++) {
+    var a0 = (k / 6) * Math.PI * 2 + rot;
+    var a1 = ((k + 1) / 6) * Math.PI * 2 + rot;
+    mb.face(x, ay, z, x + Math.cos(a0) * r, y + h, z + Math.sin(a0) * r, x + Math.cos(a1) * r, y + h,
+      z + Math.sin(a1) * r, k & 1 ? UMB_WHITE : c, undefined, x, y + h - 3, z);
+  }
+}
+
+function towel(mb, x, y, z, c, rot) {
+  var cs = Math.cos(rot);
+  var sn = Math.sin(rot);
+  var hw = 1.1;
+  var hl = 2.1;
+  var ax = x - hw * cs + hl * sn;
+  var az = z - hw * sn - hl * cs;
+  var bx = x + hw * cs + hl * sn;
+  var bz = z + hw * sn - hl * cs;
+  var cx = x + hw * cs - hl * sn;
+  var cz = z + hw * sn + hl * cs;
+  var dx = x - hw * cs - hl * sn;
+  var dz = z - hw * sn + hl * cs;
+  mb.face(ax, y, az, bx, y, bz, cx, y, cz, c, undefined, x, y - 5, z);
+  mb.face(ax, y, az, cx, y, cz, dx, y, dz, c, undefined, x, y - 5, z);
+}
+
+function lifeguard(mb, x, y, z, rot, c) {
+  column(mb, x, y - 1, z, y + 4.2, 0.8, 0.6, 4, STILT);
+  box(mb, x, y + 4.2, z, 4.6, 3.8, 2.8, rot, c);
+  roofOver(mb, x, y + 7.0, z, 4.6, 3.8, rot, 1.4, STILT);
+}
+
+/** Near-only small things, filed into the bands so the camera's own band trims them. */
+function buildBeachLife(mb, z0, rng) {
+  if (!mb.room(6000, 9000)) {
+    return;
+  }
+  var P = rowP[ROWS >> 1];
+  var s;
+  if (P.town > 0.25 && P.beachW > 26) {
+    var clusters = 1 + Math.floor(rng.next() * (1 + P.town * 2));
+    for (var c = 0; c < clusters; c++) {
+      var zc = rng.range(50, CHUNK - 50);
+      var bw = beachWidth(z0 + zc, rowPAt(zc));
+      if (bw < 20 || carveAt(wrapZ(z0 + zc))) {
+        continue;
+      }
+      var n = 4 + Math.floor(rng.next() * 11);
+      for (var i = 0; i < n; i++) {
+        var zl = zc + rng.range(-1, 1) * (20 + 35 * rng.next());
+        var u = bw * rng.range(0.28, 0.78);
+        if (zl < 3 || zl > CHUNK - 3) {
+          continue;
+        }
+        var h = gridAt(u, zl);
+        if (h < 1.1) {
+          continue;
+        }
+        var x = rowXAt(zl) + u;
+        s = mb.ni;
+        umbrella(mb, x, h, zl, rng.range(2.3, 2.9), UMBRELLA_COLS[Math.floor(rng.next() * UMBRELLA_COLS.length)], rng.next() * 3);
+        if (rng.next() < 0.55) {
+          towel(mb, x + rng.range(2.6, 4.6), h + 0.15, zl + rng.range(-2, 2),
+            TOWEL_COLS[Math.floor(rng.next() * TOWEL_COLS.length)], rng.next() * 3);
+        }
+        bandItem(zl, s, mb.ni);
+      }
+      if (rng.next() < 0.65) {
+        var lz = clamp(zc + rng.range(-70, 70), 5, CHUNK - 5);
+        var lbw = beachWidth(z0 + lz, rowPAt(lz));
+        var lu = lbw * 0.52;
+        var lh = gridAt(lu, lz);
+        if (lh > 1.1) {
+          s = mb.ni;
+          lifeguard(mb, rowXAt(lz) + lu, lh, lz, coastDir(lz), LIFEGUARD[Math.floor(rng.next() * LIFEGUARD.length)]);
+          bandItem(lz, s, mb.ni);
+        }
+      }
+    }
+  }
+  // Buoys marking the way in to the towns' moorings, red to one side and green to the other.
+  if (P.town > 0.4) {
+    var nb = 2 + Math.floor(rng.next() * 4);
+    var bz = rng.range(120, CHUNK - 120);
+    var bu = -rng.range(100, 280);
+    var dir = rng.next() < 0.5 ? 1 : -1;
+    for (var b = 0; b < nb; b++) {
+      var zb = bz + dir * b * rng.range(55, 110);
+      var ub = bu + rng.range(-25, 25) + (b & 1 ? 30 : 0);
+      if (zb < 4 || zb > CHUNK - 4 || gridAt(ub, zb) > -2.5) {
+        continue;
+      }
+      var xb = rowXAt(zb) + ub;
+      s = mb.ni;
+      column(mb, xb, -2, zb, 2.4, 1.0, 0.6, 5, BUOY[b & 1]);
+      column(mb, xb, 2.4, zb, 3.2, 0.4, 0.4, 4, BUOY_LAMP, 60);
+      bandItem(zb, s, mb.ni);
+    }
+  }
+}
+
+/* ---------------- sights for the actor pass (3.32) ----------------
+
+   Ships far out on the haze, balloons over the farm country, paragliders working the lift on the
+   bluffs. Positions only, planned once per kilometre; fly.js moves and draws them. */
+
+var GLIDER_COLS = [[236, 72, 60], [250, 200, 60], [60, 160, 220], [120, 210, 120], [236, 120, 200], [250, 140, 50]];
+var BALLOON_COLS = [[[230, 70, 60], [250, 210, 80]], [[60, 120, 210], [250, 250, 244]], [[240, 140, 50], [130, 60, 150]],
+  [[70, 170, 110], [250, 230, 120]], [[220, 60, 120], [80, 200, 210]]];
+
+function planSights(ch, z0, rng) {
+  var P = rowP[ROWS >> 1];
+  if (rng.next() < 0.38) {
+    var zl = rng.range(0, CHUNK);
+    var sx = rowXAt(zl) - rng.range(2600, 6200);
+    // A ship sails at most SHIP_RUN either way; it must stay well off the coast all that way.
+    var clear = true;
+    for (var dz = -SHIP_RUN; dz <= SHIP_RUN; dz += 500) {
+      if (shoreX(z0 + zl + dz) - sx < 1500) {
+        clear = false;
+      }
+    }
+    if (clear) {
+      ch.ships.push({ x: sx, z: z0 + zl, dir: rng.next() < 0.5 ? 1 : -1, speed: rng.range(4, 8),
+        kind: Math.floor(rng.next() * 3), seed: Math.floor(rng.next() * 1000) });
+    }
+  }
+  if (P.farms > 0.3 || (P.dry > 0.6 && P.hill > 150)) {
+    var nb = Math.floor(rng.next() * 2.3 * Math.max(P.farms, 0.5));
+    for (var b = 0; b < nb; b++) {
+      var bz = rng.range(0, CHUNK);
+      var bu = rng.range(250, 3200);
+      // They drift 140 m either way: clear the highest ground in that box.
+      var g = Math.max(0, highGround(bu, bz, 150));
+      ch.balloons.push({ x: rowXAt(bz) + bu, y: g + rng.range(150, 460), z: z0 + bz,
+        phase: rng.next() * 6.28, cols: BALLOON_COLS[Math.floor(rng.next() * BALLOON_COLS.length)] });
+    }
+  }
+  if (P.lift > 0.5 && P.cliffH > 40) {
+    var ng = Math.floor(rng.next() * 3.2);
+    for (var q = 0; q < ng; q++) {
+      var gz = rng.range(0, CHUNK);
+      var gu = P.beachW + P.cliffRun + rng.range(-40, 140);
+      var gr = rng.range(60, 140);
+      var top = Math.max(30, highGround(gu, gz, gr));
+      ch.gliders.push({ x: rowXAt(gz) + gu, y: top + rng.range(60, 170), z: z0 + gz, r: gr,
+        speed: rng.range(0.1, 0.2) * (rng.next() < 0.5 ? 1 : -1), phase: rng.next() * 6.28,
+        col: GLIDER_COLS[Math.floor(rng.next() * GLIDER_COLS.length)] });
+    }
+  }
+}
+
+var SHIP_RUN = 1500;
+
+/** The highest ground at five points of a box r either way of (u, zl), clamped to the chunk. */
+function highGround(u, zl, r) {
+  var h = gridAt(u, zl);
+  h = Math.max(h, gridAt(u + r, clamp(zl, 0, CHUNK)), gridAt(Math.max(0, u - r), zl));
+  h = Math.max(h, gridAt(u, clamp(zl + r, 0, CHUNK)), gridAt(u, clamp(zl - r, 0, CHUNK)));
+  return h;
+}
 
 /* ---------------- life: boats and gulls, placed once per chunk ---------------- */
 
@@ -2452,13 +3225,17 @@ function drawBoat(mb, px, py, pz, F, U, S, kind, seed) {
   }
 }
 
-var WHALE = [58, 70, 84];
-var WHALE_BELLY = [170, 176, 180];
+var WHALE_C = [58, 70, 84];
+var WHALE_BELLY_C = [170, 176, 180];
+var DOLPHIN = [92, 104, 118];
+var DOLPHIN_BELLY = [214, 216, 218];
 
-function drawWhale(mb, px, py, pz, F, U, S, sc, tailFlex) {
+function drawWhale(mb, px, py, pz, F, U, S, sc, tailFlex, body, belly) {
   if (!mb.room(200, 0)) {
     return;
   }
+  var WHALE = body || WHALE_C;
+  var WHALE_BELLY = belly || WHALE_BELLY_C;
   var RING = [[7.5, 0.9], [5, 1.9], [1.5, 2.3], [-2.5, 1.9], [-6, 1.0], [-8.5, 0.45]];
   var sides = 6;
   var rings = [];
@@ -2489,4 +3266,173 @@ function drawWhale(mb, px, py, pz, F, U, S, sc, tailFlex) {
   atri(mb, px, py, pz, F, U, S, sc, [0, tb * 0.6, -8.5], [-3.4, tb + 0.4, -10.5], [-0.5, tb, -9.4], WHALE, 255, 0, -3, -9);
   atri(mb, px, py, pz, F, U, S, sc, [1.8, -0.8, 3.5], [4.8, -1.6, 1.0], [1.9, -0.9, 1.2], WHALE_BELLY, 255, 0, 3, 2);
   atri(mb, px, py, pz, F, U, S, sc, [-1.8, -0.8, 3.5], [-4.8, -1.6, 1.0], [-1.9, -0.9, 1.2], WHALE_BELLY, 255, 0, 3, 2);
+}
+
+/* ---------------- sights (3.32): ships on the haze, balloons, paragliders ----------------
+
+   Drawn into the actor buffer like the boats - no draw call of their own. Each is a few dozen
+   triangles; there are rarely more than three ships, four balloons and six gliders in view. */
+
+var sbP = [];
+for (var sbi = 0; sbi < 8; sbi++) {
+  sbP.push([0, 0, 0]);
+}
+var sbC = [0, 0, 0];
+
+/** A box in the actor's frame from (x0, y0, z0) to (x1, y1, z1), five faces (no floor). */
+function aBox(mb, px, py, pz, F, U, S, sc, x0, x1, y0, y1, z0, z1, c) {
+  var P = sbP;
+  for (var k = 0; k < 4; k++) {
+    var lx = k === 0 || k === 3 ? x0 : x1;
+    var lz = k < 2 ? z0 : z1;
+    P[k][0] = lx; P[k][1] = y0; P[k][2] = lz;
+    P[k + 4][0] = lx; P[k + 4][1] = y1; P[k + 4][2] = lz;
+  }
+  var cx = (x0 + x1) / 2;
+  var cy = (y0 + y1) / 2;
+  var cz = (z0 + z1) / 2;
+  for (var q = 0; q < BOX_Q.length; q++) {
+    var Q = BOX_Q[q];
+    atri(mb, px, py, pz, F, U, S, sc, P[Q[0]], P[Q[1]], P[Q[2]], c, 255, cx, cy, cz);
+    atri(mb, px, py, pz, F, U, S, sc, P[Q[0]], P[Q[2]], P[Q[3]], c, 255, cx, cy, cz);
+  }
+}
+
+var SHIP_HULLS = [[46, 60, 86], [150, 48, 42], [64, 74, 70], [236, 236, 232]];
+var SHIP_DECK = [120, 112, 100];
+var SHIP_WHITE = [238, 238, 234];
+var CONTAINERS = [[196, 70, 52], [56, 104, 168], [222, 160, 52], [70, 140, 96], [150, 150, 156], [184, 98, 64]];
+var FUNNELS = [[30, 30, 34], [196, 52, 44], [232, 180, 50], [40, 80, 150]];
+var bowA = [0, 0, 0];
+var bowB = [0, 0, 0];
+var bowT = [0, 0, 0];
+var bowAb = [0, 0, 0];
+var bowBb = [0, 0, 0];
+var bowK = [0, 0, 0];
+
+/** A ship far out on the haze: a container ship, a tanker or a ferry. Metres, life size. */
+function drawShip(mb, px, py, pz, F, U, S, kind, seed) {
+  if (!mb.room(320, 0)) {
+    return;
+  }
+  var L = kind === 1 ? 170 : kind === 2 ? 118 : 150;
+  var hw = kind === 1 ? 12 : kind === 2 ? 10 : 11;
+  var hull = kind === 2 ? SHIP_HULLS[3] : SHIP_HULLS[(seed + kind) % 3];
+  var zs = -L / 2;
+  var zb = L / 2 - 18;
+  aBox(mb, px, py, pz, F, U, S, 1, -hw, hw, -2, 7, zs, zb, hull);
+  // The bow: a wedge to a raised stem.
+  bowA[0] = -hw; bowA[1] = 7; bowA[2] = zb;
+  bowB[0] = hw; bowB[1] = 7; bowB[2] = zb;
+  bowT[0] = 0; bowT[1] = 9; bowT[2] = L / 2;
+  bowAb[0] = -hw; bowAb[1] = -2; bowAb[2] = zb;
+  bowBb[0] = hw; bowBb[1] = -2; bowBb[2] = zb;
+  bowK[0] = 0; bowK[1] = -2; bowK[2] = L / 2 - 7;
+  atri(mb, px, py, pz, F, U, S, 1, bowA, bowB, bowT, SHIP_DECK, 255, 0, -4, zb);
+  atri(mb, px, py, pz, F, U, S, 1, bowA, bowAb, bowK, hull, 255, 2, 3, zb);
+  atri(mb, px, py, pz, F, U, S, 1, bowA, bowK, bowT, hull, 255, 2, 3, zb);
+  atri(mb, px, py, pz, F, U, S, 1, bowB, bowBb, bowK, hull, 255, -2, 3, zb);
+  atri(mb, px, py, pz, F, U, S, 1, bowB, bowK, bowT, hull, 255, -2, 3, zb);
+  if (kind === 2) {
+    // A ferry: two white decks most of her length, and a funnel.
+    aBox(mb, px, py, pz, F, U, S, 1, -hw * 0.92, hw * 0.92, 7, 15, zs + 8, zb - 10, SHIP_WHITE);
+    aBox(mb, px, py, pz, F, U, S, 1, -hw * 0.75, hw * 0.75, 15, 21, zs + 18, zb - 26, SHIP_WHITE);
+    aBox(mb, px, py, pz, F, U, S, 1, -2.6, 2.6, 21, 29, zs + 30, zs + 37, FUNNELS[seed % 4]);
+    return;
+  }
+  // The bridge at the stern, and its funnel.
+  var bh = kind === 1 ? 15 : 18;
+  aBox(mb, px, py, pz, F, U, S, 1, -hw * 0.86, hw * 0.86, 7, 7 + bh, zs + 3, zs + 17, SHIP_WHITE);
+  aBox(mb, px, py, pz, F, U, S, 1, -2.4, 2.4, 7 + bh, 14 + bh, zs + 6, zs + 11, FUNNELS[seed % 4]);
+  if (kind === 1) {
+    // A tanker's long low trunk deck and its pipe run.
+    aBox(mb, px, py, pz, F, U, S, 1, -hw * 0.45, hw * 0.45, 7, 9, zs + 22, zb - 4, SHIP_DECK);
+    aBox(mb, px, py, pz, F, U, S, 1, -3, 3, 9, 12, -6, 6, SHIP_DECK);
+    return;
+  }
+  // Stacks of containers, uneven heights, a gap or two.
+  var z = zs + 22;
+  var i = 0;
+  while (z < zb - 10) {
+    var len = 13 + (hash2(seed, i) * 3 | 0) * 6.5;
+    var h = 5 + Math.floor(hash2(seed, i + 40) * 3) * 2.6;
+    if (hash2(seed, i + 80) > 0.12) {
+      aBox(mb, px, py, pz, F, U, S, 1, -hw * 0.9, hw * 0.9, 7, 7 + h, z, Math.min(zb - 4, z + len),
+        CONTAINERS[Math.floor(hash2(seed, i + 120) * CONTAINERS.length)]);
+    }
+    z += len + 1.5;
+    i++;
+  }
+}
+
+/* A hot-air balloon: eight gores in two colours, a basket below. Built round its own centre. */
+var BAL_PROF = [[24, 0], [21.5, 7], [17, 10.4], [11, 10.6], [5, 7.6], [0, 3.4]];
+var BAL_RING = (function () {
+  var rings = [];
+  for (var r = 0; r < BAL_PROF.length; r++) {
+    var ring = [];
+    for (var k = 0; k < 8; k++) {
+      var a = (k / 8) * Math.PI * 2;
+      ring.push([Math.cos(a) * BAL_PROF[r][1], BAL_PROF[r][0], Math.sin(a) * BAL_PROF[r][1]]);
+    }
+    rings.push(ring);
+  }
+  return rings;
+})();
+var BASKET = [128, 92, 58];
+
+function drawBalloon(mb, px, py, pz, F, U, S, cols, sc) {
+  if (!mb.room(260, 0)) {
+    return;
+  }
+  for (var r = 0; r < BAL_RING.length - 1; r++) {
+    var A = BAL_RING[r];
+    var B = BAL_RING[r + 1];
+    var cy = (BAL_PROF[r][0] + BAL_PROF[r + 1][0]) / 2;
+    for (var k = 0; k < 8; k++) {
+      var n = (k + 1) & 7;
+      var c = (k & 1) ? cols[0] : cols[1];
+      if (r === 0) {
+        atri(mb, px, py, pz, F, U, S, sc, A[0], B[k], B[n], c, 255, 0, 12, 0);
+      } else {
+        atri(mb, px, py, pz, F, U, S, sc, A[k], A[n], B[n], c, 255, 0, cy, 0);
+        atri(mb, px, py, pz, F, U, S, sc, A[k], B[n], B[k], c, 255, 0, cy, 0);
+      }
+    }
+  }
+  aBox(mb, px, py, pz, F, U, S, sc, -1.3, 1.3, -6.5, -4.6, -1.3, 1.3, BASKET);
+}
+
+/* A paraglider: an arched wing of five cells over a pilot. */
+var GL_ARC = (function () {
+  var pts = [];
+  for (var i = 0; i <= 5; i++) {
+    var a = (i / 5 - 0.5) * 2.1;
+    pts.push([Math.sin(a) * 6.2, Math.cos(a) * 6.2 + 1.6, 0]);
+  }
+  return pts;
+})();
+var glA = [0, 0, 0];
+var glB = [0, 0, 0];
+var glC = [0, 0, 0];
+var glD = [0, 0, 0];
+var PILOT = [52, 54, 60];
+
+function drawGlider(mb, px, py, pz, F, U, S, col, sc) {
+  if (!mb.room(80, 0)) {
+    return;
+  }
+  for (var i = 0; i < 5; i++) {
+    var p = GL_ARC[i];
+    var q = GL_ARC[i + 1];
+    // Leading edge a little lower than the trailing: the wing's angle of attack.
+    glA[0] = p[0]; glA[1] = p[1] - 0.25; glA[2] = 1.5;
+    glB[0] = q[0]; glB[1] = q[1] - 0.25; glB[2] = 1.5;
+    glC[0] = q[0]; glC[1] = q[1] + 0.2; glC[2] = -1.4;
+    glD[0] = p[0]; glD[1] = p[1] + 0.2; glD[2] = -1.4;
+    var c = i === 2 ? SHIP_WHITE : col;
+    atri(mb, px, py, pz, F, U, S, sc, glA, glB, glC, c, 255, 0, -3, 0);
+    atri(mb, px, py, pz, F, U, S, sc, glA, glC, glD, c, 255, 0, -3, 0);
+  }
+  aBox(mb, px, py, pz, F, U, S, sc, -0.45, 0.45, -5.2, -3.8, -0.5, 0.5, PILOT);
 }

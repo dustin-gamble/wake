@@ -30,18 +30,55 @@ var R3 = (function () {
   // Shared fog: linear between start and end, eased, coloured toward the sun so the horizon glows
   // where the sky does. The sky shader uses exactly the same formula, so the far terrain melts into
   // the sky with no seam.
+  //
+  // Inside the marine layer (or a cloud) a second, real depth fog takes over (3.32): exponential
+  // with distance, so things come out of the murk gradually instead of a white wall at 170 m; only
+  // the part of the line of sight that lies under the layer's top counts, so looking up and out
+  // thins it; and its density breathes in patches a few hundred metres across that drift, so the
+  // murk moves past as you fly. All per vertex - the fragment shaders stay one line. The branch is
+  // on a uniform (uFogL.z), so in clear air it costs one compare.
   var FOG_GLSL =
     'uniform vec3 uFogA;\n' +      // fog colour away from the sun
     'uniform vec3 uFogB;\n' +      // fog colour toward the sun
     'uniform vec3 uFog;\n' +       // start, 1/(end-start), maximum
     'uniform vec3 uSun;\n' +
-    'float fogAmt(float d) {\n' +
+    // x: the layer's top above the camera (m, negative once above it), y: density (1/m),
+    // z: how far inside, 0..1 (0 = clear air), w: unused.
+    'uniform vec4 uFogL;\n' +
+    'uniform vec3 uFogN;\n' +      // wrapped phases of the density patches (the page drifts them)
+    'uniform vec3 uFogUp;\n' +     // the murk overhead, lit from above
+    'uniform vec3 uFogDn;\n' +     // the murk below, over the sea
+    'float fogAmt(vec3 p) {\n' +
+    '  float d = length(p);\n' +
     '  float f = clamp((d - uFog.x) * uFog.y, 0.0, 1.0);\n' +
-    '  return f * f * (3.0 - 2.0 * f) * uFog.z;\n' +
+    '  f = f * f * (3.0 - 2.0 * f) * uFog.z;\n' +
+    '  if (uFogL.z > 0.001) {\n' +
+    // The share of the sight line under the top: all of it level or down, less looking up.
+    '    float span = abs(p.y);\n' +
+    '    float under = span > 1.0 ? clamp((uFogL.x - min(p.y, 0.0)) / span, 0.0, 1.0) : step(0.0, uFogL.x);\n' +
+    '    float n = sin(p.x * 0.0093 + p.z * 0.0041 + uFogN.x) * sin(p.z * 0.0062 - p.x * 0.0029 + uFogN.y)\n' +
+    '      + 0.45 * sin(p.x * 0.021 - p.z * 0.017 + p.y * 0.03 + uFogN.z);\n' +
+    '    float g = 1.0 - exp(-uFogL.y * d * under * (1.0 + 0.42 * n));\n' +
+    '    f = 1.0 - (1.0 - f) * (1.0 - g * uFogL.z);\n' +
+    '  }\n' +
+    '  return f;\n' +
     '}\n' +
-    'vec3 fogCol(vec3 v) {\n' +
+    'vec3 fogClear(vec3 v) {\n' +
     '  float s = max(dot(v, uSun), 0.0);\n' +
     '  return mix(uFogA, uFogB, s * s * s * s * s * s);\n' +
+    '}\n' +
+    // The murk from inside: bright overhead, a warm patch where the sun is, grey-blue below.
+    'vec3 fogIn(vec3 v) {\n' +
+    '  float s = max(dot(v, uSun), 0.0);\n' +
+    '  vec3 c = mix(uFogDn, uFogUp, smoothstep(-0.45, 0.55, v.y));\n' +
+    '  return c + uFogB * (s * s * s * s) * 0.2;\n' +
+    '}\n' +
+    'vec3 fogCol(vec3 v) {\n' +
+    '  vec3 c = fogClear(v);\n' +
+    '  if (uFogL.z > 0.001) {\n' +
+    '    c = mix(c, fogIn(v), uFogL.z);\n' +
+    '  }\n' +
+    '  return c;\n' +
     '}\n';
 
   var LIT_VS =
@@ -54,20 +91,41 @@ var R3 = (function () {
     'uniform vec3 uSky;\n' +
     'uniform vec3 uGnd;\n' +
     'uniform float uGlow;\n' +
+    'uniform vec3 uZen;\n' +
     FOG_GLSL +
     'varying vec3 vCol;\n' +
     'void main() {\n' +
     '  vec3 p = aPos + uOff;\n' +
     '  gl_Position = uVP * vec4(p, 1.0);\n' +
     '  vec3 n = normalize(aNor);\n' +
-    '  float lam = max(dot(n, uSun), 0.0);\n' +
-    '  vec3 lit = aCol.rgb * (uSunCol * lam + mix(uGnd, uSky, n.y * 0.5 + 0.5));\n' +
-    // Alpha below 1 marks a lamp: lighthouse lanterns, windows, headlights. They show their own
-    // colour, faintly by day and fully once the sun is low.
-    '  float e = (1.0 - aCol.a) * (0.3 + 0.7 * uGlow);\n' +
-    '  lit = mix(lit, aCol.rgb * (1.0 + 0.5 * uGlow), e);\n' +
     '  float d = length(p);\n' +
-    '  vCol = mix(lit, fogCol(p / max(d, 0.01)), fogAmt(d));\n' +
+    '  vec3 v = p / max(d, 0.01);\n' +
+    '  float a = aCol.a;\n' +
+    '  vec3 lit;\n' +
+    '  if (a > 0.745 && a < 0.999) {\n' +
+    // A cloud, or the marine layer: alpha 191..254 carries the height through the cloud (0 at the
+    // flat base, 1 at the top). Clouds scatter: a soft terminator, far more sky light than rock
+    // gets, a belly in the cloud's own shade, thin edges that take the colour of the sky behind
+    // them, and a silver lining where the sun is behind.
+    '    float k = (a * 255.0 - 191.0) / 63.0;\n' +
+    '    float wrap = clamp((dot(n, uSun) + 0.6) / 1.6, 0.0, 1.0);\n' +
+    '    float thin = 1.0 - abs(dot(n, v));\n' +
+    '    thin *= thin;\n' +
+    '    float back = max(dot(v, uSun), 0.0);\n' +
+    '    vec3 amb = (uSky * 0.7 + vec3(0.21)) * mix(0.76, 1.0, k);\n' +
+    '    lit = aCol.rgb * (uSunCol * wrap * mix(0.32, 0.56, k) + amb);\n' +
+    '    vec3 behind = mix(fogClear(v), uZen, sqrt(max(v.y, 0.0)));\n' +
+    '    lit = mix(lit, behind * 1.06 + vec3(0.04), thin * 0.5);\n' +
+    '    lit += uSunCol * thin * back * back * back * 0.85;\n' +
+    '  } else {\n' +
+    '    float lam = max(dot(n, uSun), 0.0);\n' +
+    '    lit = aCol.rgb * (uSunCol * lam + mix(uGnd, uSky, n.y * 0.5 + 0.5));\n' +
+    // Alpha below 0.75 marks a lamp: lighthouse lanterns, windows, headlights. They show their own
+    // colour, faintly by day and fully once the sun is low.
+    '    float e = (1.0 - a) * (0.3 + 0.7 * uGlow);\n' +
+    '    lit = mix(lit, aCol.rgb * (1.0 + 0.5 * uGlow), e);\n' +
+    '  }\n' +
+    '  vCol = mix(lit, fogCol(v), fogAmt(p));\n' +
     '}\n';
 
   var LIT_FS =
@@ -117,7 +175,7 @@ var R3 = (function () {
     '  float rs = max(dot(rf, uSun), 0.0);\n' +
     '  vec3 sky = mix(uSky, uFogB, rs * rs);\n' +
     '  vec3 col = mix(uDeep, sky, 0.1 + 0.8 * fr);\n' +
-    '  float f = fogAmt(d);\n' +
+    '  float f = fogAmt(p);\n' +
     '  vCol = mix(col, fogCol(v), f);\n' +
     '  vSpec = pow(rs, 60.0) * (1.0 - f);\n' +
     '  vA = mix(mix(0.52, 0.94, fr), 1.0, f);\n' +
@@ -148,9 +206,15 @@ var R3 = (function () {
     '  vec3 d = normalize(aDir);\n' +
     '  gl_Position = uVP * vec4(d * 50.0, 1.0);\n' +
     '  float up = max(d.y, 0.0);\n' +
-    '  vec3 c = mix(fogCol(d), uZen, pow(up, 0.5));\n' +
+    '  vec3 c = mix(fogClear(d), uZen, pow(up, 0.5));\n' +
     '  float s = max(dot(d, uSun), 0.0);\n' +
     '  c += uGlowC * (pow(s, 12.0) * 0.4 + pow(s, 200.0) * 0.6) * (1.0 - up * 0.6);\n' +
+    // Inside the murk the sky shows only through what fog lies between here and the top along
+    // this direction: a glow overhead near the top, nothing level or down.
+    '  if (uFogL.z > 0.001) {\n' +
+    '    float t = d.y > 0.01 ? exp(-uFogL.y * max(uFogL.x, 0.0) / d.y) : 0.0;\n' +
+    '    c = mix(c, mix(fogIn(d), c, t), uFogL.z);\n' +
+    '  }\n' +
     '  vCol = c;\n' +
     '}\n';
 
@@ -171,7 +235,7 @@ var R3 = (function () {
     'void main() {\n' +
     '  gl_Position = uVP * vec4(aPos, 1.0);\n' +
     '  vUV = aUV;\n' +
-    '  vCol = vec4(aCol.rgb, aCol.a * (1.0 - fogAmt(length(aPos))));\n' +
+    '  vCol = vec4(aCol.rgb, aCol.a * (1.0 - fogAmt(aPos)));\n' +
     '}\n';
 
   var FX_FS =
@@ -203,7 +267,7 @@ var R3 = (function () {
     '  gl_Position = uVP * vec4(p, 1.0);\n' +
     '  vV = aV.x;\n' +
     '  vK = aV.y;\n' +
-    '  vA = aV.z * (1.0 - fogAmt(length(p)));\n' +
+    '  vA = aV.z * (1.0 - fogAmt(p));\n' +
     '  vPh = uT + sin(aU * 0.0071) * 0.3 + sin(aU * 0.0193 + 1.3) * 0.12;\n' +
     '}\n';
 
@@ -256,7 +320,7 @@ var R3 = (function () {
     return { p: p, u: u, n: attribs.length };
   }
 
-  var FOG_U = ['uFogA', 'uFogB', 'uFog', 'uSun'];
+  var FOG_U = ['uFogA', 'uFogB', 'uFog', 'uSun', 'uFogL', 'uFogN', 'uFogUp', 'uFogDn'];
   var progs = {};
   var current = null;
   var enabledAttribs = 0;
@@ -520,6 +584,24 @@ var R3 = (function () {
     return { vbo: vbo, ibo: ibo, count: mb.idx ? mb.ni : mb.nv, bytes: mb.nv * 20 + mb.ni * 2 };
   }
 
+  /**
+   * A chunk's vertices alone. Its index lists (near, mid and far detail, see world.js) are uploaded
+   * separately with uploadIdx and all draw from this one buffer.
+   */
+  function uploadVerts(mb) {
+    var vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(mb.buf, 0, mb.nv * 20), gl.STATIC_DRAW);
+    return { vbo: vbo, ibo: null, count: 0, bytes: mb.nv * 20 };
+  }
+
+  function uploadIdx(arr) {
+    var ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, arr, gl.STATIC_DRAW);
+    return { vbo: null, ibo: ibo, count: arr.length, bytes: arr.length * 2 };
+  }
+
   function free(mesh) {
     if (!mesh) {
       return;
@@ -674,7 +756,7 @@ var R3 = (function () {
     current = null;
     enabledAttribs = 0;
     progs.lit = program(LIT_VS, LIT_FS, ['aPos', 'aNor', 'aCol'],
-      ['uVP', 'uOff', 'uSunCol', 'uSky', 'uGnd', 'uGlow', 'uAlpha'].concat(FOG_U));
+      ['uVP', 'uOff', 'uSunCol', 'uSky', 'uGnd', 'uGlow', 'uAlpha', 'uZen'].concat(FOG_U));
     progs.water = program(WATER_VS, WATER_FS, ['aXZ'],
       ['uVP', 'uOff', 'uPh', 'uUV', 'uRough', 'uSky', 'uDeep', 'uTex', 'uSunCol'].concat(FOG_U));
     progs.sky = program(SKY_VS, SKY_FS, ['aDir'], ['uVP', 'uZen', 'uGlowC'].concat(FOG_U));
@@ -698,6 +780,8 @@ var R3 = (function () {
     progs: progs,
     use: use,
     upload: upload,
+    uploadVerts: uploadVerts,
+    uploadIdx: uploadIdx,
     free: free,
     bindLit: bindLit,
     bindSurf: bindSurf,

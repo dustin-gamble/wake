@@ -74,8 +74,7 @@ function planChunks(camZ, birdZ) {
     if (Object.prototype.hasOwnProperty.call(chunks, k)) {
       var c = chunks[k];
       if ((c.i < i0 - 1 || c.i > i1 + 1) && c !== building) {
-        R3.free(c.mesh);
-        R3.free(c.surf);
+        freeChunk(c);
         delete chunks[k];
         buildStats.freed++;
       }
@@ -87,6 +86,18 @@ function planChunks(camZ, birdZ) {
     if (ch && ch.ready) {
       chunkList.push(ch);
     }
+  }
+}
+
+/** A chunk's buffers: one vertex buffer, its near/mid/far index lists, and the surf. */
+function freeChunk(c) {
+  R3.free(c.mesh);
+  R3.free(c.surf);
+  if (c.lod) {
+    R3.free(c.lod.near);
+    R3.free(c.lod.mid);
+    R3.free(c.lod.far);
+    c.lod = null;
   }
 }
 
@@ -445,7 +456,25 @@ var light = { sun: [0, 0, 0], sunCol: [0, 0, 0], sky: [0, 0, 0], gnd: [0, 0, 0],
   fogA: [0, 0, 0], fogB: [0, 0, 0], glowC: [0, 0, 0], deep: [0, 0, 0], wsky: [0, 0, 0],
   fog: [0, 0, 1], glow: 0, el: 30, rough: 1 };
 var GREY = [0.44, 0.48, 0.54];
-var WHITEOUT = [0.86, 0.88, 0.90];
+
+/*
+ * What the camera sees of the murk (3.32). Visual only: the game's own `state.fog` (flock, drag,
+ * photos, labels) is untouched. `depth` comes from the deck mesh itself (deckAt), so the fog starts
+ * exactly where the white surface the rower can see starts - sinking into the deck is a gradual
+ * fade, not the pop it was when this followed the game's lagged fog value. The shaders read it as
+ * uFogL (top above the camera, density, amount), uFogN (drifting patch phases) and two colours.
+ */
+var fogView = { amount: 0, depth: -1000, top: 0, density: 0, n: [0, 0, 0],
+  up: [0.9, 0.92, 0.94], dn: [0.6, 0.66, 0.72] };
+var FOG_UP = [0.90, 0.92, 0.94];
+var FOG_DN = [0.50, 0.57, 0.64];
+var CLOUD_UP = [0.95, 0.96, 0.97];
+var CLOUD_DN = [0.74, 0.77, 0.81];
+// Per metre. In the thick of the layer about 540 m to lose a thing (350 m in a thick patch, 1.4 km
+// in a thin one); just under the top a little under half as dense. A cloud is thicker: ~150 m.
+var FOG_DENSITY = 0.0085;
+var CLOUD_DENSITY = 0.03;
+var TWO_PI = Math.PI * 2;
 
 function mix3(out, a, b, t) {
   out[0] = a[0] + (b[0] - a[0]) * t;
@@ -497,22 +526,56 @@ function stepLight() {
     light.glow = Math.max(light.glow, storm * 0.7);
   }
   light.rough = 1 + 1.6 * storm;
-  // Inside the marine layer, or a cloud: white all round, the bird and little else.
-  var white = Math.max(state.fog, state.cloud);
-  if (white > 0.001) {
-    mix3(light.fogA, light.fogA, WHITEOUT, white);
-    mix3(light.fogB, light.fogB, WHITEOUT, white * 0.9);
-    fogStart = lerp(fogStart, 2, white);
-    fogEnd = lerp(fogEnd, 170, Math.pow(white, 0.7));
-    // The sky goes too: blue overhead through a whiteout reads as a hole in the fog.
-    mix3(light.zen, light.zen, WHITEOUT, white);
-    light.glowC[0] *= 1 - white;
-    light.glowC[1] *= 1 - white;
-    light.glowC[2] *= 1 - white;
-  }
+  stepFogView(el, storm);
   light.fog[0] = fogStart;
   light.fog[1] = 1 / Math.max(1, fogEnd - fogStart);
   light.fog[2] = 1;
+}
+
+function stepFogView(el, storm) {
+  var F = fogView;
+  var deck = deckAt(cam.x, cam.z);
+  var depth = deck - cam.y;
+  F.depth = depth;
+  // From 20 m above the deck's surface to 20 m into it: the top of a layer is not a sheet.
+  var vis = deck > -39 ? smooth01((depth + 20) / 40) : 0;
+  var cloud = state.cloud;
+  var dim = 0.72 + 0.28 * smooth01(el / 22);
+  if (cloud > vis && cloud > 0.001) {
+    F.amount = cloud;
+    F.top = 1e5;
+    F.density = CLOUD_DENSITY;
+    mix3(F.up, CLOUD_UP, light.fogB, 0.14);
+    mix3(F.dn, CLOUD_DN, GREY, Math.min(1, storm * 0.9));
+  } else {
+    F.amount = vis;
+    F.top = depth;
+    F.density = FOG_DENSITY * (0.45 + 0.55 * smooth01(depth / 70));
+    mix3(F.up, FOG_UP, light.fogB, 0.18);
+    mix3(F.dn, FOG_DN, light.wsky, 0.3);
+    if (storm > 0.001) {
+      mix3(F.up, F.up, GREY, storm * 0.5);
+      mix3(F.dn, F.dn, GREY, storm * 0.6);
+    }
+  }
+  for (var i = 0; i < 3; i++) {
+    F.up[i] *= dim;
+    F.dn[i] *= dim;
+  }
+  if (F.amount < 0.001) {
+    F.amount = 0;
+    return;
+  }
+  // The patches are fixed to the ground and drift on the wind, so you fly through them. The page
+  // works the phases out in doubles and wraps them; the shader only adds its camera-relative part.
+  F.n[0] = (cam.x * 0.0093 + cam.z * 0.0041 + seconds * 0.05) % TWO_PI;
+  F.n[1] = (cam.z * 0.0062 - cam.x * 0.0029 + seconds * 0.031) % TWO_PI;
+  F.n[2] = (cam.x * 0.021 - cam.z * 0.017 + cam.y * 0.03 + seconds * 0.11) % TWO_PI;
+  // Inside, the sun is diffused: the bird and the near ground lose their hard light.
+  var k = 1 - 0.42 * F.amount;
+  light.sunCol[0] *= k;
+  light.sunCol[1] *= k;
+  light.sunCol[2] *= k;
 }
 
 /* ---------------- drawing ---------------- */
@@ -527,6 +590,10 @@ function setFog(pr) {
   gl.uniform3fv(u.uFogB, light.fogB);
   gl.uniform3fv(u.uFog, light.fog);
   gl.uniform3fv(u.uSun, light.sun);
+  gl.uniform4f(u.uFogL, fogView.top, fogView.density, fogView.amount, 0);
+  gl.uniform3fv(u.uFogN, fogView.n);
+  gl.uniform3fv(u.uFogUp, fogView.up);
+  gl.uniform3fv(u.uFogDn, fogView.dn);
 }
 
 function boxVisible(planes, x0, y0, z0, x1, y1, z1) {
@@ -563,17 +630,57 @@ function chunkVisible(b, oz) {
 }
 
 var lodBias = 1;
-var TREE_LOD = [[1200, 10], [2400, 6], [3600, 3], [4800, 2]];
+/*
+ * Detail by distance (3.32). Under NEAR_LOD a chunk draws its near list: the fine terrain, every
+ * tree and the small things on the beach. Beyond it, half the trees (the "A" half) in tenths by
+ * distance - which matches the old 10/6/3/2 tenths of all of them - and past MID_LOD a terrain of
+ * half the rows. lodBias (adaptQuality) pulls them all in.
+ */
+var NEAR_LOD = 1200;
+var MID_LOD = 3000;
+var TREE_TENTHS = [[2400, 10], [3600, 6], [4800, 4]];
 
-function treeCount(ch, dist) {
-  var k = 1;
-  for (var i = 0; i < TREE_LOD.length; i++) {
-    if (dist < TREE_LOD[i][0] * lodBias) {
-      k = TREE_LOD[i][1];
-      break;
+function treeTenths(dist) {
+  for (var i = 0; i < TREE_TENTHS.length; i++) {
+    if (dist < TREE_TENTHS[i][0] * lodBias) {
+      return TREE_TENTHS[i][1];
     }
   }
-  return ch.treeCuts[k];
+  return 2;
+}
+
+/**
+ * Do all four edges of the view point forward along the route? Then nothing at or behind the
+ * camera's z can be on screen, and the part of its own kilometre behind the lens is skipped.
+ */
+function frustumForward() {
+  var tv = Math.tan(cam.fov / 2);
+  var th = tv * canvas.width / Math.max(1, canvas.height);
+  var f = cam.fwd;
+  var u = cam.up;
+  var r = cam.right;
+  for (var sx = -1; sx <= 1; sx += 2) {
+    for (var sy = -1; sy <= 1; sy += 2) {
+      if (f[2] + r[2] * th * sx + u[2] * tv * sy <= 0.01) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Deep in the murk, a chunk whose nearest point is past where the fog is opaque for even its
+ * tallest thing (the thinnest patch, the shortest path under the top) cannot be seen at all.
+ */
+function lostInFog(b, dist) {
+  var F = fogView;
+  if (F.amount < 0.995 || F.top <= 0) {
+    return false;
+  }
+  var rise = b[4] - cam.y;
+  var under = rise > F.top ? Math.max(0.05, F.top / rise) : 1;
+  return dist * F.density * 0.39 * under > 4.6;
 }
 
 function render() {
@@ -614,23 +721,44 @@ function render() {
   gl.uniform3fv(pr.u.uGnd, light.gnd);
   gl.uniform1f(pr.u.uGlow, light.glow);
   gl.uniform1f(pr.u.uAlpha, 1);
+  gl.uniform3fv(pr.u.uZen, light.zen);
   setFog(pr);
+  var trim = frustumForward();
+  var nearD = NEAR_LOD * lodBias;
+  var midD = Math.max(2000, MID_LOD * lodBias);
   for (var i = 0; i < chunkList.length; i++) {
     var ch = chunkList[i];
     var oz = ch.z0 - cam.z;
     var b = ch.box;
-    if (!chunkVisible(b, oz)) {
+    var dist = Math.max(0, oz, -(oz + CHUNK));
+    if (!chunkVisible(b, oz) || lostInFog(b, dist)) {
       ch.visible = false;
       continue;
     }
     ch.visible = true;
-    var dist = Math.max(0, oz, -(oz + CHUNK));
-    var count = treeCount(ch, dist);
+    var lod = ch.lod;
+    var list;
+    var start = 0;
+    var count;
+    if (dist < nearD) {
+      list = lod.near;
+      if (trim && oz < 0) {
+        // The camera's own kilometre: start at the band before the one it is over.
+        start = lod.bands[clamp(Math.floor(-oz / RSTEP) - 1, 0, ROWS)];
+      }
+      count = list.count - start;
+    } else if (dist < midD) {
+      list = lod.mid;
+      count = lod.fineLen + lod.sharedLen + lod.cutA[treeTenths(dist)];
+    } else {
+      list = lod.far;
+      count = lod.coarseLen + lod.sharedLen + lod.cutA[treeTenths(dist)];
+    }
     gl.uniform3f(pr.u.uOff, -cam.x, -cam.y, oz);
     gl.bindBuffer(gl.ARRAY_BUFFER, ch.mesh.vbo);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ch.mesh.ibo);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, list.ibo);
     R3.bindLit();
-    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0);
+    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, start * 2);
     frameStats.draws++;
     frameStats.chunks++;
     frameStats.tris += count / 3;
@@ -802,12 +930,18 @@ function drawActors(t) {
   frameStats.actors = mb.nv / 3;
 }
 
-/** Gulls circling the cliffs, boats, cars on the coast road, and the whales. */
+/**
+ * Gulls circling the cliffs, boats, cars on the coast road, the whales and dolphins; since 3.32
+ * also ships far out on the haze, balloons over the farms and paragliders on the bluffs.
+ */
 function drawLife(mb, t) {
   var gullsDrawn = 0;
   for (var i = 0; i < chunkList.length; i++) {
     var ch = chunkList[i];
     var dz = ch.z0 + CHUNK * 0.5 - cam.z;
+    if (dz > -1500 && dz < 7500 && ch.visible !== false) {
+      drawSights(mb, ch, dz, t);
+    }
     if (dz < -900 || dz > 3200) {
       continue;
     }
@@ -852,6 +986,57 @@ function drawLife(mb, t) {
   }
   drawCars(mb, t);
   drawWhales(mb, t);
+  drawDolphins(mb, t);
+}
+
+function drawSights(mb, ch, dz, t) {
+  // Ships: under way along the coast, at most SHIP_RUN from where they were first seen.
+  for (var s = 0; s < ch.ships.length; s++) {
+    var SH = ch.ships[s];
+    if (SH.t0 === undefined) {
+      SH.t0 = t;
+    }
+    var run = clamp(SH.speed * (t - SH.t0), 0, 2 * SHIP_RUN) - SHIP_RUN;
+    SH.cz = SH.z + SH.dir * run;
+    SH.on = near(SH.x, 12, SH.cz, 95);
+    if (!SH.on) {
+      continue;
+    }
+    basisFromHeading(0, SH.dir);
+    drawShip(mb, SH.x - cam.x, Math.sin(t * 0.4 + SH.seed) * 0.3 - cam.y, SH.cz - cam.z, aF, aU, aS, SH.kind, SH.seed);
+  }
+  if (dz > 5200) {
+    return;
+  }
+  // Balloons drifting over the farm country, each on its own slow loop.
+  for (var b = 0; b < ch.balloons.length; b++) {
+    var BL = ch.balloons[b];
+    var bx = BL.x + Math.sin(t * 0.021 + BL.phase) * 140;
+    var bz = BL.z + Math.cos(t * 0.017 + BL.phase * 1.3) * 140;
+    var by = BL.y + Math.sin(t * 0.13 + BL.phase) * 9;
+    if (!near(bx, by + 10, bz, 32)) {
+      continue;
+    }
+    basisFromHeading(Math.sin(BL.phase), Math.cos(BL.phase));
+    drawBalloon(mb, bx - cam.x, by - cam.y, bz - cam.z, aF, aU, aS, BL.cols, 1.25);
+  }
+  if (dz < -900 || dz > 3200) {
+    return;
+  }
+  // Paragliders working the lift along the bluffs.
+  for (var g = 0; g < ch.gliders.length; g++) {
+    var GL = ch.gliders[g];
+    var ga = GL.phase + t * GL.speed;
+    var gx = GL.x + Math.cos(ga) * GL.r;
+    var gz = GL.z + Math.sin(ga) * GL.r * 0.7;
+    var gy = GL.y + Math.sin(t * 0.35 + GL.phase) * 12;
+    if (!near(gx, gy, gz, 12)) {
+      continue;
+    }
+    var gd = GL.speed > 0 ? 1 : -1;
+    basisFromHeading(-Math.sin(ga) * gd, Math.cos(ga) * gd * 0.7);
+    drawGlider(mb, gx - cam.x, gy - cam.y, gz - cam.z, aF, aU, aS, GL.col, 1.3);
+  }
 }
 
 /* Cars: two lanes of steady traffic, each car a fixed member of its stream so none ever jumps. */
@@ -911,6 +1096,7 @@ var whaleClock = { next: 12 };
 var whaleP = null;
 
 function stepWhales(dt) {
+  stepDolphins(dt);
   if (state.hovering) {
     return;
   }
@@ -934,6 +1120,92 @@ function stepWhales(dt) {
     W.t += dt;
     if (W.t > W.dur + 4 || W.z < cam.z - 300) {
       whales.splice(i, 1);
+    }
+  }
+}
+
+/* Dolphins (3.32): a pod porpoising along the coast, leap after leap, mostly the bird's way. */
+var pods = [];
+var podClock = { next: 20 };
+var LEAP_PERIOD = 1.5;
+var LEAP_AIR = 0.5;
+var DOLPHIN_SPEED = 9;
+
+function stepDolphins(dt) {
+  if (!whaleP) {
+    whaleP = newParams();
+  }
+  podClock.next -= state.hovering ? 0 : dt;
+  if (podClock.next <= 0) {
+    paramsAt(state.along + 800, whaleP);
+    podClock.next = 16 + 26 * (1 - whaleP.whales) + Math.random() * 12;
+    if (pods.length < 1 && Math.random() < 0.3 + 0.6 * whaleP.whales) {
+      var z = state.along + 450 + Math.random() * 700;
+      var x = pathX(z) - 80 - Math.random() * 320;
+      if (heightAt(x, z) > -4) {
+        podClock.next = 3;   // too shallow there: look again shortly
+      } else {
+        var n = 3 + Math.floor(Math.random() * 4);
+        var m = [];
+        for (var k = 0; k < n; k++) {
+          m.push({ side: (Math.random() - 0.5) * 16, back: k * 3 + Math.random() * 14, phase: Math.random(),
+            air: false, x: 0, z: 0 });
+        }
+        pods.push({ x: x, z: z, heading: (Math.random() < 0.7 ? 0 : Math.PI) + (Math.random() - 0.5) * 0.5,
+          t: 0, life: 18, m: m });
+      }
+    }
+  }
+  for (var i = pods.length - 1; i >= 0; i--) {
+    var P = pods[i];
+    P.t += dt;
+    var any = false;
+    for (var j = 0; j < P.m.length; j++) {
+      any = any || P.m[j].air;
+    }
+    if ((P.t > P.life && !any) || P.z + Math.cos(P.heading) * P.t * DOLPHIN_SPEED < cam.z - 400) {
+      pods.splice(i, 1);
+    }
+  }
+}
+
+function drawDolphins(mb, t) {
+  for (var i = 0; i < pods.length; i++) {
+    var P = pods[i];
+    var hx = Math.sin(P.heading);
+    var hz = Math.cos(P.heading);
+    for (var j = 0; j < P.m.length; j++) {
+      var M = P.m[j];
+      var along = P.t * DOLPHIN_SPEED - M.back;
+      var mx = P.x + hx * along - hz * M.side;
+      var mz = P.z + hz * along + hx * M.side;
+      var cyc = (P.t / LEAP_PERIOD + M.phase) % 1;
+      // Past the pod's time, a dolphin finishes the leap it is in and stays down.
+      var air = cyc < LEAP_AIR && (P.t < P.life || M.air);
+      if (air !== M.air) {
+        var dx = mx - cam.x;
+        var dzz = mz - cam.z;
+        if (dx * dx + dzz * dzz < 700 * 700) {
+          droplets(mx, mz);
+        }
+      }
+      M.air = air;
+      if (!air) {
+        continue;
+      }
+      var s = cyc / LEAP_AIR;
+      var y = -1.1 + 3.6 * Math.sin(Math.PI * s);
+      if (!near(mx, y, mz, 4)) {
+        continue;
+      }
+      var pitch = Math.cos(Math.PI * s) * 0.85;
+      var cp = Math.cos(pitch);
+      var sp = Math.sin(pitch);
+      aF[0] = hx * cp; aF[1] = sp; aF[2] = hz * cp;
+      aU[0] = -hx * sp; aU[1] = cp; aU[2] = -hz * sp;
+      aS[0] = -hz; aS[1] = 0; aS[2] = hx;
+      drawWhale(mb, mx - cam.x, y - cam.y, mz - cam.z, aF, aU, aS, 0.2, Math.sin(t * 9 + j) * 0.5,
+        DOLPHIN, DOLPHIN_BELLY);
     }
   }
 }
@@ -1092,7 +1364,7 @@ function stepFx(dt, t) {
     fxQuad(px, py, pz, p.size + p.grow * p.age, p.q, p.r, p.g, p.b, p.a * fade);
   }
   var glow = light.glow;
-  var white = Math.max(state.fog, state.cloud);
+  var white = fogView.amount;
   // Skimming the sea: spray thrown up behind the bird.
   if (!state.hovering && state.agl < 34 && state.ground < 1 && state.airspeed > 35 && white < 0.5) {
     fxClock.spray -= dt;
@@ -1123,6 +1395,14 @@ function stepFx(dt, t) {
         2.2, 9 + B.speed, 3, 246, 250, 252, 0.7, true);
       strip(B.cx + hx * 7 - cam.x, 0.3 - cam.y, B.cz + hz * 7 - cam.z, -hx * 12, 0, -hz * 12,
         0.8, 3.2, 3, 255, 255, 255, 0.55, true);
+    }
+    // Ships: a long pale wake fanning out astern.
+    for (var sw = 0; sw < ch.ships.length; sw++) {
+      var SW = ch.ships[sw];
+      if (SW.on && ch.visible !== false) {
+        strip(SW.x - cam.x, 0.3 - cam.y, SW.cz - SW.dir * 70 - cam.z, 0, 0, -SW.dir * 320,
+          14, 60, 3, 240, 246, 250, 0.3, true);
+      }
     }
     // Lamps: lighthouse beams sweeping, a wheel's lights, the harbour light, brighter at dusk.
     for (var l = 0; l < ch.lamps.length; l++) {
@@ -1190,6 +1470,10 @@ function stepFx(dt, t) {
   // Thin: at 2.2 m across, rain a few metres from the lens read as flying shards of glass.
   streaks(t, Math.round(nRain * 1.4), 0.42, 205, 214, 228, 26, 0.45);
   streaks(t + 37.1, nRush, 0.16 * rush, 255, 255, 255, 34, 0.4);
+  // Inside the murk: a few faint threads of mist streaming past, so the fog moves.
+  if (white > 0.2 && !state.hovering) {
+    streaks(t + 71.3, Math.round(14 * white), 0.12 * white, 236, 240, 246, 40, 0.9);
+  }
   // Rising air: warm threads climbing the cliffs off the left wing.
   var liftShow = Math.max(lifting.strength, !state.hovering && lifting.nextIn < 900 ? 0.3 * (1 - lifting.nextIn / 900) : 0);
   if (liftShow > 0.02) {
@@ -1215,6 +1499,16 @@ function splash(x, z, k) {
       Math.sin(a) * s, 1.6, 2.2 * k, 2.4, 0, 244, 248, 252, 0.8, 14);
   }
   spawn(x, 0.4, z, 0, 0, 0, 2.4, 6 * k, 9, 2, 250, 252, 255, 0.5, 0);
+}
+
+/** A dolphin's small splash: a handful of drops, not a whale's. */
+function droplets(x, z) {
+  for (var i = 0; i < 5; i++) {
+    var a = Math.random() * Math.PI * 2;
+    var s = 1.5 + Math.random() * 2.5;
+    spawn(x + Math.cos(a), 0.6, z + Math.sin(a), Math.cos(a) * s, 3 + Math.random() * 4, Math.sin(a) * s,
+      0.9, 0.7, 1.4, 0, 244, 248, 252, 0.7, 12);
+  }
 }
 
 /** Streaks in a tube round the line of flight, rushing toward the camera. */
@@ -1566,7 +1860,6 @@ function step(now) {
   stepLight();
 
   // Wave and surf phases in doubles, wrapped, so the shaders never see a large clock.
-  var TWO_PI = Math.PI * 2;
   tPhase.water[0] = (cam.x * 0.0061 + cam.z * 0.0042 + seconds * 0.9) % TWO_PI;
   tPhase.water[1] = (cam.x * -0.0038 + cam.z * 0.0097 + seconds * 1.3) % TWO_PI;
   tPhase.water[2] = (cam.x * 0.021 + cam.z * -0.013 + seconds * 2.1) % TWO_PI;

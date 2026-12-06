@@ -6,6 +6,8 @@ import android.graphics.LightingColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
 
@@ -14,18 +16,23 @@ import android.graphics.Shader;
  * Choir's flagship while the rower's legs charge the jump drive home.
  *
  * <p>Side view, the hero ship big at left facing the fleet. Every stroke is visible three ways: the
- * engines flare and the ship surges, the dorsal turret fires a bolt at the fleet, and the jump hoop
- * around the hull fills a little further with light, its beads spinning faster as the charge climbs.
+ * engines flare and the ship surges, the dorsal turret fires, and the jump hoop around the hull fills
+ * a little further with light, its beads spinning faster as the charge climbs.
+ *
+ * <p>The action loop: waves of Varrak FIGHTERS swoop in from the fleet, weave, strafe the shield and
+ * peel away; every 9-14 s a cruiser looses a MISSILE VOLLEY that arcs in slowly with smoke trails.
+ * Each drive's turret shot goes for a missile first, then the nearest fighter - a typical stroke
+ * downs one, a weak one only scorches it, a big one (1.2x typical) fires a second shot. With nothing
+ * in the air the shot hits a cruiser and leaves it burning. An unshot missile hits the hull hard.
  * Broadsides are held-power challenges: hold it and the shield throws the beam back at the shooter.
  * Two leg decisions: the picket line (ram it or hide behind the moon) and the flagship (drag it into
- * the jump or jump clean). The chapter ends in the jump itself.
+ * the jump or jump clean). The last stretch is the fleet's all-out push, and it ends in the jump.
  */
 final class StarshipBattle extends StarshipScene {
 
     private static final int EV_BROADSIDE = 1;
     private static final float[] SHOT_AT = {0.08f, 0.20f, 0.29f, 0.52f, 0.64f, 0.74f, 0.88f};
     private static final int STREAKS = 34;
-    private static final int BOLTS = 6;
     private static final int DECOYS = 5;
     private static final int PICKETS = 4;
     private static final float FLAG_AT = 0.14f;
@@ -33,6 +40,22 @@ final class StarshipBattle extends StarshipScene {
     private static final float DECOY_END = 0.42f;
 
     private static LightingColorFilter holoTint;
+    private static LightingColorFilter flashTint;
+    private static final String[] KILL_WORDS = {"SPLASH ONE!", "BOOM!", "SCRAPPED!", "KA-BLAM!", "DOWN!",
+            "TOAST!"};
+    private static final String[] MISSILE_WORDS = {"POPPED!", "INTERCEPT!", "FLAK!", "NOT TODAY!"};
+    private static final String[] CHAIN = {"", "", "DOUBLE!", "TRIPLE!", "CHAIN x4", "CHAIN x5", "CHAIN x6",
+            "CHAIN x7", "ACE!"};
+    private static final float FINALE = 0.90f;
+    /* fighters: 0 off, 1 inbound weaving, 2 strafing and turning, 3 leaving */
+    private static final int FN = 8;
+    private static final int MN = 4;
+    private static final int TB = 8;
+    private static final int EB = 4;
+    private static final int FIRES = 8;
+    private static final int T_MISSILE = 0;
+    private static final int T_FIGHTER = 100;
+    private static final int T_SHIP = 200;
 
     private Bitmap back;
     private Bitmap shipBmp;
@@ -46,16 +69,87 @@ final class StarshipBattle extends StarshipScene {
     private Bitmap moonBmp;
     private float shipW;
     private float shipH;
+    private Bitmap fighterBmp;
+    private Bitmap missileBmp;
+    private float[] cruiserW;
+
+    private final int[] fOn = new int[FN];
+    private final float[] fX = new float[FN];
+    private final float[] fY = new float[FN];
+    private final float[] fVx = new float[FN];
+    private final float[] fVy = new float[FN];
+    private final float[] fBaseY = new float[FN];
+    private final float[] fPh = new float[FN];
+    private final float[] fAmp = new float[FN];
+    private final float[] fSpeed = new float[FN];
+    private final float[] fStrafeX = new float[FN];
+    private final float[] fHp = new float[FN];
+    private final float[] fAge = new float[FN];
+    private final double[] fHitAt = new double[FN];
+
+    private final boolean[] mOn = new boolean[MN];
+    private final float[] mX0 = new float[MN];
+    private final float[] mY0 = new float[MN];
+    private final float[] mCx = new float[MN];
+    private final float[] mCy = new float[MN];
+    private final float[] mX1 = new float[MN];
+    private final float[] mY1 = new float[MN];
+    private final float[] mT = new float[MN];
+    private final float[] mDur = new float[MN];
+    private final float[] mHp = new float[MN];
+    private final float[] mX = new float[MN];
+    private final float[] mY = new float[MN];
+    private final float[] mAng = new float[MN];
+
+    private final boolean[] tbOn = new boolean[TB];
+    private final float[] tbX = new float[TB];
+    private final float[] tbY = new float[TB];
+    private final float[] tbVx = new float[TB];
+    private final float[] tbVy = new float[TB];
+    private final float[] tbK = new float[TB];
+    private final float[] tbDx = new float[TB];
+    private final float[] tbDy = new float[TB];
+    private final float[] tbAge = new float[TB];
+    private final int[] tbT = new int[TB];
+    private int tbNext;
+
+    private final boolean[] ebOn = new boolean[EB];
+    private final boolean[] ebHit = new boolean[EB];
+    private final float[] ebX0 = new float[EB];
+    private final float[] ebY0 = new float[EB];
+    private final float[] ebX1 = new float[EB];
+    private final float[] ebY1 = new float[EB];
+    private final float[] ebAge = new float[EB];
+    private int ebNext;
+
+    private final int[] fireT = new int[FIRES];
+    private final float[] fireDx = new float[FIRES];
+    private final float[] fireDy = new float[FIRES];
+    private final double[] fireAt = new double[FIRES];
+    private int fireNext;
+
+    private boolean wasPlay;
+    private double nextWaveAt;
+    private int waveLeft;
+    private double waveSpawnAt;
+    private double nextVolleyAt;
+    private int volleyLeft;
+    private double volleySpawnAt;
+    private int volleyFrom;
+    private double muzzleAt = -10;
+    private float muzzleK = 1f;
+    private int kills;
+    private int combo;
+    private double lastKillAt = -100;
+    private double hitPopAt = -10;
+    private int cruiserNext;
+    private boolean finaleSaid;
 
     private final float[] streakX = new float[STREAKS];
     private final float[] streakY = new float[STREAKS];
     private final float[] streakL = new float[STREAKS];
     private final float[] streakBuf = new float[STREAKS * 4];
     private final float[] arcBuf = new float[8 * 4];
-    private final double[] boltAt = new double[BOLTS];
-    private final int[] boltTarget = new int[BOLTS];
-    private final float[] boltDy = new float[BOLTS];
-    private int boltNext;
     private final float[] decoyX = {0.10f, 0.20f, 0.52f, 0.40f, 0.04f};
     private final float[] decoyY = {0.36f, 0.90f, 0.90f, 0.30f, 0.88f};
     private final double[] decoyDeadAt = new double[DECOYS];
@@ -121,8 +215,12 @@ final class StarshipBattle extends StarshipScene {
         flagBmp = StarshipArt.flagship(Math.round(900f * u));
         moonBmp = buildMoon(Math.round(620f * u));
         back = buildBack();
+        fighterBmp = buildFighter(Math.round(150f * u));
+        missileBmp = buildMissile(Math.round(96f * u));
+        cruiserW = new float[] {380f * u, 560f * u, 660f * u};
         if (holoTint == null) {
             holoTint = new LightingColorFilter(0xFF3A8A9A, 0x00206070);
+            flashTint = new LightingColorFilter(0xFFFFFFFF, 0x807060);
         }
         java.util.Random r = new java.util.Random(4);
         for (int i = 0; i < STREAKS; i++) {
@@ -156,6 +254,8 @@ final class StarshipBattle extends StarshipScene {
         picketBmp = null;
         flagBmp = null;
         moonBmp = null;
+        fighterBmp = null;
+        missileBmp = null;
     }
 
     @Override
@@ -180,8 +280,28 @@ final class StarshipBattle extends StarshipScene {
         hotSaid = prog > 0.07f;
         ambientAt = g.now() + 3;
         exitK = 0;
-        for (int i = 0; i < BOLTS; i++) {
-            boltAt[i] = -10;
+        wasPlay = false;
+        kills = 0;
+        combo = 0;
+        finaleSaid = prog > FINALE + 0.01f;
+        nextWaveAt = g.now() + 1.0;
+        nextVolleyAt = g.now() + 11;
+        waveLeft = 0;
+        volleyLeft = 0;
+        for (int i = 0; i < FN; i++) {
+            fOn[i] = 0;
+        }
+        for (int i = 0; i < MN; i++) {
+            mOn[i] = false;
+        }
+        for (int i = 0; i < TB; i++) {
+            tbOn[i] = false;
+        }
+        for (int i = 0; i < EB; i++) {
+            ebOn[i] = false;
+        }
+        for (int i = 0; i < FIRES; i++) {
+            fireAt[i] = -100;
         }
     }
 
@@ -194,11 +314,14 @@ final class StarshipBattle extends StarshipScene {
         float speed = g.boatSpeed();
         float d = g.drive();
         push += (d - push) * Math.min(1f, dt * (d > push ? 7f : 2f));
-        if (d > 0.12f && lastDrive <= 0.12f) {
-            fireBolt(now);
-            g.shake.kick(2.5f * u);
-        }
         lastDrive = d;
+        boolean play = g.inPlay();
+        if (play && !wasPlay) {
+            // A wave is already on its way when the doors open.
+            nextWaveAt = now + 0.6;
+            nextVolleyAt = now + 11;
+        }
+        wasPlay = play;
         worldPx += speed * 70f * u * dt * (1f + 6f * exitK);
         spin += dt * (40f + 400f * charge / 100f + 120f * push);
         pulse = Math.max(0f, pulse - dt * 1.5f);
@@ -277,6 +400,451 @@ final class StarshipBattle extends StarshipScene {
             g.fx.spawn(shipX + (rnd.nextFloat() - 0.3f) * shipW * 0.4f, shipY - shipH * 0.2f,
                     -40 * u - rnd.nextFloat() * 80 * u, -60 * u - rnd.nextFloat() * 60 * u, 1.4f, 7 * u, 0x80606060, false);
         }
+        if (!finaleSaid && prog >= FINALE && play) {
+            finaleSaid = true;
+            g.pop("EVERYTHING THEY'VE GOT!", w * 0.55f, popY(h * 0.30f), 0xFFFF8A3D, 40f);
+            nextWaveAt = Math.min(nextWaveAt, now + 1.0);
+        }
+        stepWaves(dt, now, play);
+        stepFighters(dt, now, play);
+        stepMissiles(dt, now, play);
+        stepTurret(dt, now);
+        stepEnemyBolts(dt, now);
+    }
+
+    private float popY(float y) {
+        return Math.max(y, g.bandHeight() + 190f * u);
+    }
+
+    /* ================================================================ fighters and missiles ===== */
+
+    private boolean quiet(double now) {
+        // No new attackers over a decision panel, the ram, or the jump itself.
+        return g.decisionActive() || (pieceA == 1 && now - pieceAAt < 3) || exitK > 0 || prog > 0.985f;
+    }
+
+    private void stepWaves(float dt, double now, boolean play) {
+        if (!play || quiet(now)) {
+            if (nextWaveAt < now + 1.5) {
+                nextWaveAt = now + 1.5;
+            }
+            if (nextVolleyAt < now + 3) {
+                nextVolleyAt = now + 3;
+            }
+            return;
+        }
+        boolean finale = prog >= FINALE;
+        int ng = Math.min(2, g.ng());
+        if (waveLeft == 0 && now >= nextWaveAt) {
+            waveLeft = Math.min(5, (prog < 0.3f ? 3 : 4) + (finale ? 1 : 0) + (ng > 0 ? 1 : 0));
+            waveSpawnAt = now;
+            nextWaveAt = now + (finale ? 5.0 : lerp(9.5f, 6.5f, prog) + rnd.nextFloat() * 2.0);
+        }
+        if (waveLeft > 0 && now >= waveSpawnAt) {
+            if (spawnFighter()) {
+                waveLeft--;
+            } else {
+                waveLeft = 0;
+            }
+            waveSpawnAt = now + 0.35 + rnd.nextFloat() * 0.25;
+        }
+        boolean broadside = g.eventId() == EV_BROADSIDE;
+        if (volleyLeft == 0 && now >= nextVolleyAt && !broadside) {
+            volleyLeft = Math.min(MN, (prog < 0.4f ? 2 : 3) + (ng > 0 ? 1 : 0));
+            volleySpawnAt = now;
+            volleyFrom = live(flagIn() && rnd.nextInt(3) == 0 ? 3 : rnd.nextInt(3));
+            nextVolleyAt = now + (finale ? 8.0 : lerp(14f, 9.5f, prog) + rnd.nextFloat() * 2.5);
+            g.pop("MISSILES!", enemyX(volleyFrom), popY(enemyY(volleyFrom) - 70f * u), 0xFFFF5A40, 42f);
+            g.sayAction(StarshipLines.BIG_HIT, 26);
+        }
+        if (volleyLeft > 0 && now >= volleySpawnAt) {
+            if (spawnMissile(volleyFrom)) {
+                volleyLeft--;
+            } else {
+                volleyLeft = 0;
+            }
+            volleySpawnAt = now + 0.45;
+        }
+    }
+
+    private boolean spawnFighter() {
+        for (int i = 0; i < FN; i++) {
+            if (fOn[i] != 0) {
+                continue;
+            }
+            fOn[i] = 1;
+            fX[i] = w + 90f * u;
+            fBaseY[i] = h * (0.40f + rnd.nextFloat() * 0.40f);
+            fY[i] = fBaseY[i];
+            fPh[i] = rnd.nextFloat() * 6.28f;
+            fAmp[i] = (50f + rnd.nextFloat() * 60f) * u;
+            fSpeed[i] = (400f + rnd.nextFloat() * 110f) * u * (prog >= FINALE ? 1.12f : 1f);
+            fStrafeX[i] = shipX + shipW * 0.66f + rnd.nextFloat() * 280f * u;
+            fHp[i] = g.ng() > 0 ? 1.05f : 0.8f;
+            fAge[i] = 0;
+            fHitAt[i] = -10;
+            fVx[i] = -fSpeed[i];
+            fVy[i] = 0;
+            return true;
+        }
+        return false;
+    }
+
+    private void stepFighters(float dt, double now, boolean play) {
+        for (int i = 0; i < FN; i++) {
+            if (fOn[i] == 0) {
+                continue;
+            }
+            fAge[i] += dt;
+            if (fOn[i] == 1) {
+                float wv = 2.2f;
+                fVx[i] = -fSpeed[i];
+                fVy[i] = (float) Math.cos(fAge[i] * wv + fPh[i]) * fAmp[i] * wv;
+                fX[i] += fVx[i] * dt;
+                fY[i] = fBaseY[i] + (float) Math.sin(fAge[i] * wv + fPh[i]) * fAmp[i];
+                if (fX[i] <= fStrafeX[i]) {
+                    // Strafing run: one shot at the shield, then break away.
+                    fOn[i] = 2;
+                    fAge[i] = 0;
+                    if (play) {
+                        fireRed(fX[i] - fighterBmp.getWidth() * 0.45f, fY[i], rnd.nextFloat() < 0.6f);
+                    }
+                    fVy[i] = (fY[i] < shipY ? -1f : 1f) * (240f + rnd.nextFloat() * 120f) * u;
+                }
+            } else {
+                if (fOn[i] == 2) {
+                    // Turning: the dive flattens and the fighter swings back toward the fleet.
+                    float k = clamp01(fAge[i] / 0.9f);
+                    fVx[i] = lerp(-fSpeed[i] * 0.6f, fSpeed[i] * 0.9f, k);
+                    if (k >= 1f) {
+                        fOn[i] = 3;
+                    }
+                }
+                fX[i] += fVx[i] * dt;
+                fY[i] += fVy[i] * dt;
+                if (fX[i] > w + 140f * u || fY[i] < -120f * u || fY[i] > h + 120f * u) {
+                    fOn[i] = 0;
+                }
+            }
+        }
+    }
+
+    private boolean spawnMissile(int from) {
+        for (int i = 0; i < MN; i++) {
+            if (mOn[i]) {
+                continue;
+            }
+            mOn[i] = true;
+            mX0[i] = enemyX(from);
+            mY0[i] = enemyY(from);
+            mX1[i] = shipX + shipW * (0.20f + rnd.nextFloat() * 0.25f);
+            mY1[i] = shipY + (rnd.nextFloat() - 0.5f) * shipH * 0.5f;
+            float up = (rnd.nextBoolean() ? -1f : 1f) * (120f + rnd.nextFloat() * 160f) * u;
+            mCx[i] = (mX0[i] + mX1[i]) * 0.5f + 80f * u;
+            mCy[i] = Math.max(g.bandHeight() + 220f * u, Math.min(h - 60f * u, (mY0[i] + mY1[i]) * 0.5f + up));
+            mT[i] = 0;
+            mDur[i] = (prog >= FINALE ? 3.6f : 4.4f) - 0.3f * Math.min(2, g.ng());
+            mHp[i] = 0.55f;
+            mX[i] = mX0[i];
+            mY[i] = mY0[i];
+            g.flash(mX0[i], mY0[i], 50f * u, 0.18f, 0xFFFFB060);
+            return true;
+        }
+        return false;
+    }
+
+    private void stepMissiles(float dt, double now, boolean play) {
+        for (int i = 0; i < MN; i++) {
+            if (!mOn[i]) {
+                continue;
+            }
+            mT[i] += dt / mDur[i];
+            // A slow start, then it accelerates in.
+            float t = Math.min(1f, mT[i]);
+            float e = t * t * (1.6f - 0.6f * t);
+            float a = 1f - e;
+            float x = a * a * mX0[i] + 2 * a * e * mCx[i] + e * e * mX1[i];
+            float y = a * a * mY0[i] + 2 * a * e * mCy[i] + e * e * mY1[i];
+            mAng[i] = (float) Math.toDegrees(Math.atan2(y - mY[i], x - mX[i]));
+            mX[i] = x;
+            mY[i] = y;
+            if (rnd.nextFloat() < dt * 22f) {
+                double r = Math.toRadians(mAng[i]);
+                g.fx.spawn(x - (float) Math.cos(r) * 40f * u, y - (float) Math.sin(r) * 40f * u,
+                        (rnd.nextFloat() - 0.5f) * 30f * u, -20f * u, 0.9f, (6f + rnd.nextFloat() * 4f) * u,
+                        0x70A0A0A8, false);
+            }
+            if (mT[i] >= 1f) {
+                mOn[i] = false;
+                if (play) {
+                    hullHitAt = now;
+                    smokeUntil = Math.max(smokeUntil, now + 4);
+                    g.boom(x, y, 70f * u, 0xFF4A5560);
+                    g.damage(1.5f);
+                    g.shake.kick(14f * u);
+                    g.hitStop = Math.max(g.hitStop, 0.08f);
+                    g.pop("MISSILE HIT!", x, popY(y - 110f * u), 0xFFF0655D, 36f);
+                }
+            }
+        }
+    }
+
+    private void fireRed(float x0, float y0, boolean hit) {
+        int b = ebNext;
+        ebNext = (ebNext + 1) % EB;
+        ebOn[b] = true;
+        ebHit[b] = hit;
+        ebAge[b] = 0;
+        ebX0[b] = x0;
+        ebY0[b] = y0;
+        ebX1[b] = shipX + shipW * (0.15f + rnd.nextFloat() * 0.35f);
+        ebY1[b] = shipY + (rnd.nextFloat() - 0.5f) * shipH * 0.7f;
+    }
+
+    private void stepEnemyBolts(float dt, double now) {
+        for (int b = 0; b < EB; b++) {
+            if (!ebOn[b]) {
+                continue;
+            }
+            ebAge[b] += dt;
+            if (ebAge[b] < 0.22f) {
+                continue;
+            }
+            ebOn[b] = false;
+            g.sparks(ebX1[b], ebY1[b], 6, 260f * u, ebHit[b] ? 0xFFFF7A50 : 0xFF9FE8F8);
+            if (ebHit[b]) {
+                g.damage(0.2f);
+                hullHitAt = Math.max(hullHitAt, now - 0.6);
+                if (now - hitPopAt > 2.0) {
+                    hitPopAt = now;
+                    g.pop("STRAFED!", ebX1[b], popY(ebY1[b] - 80f * u), 0xFFF0655D, 26f);
+                }
+            }
+        }
+    }
+
+    /* ================================================================ the turret ===== */
+
+    @Override
+    void onFire(float k) {
+        if (!g.inPlay() || exitK > 0) {
+            return;
+        }
+        double now = g.now();
+        float kk = Math.min(2f, k);
+        muzzleAt = now;
+        muzzleK = kk;
+        g.shake.kick((2f + 2.5f * kk) * u);
+        int t = pickTarget(-1);
+        fireTurret(t, kk);
+        if (kk >= 1.2f) {
+            fireTurret(pickTarget(t), kk * 0.7f);
+        }
+    }
+
+    /** Missiles first (the one closest to hitting us), then the nearest fighter, then a cruiser. */
+    private int pickTarget(int skip) {
+        int best = -1;
+        float bestScore = -1e9f;
+        for (int i = 0; i < MN; i++) {
+            if (!mOn[i] || T_MISSILE + i == skip || mT[i] > 0.97f || pending(T_MISSILE + i) >= mHp[i]) {
+                continue;
+            }
+            float score = 2000f + mT[i] * 1000f;
+            if (score > bestScore) {
+                bestScore = score;
+                best = T_MISSILE + i;
+            }
+        }
+        for (int i = 0; i < FN; i++) {
+            if (fOn[i] == 0 || T_FIGHTER + i == skip || fX[i] > w - 30f * u || fX[i] < 0
+                    || pending(T_FIGHTER + i) >= fHp[i]) {
+                continue;
+            }
+            float score = 1000f - Math.abs(fX[i] - shipX) * 0.3f + (fOn[i] == 1 ? 100f : 0f);
+            if (score > bestScore) {
+                bestScore = score;
+                best = T_FIGHTER + i;
+            }
+        }
+        if (best >= 0) {
+            return best;
+        }
+        // Nothing in the air: hit a cruiser and leave it burning.
+        cruiserNext = (cruiserNext + 1) % (flagIn() ? 4 : 3);
+        return T_SHIP + cruiserNext;
+    }
+
+    private float pending(int t) {
+        float sum = 0;
+        for (int b = 0; b < TB; b++) {
+            if (tbOn[b] && tbT[b] == t) {
+                sum += tbK[b];
+            }
+        }
+        return sum;
+    }
+
+    private void fireTurret(int t, float k) {
+        int i = -1;
+        for (int j = 0; j < TB; j++) {
+            if (!tbOn[j]) {
+                i = j;
+                break;
+            }
+        }
+        if (i < 0) {
+            i = tbNext;
+            tbNext = (tbNext + 1) % TB;
+        }
+        float ox = shipX + shipW * 0.12f;
+        float oy = shipY - shipH * 0.32f;
+        tbOn[i] = true;
+        tbT[i] = t;
+        tbK[i] = k;
+        tbAge[i] = 0;
+        tbX[i] = ox;
+        tbY[i] = oy;
+        tbDx[i] = 0;
+        tbDy[i] = 0;
+        if (t >= T_SHIP) {
+            int e = t - T_SHIP;
+            if (e == 3) {
+                tbDx[i] = flagBmp.getWidth() * (0.10f + rnd.nextFloat() * 0.6f);
+                tbDy[i] = flagBmp.getHeight() * (rnd.nextFloat() * 0.2f - 0.1f);
+            } else {
+                tbDx[i] = cruiserW[e] * (0.10f + rnd.nextFloat() * 0.6f);
+                tbDy[i] = (rnd.nextFloat() - 0.5f) * 30f * u;
+            }
+        }
+        float[] tgt = target(i);
+        float dx = tgt[0] - ox;
+        float dy = tgt[1] - oy;
+        float len = (float) Math.max(1, Math.sqrt(dx * dx + dy * dy));
+        float v = 2800f * u;
+        tbVx[i] = dx / len * v;
+        tbVy[i] = dy / len * v;
+        g.flash(ox, oy, (44f + 22f * k) * u, 0.14f, 0xFFFFE6A0);
+    }
+
+    private final float[] tgtXY = new float[2];
+
+    /** Where turret bolt {@code i} is headed now; NaN-free, and alive-or-not is checked by the caller. */
+    private float[] target(int i) {
+        int t = tbT[i];
+        if (t >= T_SHIP) {
+            int e = t - T_SHIP;
+            tgtXY[0] = enemyX(e) + tbDx[i];
+            tgtXY[1] = enemyY(e) + tbDy[i];
+        } else if (t >= T_FIGHTER) {
+            tgtXY[0] = fX[t - T_FIGHTER];
+            tgtXY[1] = fY[t - T_FIGHTER];
+        } else {
+            tgtXY[0] = mX[t - T_MISSILE];
+            tgtXY[1] = mY[t - T_MISSILE];
+        }
+        return tgtXY;
+    }
+
+    private boolean alive(int t) {
+        if (t >= T_SHIP) {
+            return t - T_SHIP != 3 || flagIn();
+        }
+        if (t >= T_FIGHTER) {
+            return fOn[t - T_FIGHTER] != 0;
+        }
+        return t >= 0 && mOn[t - T_MISSILE];
+    }
+
+    private void stepTurret(float dt, double now) {
+        float v = 2800f * u;
+        for (int i = 0; i < TB; i++) {
+            if (!tbOn[i]) {
+                continue;
+            }
+            tbAge[i] += dt;
+            int t = tbT[i];
+            if (t < 0 || !alive(t)) {
+                tbT[i] = -1;
+                tbX[i] += tbVx[i] * dt;
+                tbY[i] += tbVy[i] * dt;
+                if (tbAge[i] > 0.6f || tbX[i] > w + 40f * u || tbY[i] < -40f * u || tbY[i] > h + 40f * u) {
+                    tbOn[i] = false;
+                }
+                continue;
+            }
+            float[] tgt = target(i);
+            float dx = tgt[0] - tbX[i];
+            float dy = tgt[1] - tbY[i];
+            float dist = (float) Math.sqrt(dx * dx + dy * dy);
+            if (dist <= v * dt + 16f * u) {
+                tbOn[i] = false;
+                impact(t, tbK[i], tgt[0], tgt[1], now);
+                continue;
+            }
+            tbVx[i] = dx / dist * v;
+            tbVy[i] = dy / dist * v;
+            tbX[i] += tbVx[i] * dt;
+            tbY[i] += tbVy[i] * dt;
+        }
+    }
+
+    private void impact(int t, float k, float x, float y, double now) {
+        if (t >= T_SHIP) {
+            // A cruiser hit: sparks, and a fire that burns on its hull for a while.
+            int f = fireNext;
+            fireNext = (fireNext + 1) % FIRES;
+            fireT[f] = t - T_SHIP;
+            fireDx[f] = x - enemyX(t - T_SHIP);
+            fireDy[f] = y - enemyY(t - T_SHIP);
+            fireAt[f] = now;
+            g.flash(x, y, (60f + 30f * k) * u, 0.25f, 0xFFFFE0A0);
+            g.sparks(x, y, 10, 380f * u, 0xFFFFB060);
+            g.addScore(5, -1, 0);
+            return;
+        }
+        boolean missile = t < T_FIGHTER;
+        int i = missile ? t - T_MISSILE : t - T_FIGHTER;
+        float pyy = popY(y - 70f * u);
+        if (missile) {
+            mHp[i] -= k;
+            if (mHp[i] > 0) {
+                g.sparks(x, y, 6, 260f * u, 0xFFFFE0A0);
+                return;
+            }
+            mOn[i] = false;
+            g.boom(x, y, 40f * u, 0xFF8A8A90);
+            g.addScore(20, -1, 0);
+            g.pop(MISSILE_WORDS[rnd.nextInt(MISSILE_WORDS.length)], x, pyy, 0xFFBFF8FF, 30f);
+        } else {
+            fHp[i] -= k;
+            fHitAt[i] = now;
+            if (fHp[i] > 0) {
+                g.sparks(x, y, 8, 300f * u, 0xFFFFB060);
+                g.pop("SCORCHED", x, pyy, 0xFFFFC890, 24f);
+                return;
+            }
+            fOn[i] = 0;
+            g.boom(x, y, 52f * u, 0xFF6A3A2A);
+            for (int j = 0; j < 4; j++) {
+                g.debris(x, y, fVx[i] * 0.4f + (rnd.nextFloat() - 0.5f) * 500f * u,
+                        fVy[i] * 0.4f - rnd.nextFloat() * 300f * u, (5f + rnd.nextFloat() * 6f) * u, 0xFF5A3A30);
+            }
+            g.addScore(30, -1, 0);
+            g.pop(KILL_WORDS[rnd.nextInt(KILL_WORDS.length)], x, pyy, 0xFFFFA040, 32f);
+            if (rnd.nextInt(3) == 0) {
+                g.sayAction(StarshipLines.HIT, 16);
+            }
+        }
+        kills++;
+        combo = now - lastKillAt < 4.5 ? combo + 1 : 1;
+        lastKillAt = now;
+        g.hitStop = Math.max(g.hitStop, 0.05f);
+        g.shake.kick(5f * u);
+        if (combo >= 2) {
+            g.pop(CHAIN[Math.min(combo, CHAIN.length - 1)], x, pyy + 46f * u, 0xFF7CF29A, 28f);
+            g.addScore(Math.min(50, 10 * combo), -1, 0);
+        }
     }
 
     private boolean flagIn() {
@@ -290,14 +858,6 @@ final class StarshipBattle extends StarshipScene {
 
     private int live(int target) {
         return target == 0 && !farIn() ? 3 : target;
-    }
-
-    private void fireBolt(double now) {
-        int i = boltNext;
-        boltNext = (boltNext + 1) % BOLTS;
-        boltAt[i] = now;
-        boltTarget[i] = live(flagIn() && rnd.nextInt(3) == 0 ? 3 : rnd.nextInt(3));
-        boltDy[i] = (rnd.nextFloat() - 0.5f) * 60 * u;
     }
 
     @Override
@@ -445,6 +1005,7 @@ final class StarshipBattle extends StarshipScene {
         if (prog > 0.31f && pickets) {
             drawPickets(c, now);
         }
+        drawFires(c, now);
         c.restore();
 
         c.save();
@@ -452,8 +1013,10 @@ final class StarshipBattle extends StarshipScene {
         if (prog >= DECOY_AT && prog < DECOY_END + 0.02f) {
             drawDecoys(c, now);
         }
+        drawMissiles(c, now);
         drawShip(c, now);
-        drawBolts(c, now);
+        drawFighters(c, now);
+        drawShots(c);
         drawAmbient(c, now);
         drawBroadside(c, now);
         if (pieceA == 2 && now - pieceAAt < 22) {
@@ -589,8 +1152,8 @@ final class StarshipBattle extends StarshipScene {
         // Turret muzzle flash on the drive.
         float tx = shipW * 0.62f;
         float ty = shipH * 0.18f;
-        if (now - boltAt[(boltNext + BOLTS - 1) % BOLTS] < 0.12) {
-            Fx.glow(c, tx, ty, 46 * u, 0xE0FFE6A0);
+        if (now - muzzleAt < 0.14) {
+            Fx.glow(c, tx, ty, (40f + 22f * muzzleK) * u, 0xE0FFE6A0);
         }
         // Hull hit.
         double hit = now - hullHitAt;
@@ -671,33 +1234,119 @@ final class StarshipBattle extends StarshipScene {
         }
     }
 
-    private void drawBolts(Canvas c, double now) {
-        float fx = shipX + shipW * 0.12f;
-        float fy = shipY - shipH * 0.32f;
-        for (int i = 0; i < BOLTS; i++) {
-            double age = now - boltAt[i];
-            if (age < 0 || age > 0.55) {
+    private void drawShots(Canvas c) {
+        for (int i = 0; i < TB; i++) {
+            if (!tbOn[i]) {
                 continue;
             }
-            int tg = boltTarget[i];
-            float tx = enemyX(tg) + (tg == 3 ? flagBmp.getWidth() * 0.3f : 60 * u);
-            float ty = enemyY(tg) + boltDy[i];
-            if (age < 0.4) {
-                float k = (float) (age / 0.4);
-                float hx = lerp(fx, tx, k);
-                float hy = lerp(fy, ty, k);
-                float bx = lerp(fx, tx, Math.max(0f, k - 0.18f));
-                float by = lerp(fy, ty, Math.max(0f, k - 0.18f));
-                sp.setColor(0xFFFFD27A);
-                sp.setStrokeWidth(7 * u);
-                c.drawLine(bx, by, hx, hy, sp);
-                sp.setColor(0xFFFFFFF0);
-                sp.setStrokeWidth(2.5f * u);
-                c.drawLine(bx, by, hx, hy, sp);
-            } else {
-                float f = (float) ((age - 0.4) / 0.15);
-                Fx.glow(c, tx, ty, (30 + 40 * f) * u, ((int) (230 * (1 - f)) << 24) | 0xFFC070);
+            float k = Math.min(2f, tbK[i]);
+            float tx = tbX[i] - tbVx[i] * 0.045f;
+            float ty = tbY[i] - tbVy[i] * 0.045f;
+            sp.setColor(0xD0FFD27A);
+            sp.setStrokeWidth((7f + 4f * k) * u);
+            c.drawLine(tx, ty, tbX[i], tbY[i], sp);
+            sp.setColor(0xFFFFFFF0);
+            sp.setStrokeWidth((2.5f + 1.2f * k) * u);
+            c.drawLine(tx, ty, tbX[i], tbY[i], sp);
+            Fx.glow(c, tbX[i], tbY[i], (26f + 12f * k) * u, 0xC0FFD27A);
+        }
+        for (int b = 0; b < EB; b++) {
+            if (!ebOn[b]) {
+                continue;
             }
+            float f = ebAge[b] / 0.22f;
+            float f0 = Math.max(0f, f - 0.35f);
+            sp.setColor(0xC0FF4030);
+            sp.setStrokeWidth(8f * u);
+            c.drawLine(lerp(ebX0[b], ebX1[b], f0), lerp(ebY0[b], ebY1[b], f0), lerp(ebX0[b], ebX1[b], f),
+                    lerp(ebY0[b], ebY1[b], f), sp);
+        }
+    }
+
+    private void drawFighters(Canvas c, double now) {
+        float fw = fighterBmp.getWidth();
+        float fh = fighterBmp.getHeight();
+        p.setStyle(Paint.Style.FILL);
+        for (int i = 0; i < FN; i++) {
+            if (fOn[i] == 0) {
+                continue;
+            }
+            float x = fX[i];
+            float y = fY[i];
+            if (x < -fw || x > w + fw) {
+                continue;
+            }
+            boolean right = fVx[i] > 0;
+            float ang = (float) -Math.toDegrees(Math.atan2(fVy[i], Math.abs(fVx[i]) + 1f));
+            c.save();
+            c.translate(x, y);
+            if (right) {
+                c.scale(-1f, 1f);
+            }
+            c.rotate(Math.max(-40f, Math.min(40f, ang)));
+            // Engine at the tail, pointing back along +x in the sprite's frame.
+            c.save();
+            c.scale(-1f, 1f);
+            flame(c, -fw * 0.46f, 0, (40f + 20f * (float) Math.sin(now * 30 + i)) * u, 9f * u, 0xC0FF7A30,
+                    0xF0FFE0A0);
+            c.restore();
+            bp.setColorFilter(now - fHitAt[i] < 0.12 ? flashTint : null);
+            c.drawBitmap(fighterBmp, -fw * 0.5f, -fh * 0.5f, bp);
+            bp.setColorFilter(null);
+            p.setColor(0xFFFF4A30);
+            c.drawCircle(-fw * 0.30f, -fh * 0.08f, 5f * u, p);
+            c.restore();
+        }
+    }
+
+    private void drawMissiles(Canvas c, double now) {
+        float mw = missileBmp.getWidth();
+        float mh = missileBmp.getHeight();
+        boolean blink = (now % 0.24) < 0.12;
+        for (int i = 0; i < MN; i++) {
+            if (!mOn[i]) {
+                continue;
+            }
+            float x = mX[i];
+            float y = mY[i];
+            c.save();
+            c.translate(x, y);
+            // The sprite's nose points left; turn it to the flight path.
+            c.rotate(mAng[i] + 180f);
+            c.save();
+            c.scale(-1f, 1f);
+            flame(c, -mw * 0.5f, 0, (34f + 16f * (float) Math.sin(now * 40 + i)) * u, 8f * u, 0xD0FF8A30,
+                    0xF0FFF0B0);
+            c.restore();
+            c.drawBitmap(missileBmp, -mw * 0.5f, -mh * 0.5f, bp);
+            c.restore();
+            if (mT[i] > 0.55f) {
+                // Close: a blinking ring so the rower knows what to shoot first.
+                sp.setColor(blink ? 0xFFFF5A40 : 0x80FF5A40);
+                sp.setStrokeWidth(4f * u);
+                c.drawCircle(x, y, 40f * u, sp);
+            }
+        }
+    }
+
+    private void drawFires(Canvas c, double now) {
+        for (int f = 0; f < FIRES; f++) {
+            double age = now - fireAt[f];
+            if (age < 0 || age > 12) {
+                continue;
+            }
+            int e = fireT[f];
+            if (e == 3 && !flagIn()) {
+                continue;
+            }
+            float x = enemyX(e) + fireDx[f];
+            float y = enemyY(e) + fireDy[f];
+            float fade = (float) Math.min(1.0, (12 - age) / 3.0);
+            float flick = 0.7f + 0.3f * (float) Math.sin(now * 17 + f * 3.1);
+            Fx.glow(c, x, y, (26f + 18f * flick) * u * fade, ((int) (220 * fade) << 24) | 0xFF8A30);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(((int) (255 * fade) << 24) | 0xFFE6A0);
+            c.drawCircle(x, y, 5f * u * flick, p);
         }
     }
 
@@ -912,6 +1561,12 @@ final class StarshipBattle extends StarshipScene {
         }
         g.label(c, now - overchargeAt < 3 ? "OVERCHARGE - every stroke scores" : "every stroke charges it",
                 l + 16 * u, t + ph - 12 * u, 12f, 0xFF8D9BB0, Paint.Align.LEFT);
+        g.label(c, "DOWNED", l + pw - 58 * u, t + ph - 12 * u, 12f, 0xFF8D9BB0, Paint.Align.RIGHT);
+        n = StarshipGame.putInt(chars, 0, kills);
+        g.textPaint.setColor(0xFFF2F4FA);
+        g.textPaint.setTextSize(g.dp(StarshipGame.textDp(18f)));
+        g.textPaint.setTextAlign(Paint.Align.RIGHT);
+        c.drawText(chars, 0, n, l + pw - 16 * u, t + ph - 11 * u, g.textPaint);
     }
 
     @Override
@@ -990,6 +1645,92 @@ final class StarshipBattle extends StarshipScene {
             f.setShader(null);
             c.drawBitmap(ships[i], sx[i], sy[i], bf);
         }
+        return b;
+    }
+
+    /** A Varrak fighter in profile, nose to the left: a rust dart with a swept wing and a tail fin. */
+    private Bitmap buildFighter(int width) {
+        int height = Math.round(width * 0.42f);
+        Bitmap b = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        float k = width / 160f;
+        c.scale(k, k);
+        Paint f = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Path q = new Path();
+        // Swept wing, behind the hull.
+        q.moveTo(70, 38);
+        q.lineTo(128, 64);
+        q.lineTo(148, 62);
+        q.lineTo(112, 38);
+        q.close();
+        f.setColor(0xFF3A221C);
+        c.drawPath(q, f);
+        // Tail fin.
+        q.rewind();
+        q.moveTo(112, 24);
+        q.lineTo(140, 3);
+        q.lineTo(152, 5);
+        q.lineTo(138, 26);
+        q.close();
+        c.drawPath(q, f);
+        // Hull.
+        q.rewind();
+        q.moveTo(3, 35);
+        q.lineTo(58, 22);
+        q.lineTo(122, 19);
+        q.lineTo(152, 26);
+        q.lineTo(157, 40);
+        q.lineTo(122, 47);
+        q.lineTo(58, 46);
+        q.close();
+        f.setColor(0xFFFFFFFF);
+        f.setShader(new LinearGradient(0, 19, 0, 47, 0xFF9A6A58, 0xFF2A1612, Shader.TileMode.CLAMP));
+        c.drawPath(q, f);
+        f.setShader(null);
+        // Canopy slit (the eye is lit at runtime), stencil bars, a highlight.
+        f.setColor(0xFF0A0606);
+        c.drawRoundRect(new RectF(20, 27, 46, 33), 3, 3, f);
+        f.setColor(0xFFC04020);
+        c.drawRect(78, 26, 96, 29, f);
+        c.drawRect(78, 32, 96, 35, f);
+        f.setColor(0x40FFFFFF);
+        c.drawRect(30, 22, 120, 24, f);
+        f.setColor(0xFF1A100E);
+        c.drawCircle(154, 34, 6, f);
+        return b;
+    }
+
+    /** A missile in profile, nose to the left. */
+    private Bitmap buildMissile(int width) {
+        int height = Math.round(width * 0.30f);
+        Bitmap b = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        float k = width / 96f;
+        c.scale(k, k);
+        Paint f = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Path q = new Path();
+        q.moveTo(78, 14);
+        q.lineTo(92, 2);
+        q.lineTo(96, 2);
+        q.lineTo(90, 14);
+        q.lineTo(96, 27);
+        q.lineTo(92, 27);
+        q.close();
+        f.setColor(0xFF3A3A40);
+        c.drawPath(q, f);
+        f.setColor(0xFFC8C4BC);
+        c.drawRect(16, 9, 86, 20, f);
+        q.rewind();
+        q.moveTo(0, 14.5f);
+        q.lineTo(16, 8);
+        q.lineTo(16, 21);
+        q.close();
+        f.setColor(0xFFC04020);
+        c.drawPath(q, f);
+        f.setColor(0xFFC04020);
+        c.drawRect(30, 9, 34, 20, f);
+        f.setColor(0x50FFFFFF);
+        c.drawRect(16, 10, 86, 12, f);
         return b;
     }
 

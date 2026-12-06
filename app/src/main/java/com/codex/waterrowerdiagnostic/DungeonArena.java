@@ -365,6 +365,7 @@ final class DungeonArena extends DungeonFloor {
         g.countHit();
         float hx = bossX - 110f * u;
         float hy = groundY - (rodeo() ? 380f : 250f) * u;
+        g.swing.impact(hx, hy + (rodeo() ? 40f : 20f) * u);
         g.fly(crit ? "CRIT -" : "-", Math.round(dmg), hx, hy - 60f * u, crit ? 0xFFFF6A5A : 0xFFFFFFFF,
                 crit ? 34f : 26f);
         g.addFans(Math.round(dmg * 0.45f), hx, hy - 130f * u);
@@ -487,25 +488,38 @@ final class DungeonArena extends DungeonFloor {
         double t = g.now;
         float x = heroBase + lunge * 190f * u;
         float s = 1.15f * u;
-        c.save();
+        float foot = groundY;
+        boolean lap = dead;
         double sq = t - squashAt;
+        double rl = t - rollAt;
+        if (!lap && sq >= 1.2 && !(rl >= 0 && rl < 0.8)) {
+            // A leaping strike: he charges in so the blade (or the boot) lands on the boss exactly as
+            // the hit does, and is back on his mark by the recovery. Visual only.
+            float charge = bossX - 110f * u - g.swing.contactDX(s) - heroBase;
+            x = Math.max(x, heroBase + g.swing.dash * charge);
+            // The leap stays under any banner: his head (about 250 * s tall) never rises into it.
+            float room = Math.max(0f, groundY - 250f * s - g.heroCeiling(x) - 10f * u);
+            foot -= g.swing.hop() * Math.min(130f * u, room);
+        }
+        c.save();
         if (sq < 1.2) {
             float k = (float) (sq < 0.9 ? 1 : 1 - (sq - 0.9) / 0.3);
             c.scale(1f + 0.4f * k, 1f - 0.62f * k, x, groundY);
         }
-        double rl = t - rollAt;
         if (rl >= 0 && rl < 0.8) {
             float k = (float) (rl / 0.8);
             x -= (float) Math.sin(k * Math.PI) * 120f * u;
             c.rotate(-360f * k, x, groundY - 110f * s);
         }
-        boolean lap = dead;
         float swing = lap ? 0.5f : g.phase;
         g.hero.duffel(c, heroBase - 150f * u, groundY, 1.1f * u, lap ? 0.6f : bossHurt > 0 ? 0.8f : 0.1f,
                 0f, true, false, t);
-        g.hero.runner(c, x, groundY, s, stride, lap ? 0.15f : 0.25f + lunge * 0.4f, swing,
-                lap && g.phase > 0.3f ? DungeonHero.ARMS_POSE : DungeonHero.ARMS_OAR, 0.08f + lunge * 0.22f, 0f,
-                g.phase > 0.4f ? 0.9f : 0f, g.runs > 0, t);
+        int arms = lap ? (g.phase > 0.3f ? DungeonHero.ARMS_POSE : DungeonHero.ARMS_OAR) : DungeonHero.ARMS_WEAPON;
+        if (arms == DungeonHero.ARMS_WEAPON) {
+            g.swing.pose(g.hero, g.heroCeiling(x));
+        }
+        g.hero.runner(c, x, foot, s, stride, lap ? 0.15f : 0.25f + lunge * 0.4f, swing, arms,
+                0.08f + lunge * 0.22f, 0f, g.phase > 0.4f ? 0.9f : 0f, g.runs > 0, t);
         c.restore();
     }
 
@@ -520,7 +534,10 @@ final class DungeonArena extends DungeonFloor {
         } else if (rodeo()) {
             c.rotate((float) Math.sin(t * 7) * 9f, x, groundY);
         } else {
-            c.rotate(bossLean, x + 40f * u, groundY);
+            // Rocked back by the hit, harder for a bigger stroke (visual only: bossLean is drawn, never scored).
+            float knock = g.swing.knock;
+            c.rotate(bossLean * (0.7f + 0.9f * knock), x + 40f * u, groundY);
+            x += bossLean / 9f * (16f + 50f * knock) * u;
         }
         boolean sit = sulking();
         float bob = (float) Math.sin(t * 2.4) * 4f * u;
@@ -609,8 +626,14 @@ final class DungeonArena extends DungeonFloor {
         }
         // The rodeo: ROWBERT on his shoulders, oar coming down on the drive.
         if (rodeo()) {
-            g.hero.runner(c, 6f * s, -248f * s, 0.62f * s, 0f, 0f, g.phase, DungeonHero.ARMS_OAR, -0.1f, 0f, 0.9f,
+            // Turned to face the horns, so the oar comes down on his head. The ceiling is the HUD's,
+            // moved into the boss's frame (his sway is a few degrees, so a translate is close enough).
+            g.swing.poseLocal(g.hero, g.heroCeiling(x) - (groundY + bob));
+            c.save();
+            c.scale(-1f, 1f, 6f * s, 0f);
+            g.hero.runner(c, 6f * s, -248f * s, 0.62f * s, 0f, 0f, g.phase, DungeonHero.ARMS_WEAPON, -0.1f, 0f, 0.9f,
                     g.runs > 0, t);
+            c.restore();
         }
         if (dead) {
             for (int k = 0; k < 3; k++) {

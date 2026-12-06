@@ -86,4 +86,47 @@ final class ComicVocab {
             "fire", "water", "house", "paw", "game", "camera", "megaphone", "newspaper", "gear");
 
     static final List<String> SAY_STYLES = Arrays.asList("say", "think", "shout", "whisper", "radio");
+
+    /** Issue kinds: a story, a news round-up, or a collectable daily paper (3.33). */
+    static final List<String> KINDS = Arrays.asList("story", "news", "daily");
+
+    /**
+     * Daily-paper categories (3.33), each a panel's {@code kicker}. The first five are the rower's
+     * own list; the rest are spares. Each has one fixed colour, used wherever that category shows -
+     * the kicker tag, the headline bar, the icon background when no tint is given, the box waiting
+     * to be uncovered and the cover's category bar - so a colour means the same thing everywhere.
+     */
+    static final List<String> CATEGORIES = Arrays.asList(
+            "WORLD", "LOCAL", "TECH", "AI", "AVIATION", "SPACE", "SCIENCE", "SPORTS", "HEALTH", "BUSINESS");
+
+    private static final int[] CATEGORY_COLOURS = {
+            0xFF2B5BD9, // WORLD    blue
+            0xFFE8862A, // LOCAL    orange
+            0xFF7B3FD1, // TECH     purple
+            0xFF12A37F, // AI       green
+            0xFFD9362B, // AVIATION red
+            0xFF1B2A6B, // SPACE    navy
+            0xFF1E9FB4, // SCIENCE  cyan
+            0xFFE0A812, // SPORTS   gold
+            0xFFE0507A, // HEALTH   pink
+            0xFF5A6B7B, // BUSINESS slate
+    };
+
+    /** The category a kicker names (case and spaces ignored), or -1 for any other kicker. */
+    static int category(String kicker) {
+        if (kicker == null || kicker.isEmpty()) {
+            return -1;
+        }
+        return CATEGORIES.indexOf(kicker.trim().toUpperCase(java.util.Locale.US));
+    }
+
+    /** A category kicker's colour, or 0 when the kicker is not a category. */
+    static int categoryColour(String kicker) {
+        int k = category(kicker);
+        return k < 0 ? 0 : CATEGORY_COLOURS[k];
+    }
+
+    static int categoryColour(int index) {
+        return index < 0 || index >= CATEGORY_COLOURS.length ? 0 : CATEGORY_COLOURS[index];
+    }
 }

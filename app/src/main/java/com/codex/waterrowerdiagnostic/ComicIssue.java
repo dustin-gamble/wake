@@ -25,6 +25,8 @@ final class ComicIssue {
     static final int MAX_PROPS = 6;
     static final int MAX_HEADLINE = 60;
     static final int MAX_SFX = 12;
+    /** A daily paper is read in one sitting: up to 10 pages, 40 stories, about 15 minutes. */
+    static final int MAX_DAILY_PAGES = 10;
 
     String id = "";
     String kind = "story";
@@ -350,6 +352,45 @@ final class ComicIssue {
         return pages.size() * PANELS_PER_PAGE;
     }
 
+    /** A daily paper (3.33): collectable, one a day, id {@code daily-YYYY-MM-DD}. */
+    boolean isDaily() {
+        return "daily".equals(kind);
+    }
+
+    /** News and daily papers share the news rules: sources listed, no real people drawn. */
+    boolean isNewsLike() {
+        return "news".equals(kind) || "daily".equals(kind);
+    }
+
+    /** The categories this issue's panels carry, in the order they first appear. */
+    List<String> categories() {
+        List<String> out = new ArrayList<>();
+        for (Page page : pages) {
+            for (Panel p : page.panels) {
+                int k = p == null ? -1 : ComicVocab.category(p.kicker);
+                if (k >= 0 && !out.contains(ComicVocab.CATEGORIES.get(k))) {
+                    out.add(ComicVocab.CATEGORIES.get(k));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Whether s is a real calendar date written YYYY-MM-DD. */
+    static boolean isDate(String s) {
+        if (s == null || !s.matches("\\d{4}-\\d{2}-\\d{2}")) {
+            return false;
+        }
+        java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        f.setLenient(false);
+        try {
+            f.parse(s);
+            return true;
+        } catch (java.text.ParseException e) {
+            return false;
+        }
+    }
+
     /* ---------------------------------------------------------------- validate */
 
     /** Every problem found, as readable lines; empty means the issue is fit to ship. */
@@ -358,8 +399,19 @@ final class ComicIssue {
         if (!id.matches("[a-z0-9][a-z0-9-]{0,39}")) {
             out.add("id '" + id + "' must be lowercase letters, digits and dashes");
         }
-        if (!kind.equals("story") && !kind.equals("news")) {
-            out.add("kind must be story or news");
+        if (!ComicVocab.KINDS.contains(kind)) {
+            out.add("kind must be one of " + ComicVocab.KINDS);
+        }
+        if (isDaily()) {
+            // A daily is collected by its date, so the id, the date and the calendar must agree.
+            if (!isDate(date)) {
+                out.add("a daily needs date YYYY-MM-DD, got '" + date + "'");
+            } else if (!id.equals("daily-" + date)) {
+                out.add("a daily's id must be daily-" + date + " (daily-YYYY-MM-DD, the date's own)");
+            }
+            if (pages.size() > MAX_DAILY_PAGES) {
+                out.add("a daily has at most " + MAX_DAILY_PAGES + " pages");
+            }
         }
         if (title.isEmpty() || title.length() > 28) {
             out.add("title must be 1-28 characters (cover lettering)");
@@ -373,8 +425,8 @@ final class ComicIssue {
         if (pages.isEmpty() || pages.size() > MAX_PAGES) {
             out.add("needs 1-" + MAX_PAGES + " pages");
         }
-        if (kind.equals("news") && sources.isEmpty()) {
-            out.add("a news issue must list its sources");
+        if (isNewsLike() && sources.isEmpty()) {
+            out.add("a " + kind + " issue must list its sources");
         }
         for (Source s : sources) {
             if (s.url.isEmpty() || s.publisher.isEmpty()) {
@@ -437,8 +489,41 @@ final class ComicIssue {
                     checkPanel(out, where + " (easy)", pn.easy);
                 }
             }
+            if (isDaily()) {
+                checkDailyPage(out, p, page);
+            }
         }
         return out;
+    }
+
+    /**
+     * A daily page is four stories from four different categories, each panel's kicker naming its
+     * category - the colour the rower reads first, and what the box waiting to be uncovered shows.
+     */
+    private void checkDailyPage(List<String> out, int p, Page page) {
+        List<String> seen = new ArrayList<>();
+        for (int k = 0; k < PANELS_PER_PAGE; k++) {
+            Panel pn = page.panels[k];
+            if (pn == null) {
+                continue;
+            }
+            String where = "page " + (p + 1) + " panel " + (k + 1) + ": ";
+            for (Panel v : new Panel[]{pn, pn.fast, pn.easy}) {
+                if (v != null && ComicVocab.category(v.kicker) < 0) {
+                    out.add(where + "a daily panel's kicker must be a category, one of " + ComicVocab.CATEGORIES
+                            + ", got '" + v.kicker + "'");
+                    break;
+                }
+            }
+            int cat = ComicVocab.category(pn.kicker);
+            if (cat >= 0) {
+                String name = ComicVocab.CATEGORIES.get(cat);
+                if (seen.contains(name)) {
+                    out.add(where + name + " twice on one page (a daily page is four different categories)");
+                }
+                seen.add(name);
+            }
+        }
     }
 
     private void checkPanel(List<String> out, String where, Panel p) {
@@ -464,7 +549,7 @@ final class ComicIssue {
         if (p.cast.size() > MAX_CAST) {
             out.add(w + "more than " + MAX_CAST + " cast");
         }
-        if (kind.equals("news") && !p.cast.isEmpty()) {
+        if (isNewsLike() && !p.cast.isEmpty()) {
             for (CastRef r : p.cast) {
                 CastDef d = cast.get(r.id);
                 if (d != null && d.type.equals("person")) {

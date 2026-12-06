@@ -181,6 +181,22 @@ public final class ComicSheet {
             System.out.printf("%s: %s, %d pages, %d panels, %d words (~%.0f min of rowing)%s%n", f, c.title,
                     c.pages.size(), c.panelCount(), words, c.panelCount() * 23 / 60.0,
                     errs.isEmpty() ? " - OK" : " - " + errs.size() + " problem(s)");
+            if (c.isDaily()) {
+                // A daily's sections: how many stories each, and each page's four in order.
+                java.util.Map<String, Integer> count = new java.util.LinkedHashMap<>();
+                StringBuilder order = new StringBuilder();
+                for (ComicIssue.Page p : c.pages) {
+                    order.append(order.length() == 0 ? "" : " | ");
+                    for (ComicIssue.Panel pn : p.panels) {
+                        int k = pn == null ? -1 : ComicVocab.category(pn.kicker);
+                        String name = k >= 0 ? ComicVocab.CATEGORIES.get(k) : "?";
+                        count.merge(name, 1, Integer::sum);
+                        order.append(name).append(' ');
+                    }
+                }
+                System.out.println("   daily " + c.date + ", sections " + count + ", " + c.sources.size() + " sources");
+                System.out.println("   pages: " + order.toString().trim());
+            }
             for (String e : errs) {
                 System.out.println("   " + e);
             }
