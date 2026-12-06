@@ -151,9 +151,45 @@ app settings or raw captures) without asking.
   in Terminal (restart loop; exits at once if :8787 is already up). A hidden launchd agent was
   tried and failed with `EPERM uv_cwd`: macOS privacy controls stop a background process reading
   `~/Documents` unless node gets Full Disk Access, which the rower declined. Do not switch back to
-  launchd without that grant.
-- **Older rows are missing:** the tablet's session log only reaches back to 2026-09-20. Earlier
-  pieces (the 10 km on 3.7.3, the 6,693 m piece in the 3.24 era) exist only in raw captures.
+  launchd without that grant. `tools/dashboard-app.sh` swaps the Terminal item for a windowless
+  applet (`~/Applications/WAKE Dashboard.app`, LSUIElement, ad-hoc signed) that gets a one-time
+  Documents prompt instead; `--undo` puts the Terminal item back. Offered, not installed - the
+  rower's call.
+- **Rows before the log, rebuilt (3.30):** the tablet's log starts 2026-09-20. Four earlier rows were
+  rebuilt from the raw captures into `server/data/rebuilt/rower.json` (gitignored) with the
+  recorder's own rules (rowing clock pauses 15 s after a stroke, watts integrated over rowing time,
+  metres and strokes from positive counter steps, split on a 10-minute gap or an app-version
+  change). Checked against the 14 logged 2026-09-20 rows: strokes exact, watts within 1%, metres
+  within ~3%. Sep 11 is build testing (wrong decodes) and is left out. **The "10 km on 3.7.3" was
+  mostly rowed before WAKE was recording**: the monitor's distance register already read ~8.1 km
+  when WAKE opened at 08:07 on 2026-09-13; the captured piece is the last 1,701 m. Nothing was
+  streamed between 2026-09-21 and 2026-12-05, so nothing from then can be rebuilt.
+
+### The tablet pushes the gist itself (3.30)
+
+The rower asked whether the tablet could update the link directly, so the laptop can stay off, and
+chose "tablet posts directly".
+
+- `GistExport.java` is a port of `agent-share.js`'s builder (no Android imports).
+  `node tools/gist-export-check.js` builds both from the laptop's real rows plus synthetic edge
+  cases and requires the CSV and README byte-identical and sessions.json equal as data (the two
+  indent differently). **Change one, change both, run the check.** `GistExportTest` has unit checks.
+- `GistSync.java`: the token lives only in its own prefs file `wake-gist` - **never in
+  PersonalBests, whose every key goes into the laptop backup**, never in an event. After each
+  committed row (`commitRecorder`), on laptop discovery and 20 s after start, it builds the
+  primary rower's log plus the laptop's archive rows and POSTs `/gists/<id>` (POST updates like
+  PATCH; HttpURLConnection has no PATCH) only when the content hash changed. A forced `gist-sync`
+  event reports ok/http/rows/error, no token. Skipped for `demoRower` and on an emulator
+  (`GistSync.allowed()`: hardware ranchu/goldfish, model sdk_gphone).
+- Hand-over (`server/tablet-gist.js`): the rower pastes a gists-only token into the dashboard's
+  Agent link panel. Accepted only from the laptop's own socket address (never X-Forwarded-For),
+  checked by writing the current files to the gist, held in `server/tablet-gist.local.json`
+  (gitignored, 0600) for 30 min, handed once to the socket address that last sent Ergatta events,
+  then deleted. Refused, and dropped, if two addresses claimed to be the tablet in that window. On
+  the tablet's first good push it acks, and `agent-share.local.json` gets `tabletOwns: true`, which
+  stops the laptop pushing. The hand-over is plain HTTP on the home Wi-Fi, like all tablet traffic.
+- To hand pushing back to the laptop: set `tabletOwns` false in `server/agent-share.local.json`
+  (and clear the tablet's token by reinstalling, or let it expire on GitHub).
 
 ## Streaming to the laptop is OFF by default (2.8.0)
 
@@ -1218,6 +1254,12 @@ permission, nothing opened, no frame captured**. Read it from the next session's
 designing anything. If it exists, Camera2's hardware face detection (`STATISTICS_FACE_DETECT_MODE_
 SIMPLE`) gives face rectangles with no image processing in the app; frames must never leave the
 tablet. The handle tilt sensor already gives steering if the camera is a dead end.
+
+**Answer, from the first 3.29 session (2026-12-05):** one camera, front-facing, 1600x1200,
+hardware level LIMITED, 15-30 fps, face-detect modes `[0]` (OFF only) and `maxFaces 0`. **There is
+no hardware face detection**, so the cheap path is dead. Head steering would need face tracking in
+software on camera frames (a bundled detector, or a crude bright-blob centroid) - a real
+permission, a CPU cost on a GPU-bound tablet, and frames that must never leave it. Not started.
 
 ## Frame timing from the tablet (3.28.0)
 

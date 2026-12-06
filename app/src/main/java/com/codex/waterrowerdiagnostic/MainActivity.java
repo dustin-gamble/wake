@@ -362,6 +362,8 @@ public class MainActivity extends Activity
             new java.util.concurrent.atomic.AtomicInteger();
     private final S4Protocol s4Protocol = new S4Protocol(this::handleS4Packet);
     private DemoRower demoRower;
+    /** Keeps the agent-link gist current from the tablet (3.30). Holds its own token store. */
+    private GistSync gistSync;
     /**
      * The rower's learned range, shared by every game. See RowerProfile.
      *
@@ -554,6 +556,13 @@ public class MainActivity extends Activity
         getWindow().setBackgroundDrawable(null);
         FrameStats.install(getWindow());
         applyAutomation(getIntent());
+        gistSync = new GistSync(this, payload -> runOnUiThread(() -> {
+            try {
+                publishEvent("gist-sync", payload, true);
+            } catch (JSONException ignored) {
+                // a courtesy report to the laptop
+            }
+        }));
         if (personalBests.getString("tour.done") == null) {
             personalBests.putString("tour.done", "1");
             screenHost.post(() -> showHelpPage(0));
@@ -574,6 +583,9 @@ public class MainActivity extends Activity
         }
         discoverLaptop();
         refreshDevices();
+        // Catch up on a push that failed last time (no Wi-Fi), or collect a token the rower sent
+        // while WAKE was closed. Late, so it never competes with connecting to the rower.
+        screenHost.postDelayed(() -> syncGist("startup"), 20000);
     }
 
     @Override
@@ -2804,6 +2816,42 @@ public class MainActivity extends Activity
         }
         postSession(session);
         backupToLaptop(false);
+        syncGist("row");
+    }
+
+    /* ---------- the agent link, straight from the tablet (3.30) ---------- */
+
+    /**
+     * Refreshes the gist if the tablet holds the token; otherwise asks the laptop whether the rower
+     * has sent one over (a quiet 404 every other time). Never for the demo rower or an emulator.
+     */
+    private void syncGist(String reason) {
+        if (gistSync == null || demoRower != null || !GistSync.allowed() || profiles == null) {
+            return;
+        }
+        if (gistSync.configured()) {
+            gistSync.pushSoon(reason, gistRows(), serverUrl);
+        } else {
+            gistSync.collectFromLaptop(serverUrl, gistRows());
+        }
+    }
+
+    /** The primary rower's log - the gist is theirs, whoever happens to be rowing. */
+    private GistSync.RowSource gistRows() {
+        final android.content.Context app = getApplicationContext();
+        final RowerProfiles who = profiles;
+        final String id = profiles.primaryId();
+        return new GistSync.RowSource() {
+            @Override
+            public java.util.List<SessionLog.Session> sessions() {
+                return SessionLog.forProfile(app, who, id).list();
+            }
+
+            @Override
+            public String profileId() {
+                return id;
+            }
+        };
     }
 
     /* ---------- backup to the laptop ---------- */
@@ -6413,6 +6461,7 @@ public class MainActivity extends Activity
                 publishSimpleEvent("laptop-discovered", true);
                 runOnUiThread(this::publishCapabilities);
                 sendSnapshot("laptop-discovered", true);
+                runOnUiThread(() -> syncGist("laptop"));
             } catch (SocketTimeoutException e) {
                 if (TextUtils.isEmpty(serverUrl)) {
                     setUploadStatus("Laptop upload: laptop not found");

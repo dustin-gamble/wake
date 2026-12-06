@@ -152,6 +152,11 @@
             <button id="agentCopy" type="button">Copy</button>
           </div>
           <p class="small" id="agentNote">Your rows as JSON for an AI agent, in a secret GitHub gist that refreshes after every row. Anyone with the link can read it.</p>
+          <div class="actions" style="margin-top:10px">
+            <input id="tabletToken" type="password" autocomplete="off" spellcheck="false" placeholder="GitHub token that can only edit gists" style="flex:1;min-width:0;font:inherit;font-size:12.5px;padding:8px 10px;border-radius:8px;border:1px solid var(--line, #333);background:transparent;color:inherit">
+            <button id="tabletTokenSend" type="button">Send to tablet</button>
+          </div>
+          <p class="small" id="tabletNote">Let the tablet refresh the link itself, so this laptop can stay off. Paste the token once; WAKE collects it the next time it opens on this Wi-Fi.</p>
         </section>
 
         <section class="panel">

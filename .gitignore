@@ -23,3 +23,5 @@ node_modules/
 
 # Secret-gist id for the agent row-data share (server/agent-share.js)
 server/agent-share.local.json
+# The gist token on its way to the tablet (server/tablet-gist.js); deleted once handed over
+server/tablet-gist.local.json

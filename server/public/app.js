@@ -762,10 +762,66 @@ async function loadAgentLink() {
     + ' A secret gist - anyone with the link can read it. Also: sessions.csv and README.md beside it.';
 }
 
+/**
+ * The tablet-direct switch (3.30): paste a gists-only token once, the laptop checks it against GitHub
+ * and hands it to WAKE the next time the tablet opens, and from then on the tablet refreshes the link
+ * after every row with this laptop off. The token never comes back to this page.
+ */
+async function loadTabletGist() {
+  const note = document.getElementById('tabletNote');
+  const send = document.getElementById('tabletTokenSend');
+  const input = document.getElementById('tabletToken');
+  if (!note || !send) return;
+  const s = await (await fetch('/api/tablet-gist/status', { cache: 'no-store' })).json();
+  const when = (iso) => (iso ? new Date(iso).toLocaleString() : '');
+  let text;
+  if (s.conflict) {
+    text = s.conflict;
+  } else if (s.lastSync) {
+    text = s.lastSync.ok
+      ? `The tablet refreshes the link itself. Last push ${when(s.lastSync.at)}, ${s.lastSync.rows} rows.`
+      : `The tablet's last push failed (${when(s.lastSync.at)}): ${s.lastSync.error || 'HTTP ' + s.lastSync.http}.`;
+  } else if (s.tabletOwns) {
+    text = `The tablet refreshes the link itself (since ${when(s.ackAt) || 'its first push'}); this laptop no longer pushes.`;
+  } else if (s.handedAt) {
+    text = `Handed to the tablet ${when(s.handedAt)}; waiting for its first push.`;
+  } else if (s.waitingForTablet) {
+    text = 'Token checked with GitHub. Open WAKE on the tablet (same Wi-Fi) and it will collect it.'
+      + (s.tabletSeenAt ? '' : ' The tablet has not been seen since the dashboard started - open WAKE once.');
+  } else {
+    text = 'Let the tablet refresh the link itself, so this laptop can stay off. Paste the token once; '
+      + 'WAKE collects it the next time it opens on this Wi-Fi.';
+  }
+  note.textContent = text;
+  send.onclick = async () => {
+    const token = input.value.trim();
+    if (!token) return;
+    send.disabled = true;
+    send.textContent = 'Checking...';
+    try {
+      const r = await (await fetch('/api/tablet-gist/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      })).json();
+      input.value = '';
+      note.textContent = r.ok ? 'Token works. Open WAKE on the tablet and it will collect it.' : r.error;
+      if (r.ok) setTimeout(() => loadTabletGist().catch(() => {}), 1500);
+    } catch (e) {
+      note.textContent = 'Could not reach the dashboard: ' + e.message;
+    } finally {
+      send.disabled = false;
+      send.textContent = 'Send to tablet';
+    }
+  };
+}
+
 browserCheckin().catch(() => {});
 loadState().catch(() => {});
 loadAgentLink().catch(() => {});
+loadTabletGist().catch(() => {});
 setInterval(() => loadAgentLink().catch(() => {}), 60000);
+setInterval(() => loadTabletGist().catch(() => {}), 10000);
 startStream();
 setInterval(() => browserCheckin().catch(() => {}), 5000);
 setInterval(refreshPills, 1000);

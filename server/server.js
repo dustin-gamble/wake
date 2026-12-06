@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 // Row data for the rower's AI agent, kept in a secret gist; inert unless agent-share.local.json exists.
 const agentShare = require('./agent-share');
+const tabletGist = require('./tablet-gist');
 
 const PORT = Number(process.env.PORT || 8787);
 const DISCOVERY_PORT = Number(process.env.DISCOVERY_PORT || 8788);
@@ -763,6 +764,10 @@ function handleApi(req, res, pathname, query) {
     sendJson(res, 200, agentShare.status());
     return true;
   }
+  if (pathname.startsWith('/api/tablet-gist/')
+      && tabletGist.handle(req, res, pathname, query, { sendJson, readJsonBody })) {
+    return true;
+  }
   const agentFile = { '/api/agent/sessions.json': ['sessions.json', 'application/json'],
     '/api/agent/sessions.csv': ['sessions.csv', 'text/csv'],
     '/api/agent/README.md': ['README.md', 'text/markdown'] }[pathname];
@@ -900,6 +905,7 @@ function handleApi(req, res, pathname, query) {
         type: typeof body.type === 'string' ? body.type : 'unknown',
         body,
       });
+      tabletGist.noteEvent(req, body);
       sendJson(res, 200, { ok: true, id: stored.id });
     });
     return true;

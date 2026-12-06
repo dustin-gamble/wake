@@ -27,6 +27,8 @@ const SERVER_DIR = __dirname;
 const DATA_DIR = path.join(SERVER_DIR, 'data');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const HISTORY_DIR = path.join(DATA_DIR, 'history');
+// Rows from before the tablet kept a session log, rebuilt from the laptop's raw link captures.
+const REBUILT_DIR = path.join(DATA_DIR, 'rebuilt');
 const CONFIG_FILE = path.join(SERVER_DIR, 'agent-share.local.json');
 const TZ = 'America/Los_Angeles';
 const DEBOUNCE_MS = 8000;
@@ -34,6 +36,13 @@ const DEBOUNCE_MS = 8000;
 // early session (fixed in 3.25), not strokes. Blank it rather than hand an agent a 165 spm row.
 const MAX_PLAUSIBLE_SPM = 45;
 const COUNTED_ROW_SECONDS = 180; // STRONGER's rule: a "row" is 3+ minutes of rowing
+// Before 2015 is a tablet whose clock was never set (SessionLog.MIN_EPOCH).
+const MIN_EPOCH = 1420070400000;
+// app/src/main/java/.../GistExport.java is a port of everything from here to toReadme, so the tablet
+// can keep the gist current by itself (3.30). Change one, change both - tools/gist-export-check.js.
+const SOURCE_LOG = 'tablet session log';
+const SOURCE_REBUILT = 'rebuilt from link capture';
+const SOURCE_HISTORY = 'laptop session history';
 
 function ghPath() {
   for (const p of ['/opt/homebrew/bin/gh', '/usr/local/bin/gh']) {
@@ -66,8 +75,10 @@ function round(x, places) {
 
 function splitText(seconds) {
   if (!(seconds > 0)) return null;
-  const m = Math.floor(seconds / 60);
-  const s = seconds - m * 60;
+  // Round first, or 129.96 s prints as 2:010.0.
+  const t = Math.round(seconds * 10) / 10;
+  const m = Math.floor(t / 60);
+  const s = t - m * 60;
   return `${m}:${s < 10 ? '0' : ''}${s.toFixed(1)}`;
 }
 
@@ -94,7 +105,7 @@ function median(sortedPairs) {
   return null;
 }
 
-function fromLog(o, profile) {
+function fromLog(o, profile, source) {
   const seconds = Number(o.d) || 0;
   const strokes = Number(o.st) || 0;
   const rate = seconds > 0 ? strokes / (seconds / 60) : 0;
@@ -121,7 +132,7 @@ function fromLog(o, profile) {
       watts: Array.isArray(o.ws) ? o.ws : [],
       splitSeconds: Array.isArray(o.ss) ? o.ss : [],
     },
-    source: 'tablet session log',
+    source: source || SOURCE_LOG,
     _t: o.t,
   };
 }
@@ -149,8 +160,9 @@ function fromHistory(r, profile) {
     kcalEstimate: joules > 0 ? Math.round(joules / 4184 / 0.25) : (Number(r.calories) || null),
     games: String(r.game || '').replace(/\s+/g, ' ').trim(),
     series: { bucketSeconds: 30, watts: [], splitSeconds: [] },
-    source: 'laptop session history',
+    source: SOURCE_HISTORY,
     _t: t,
+    _raw: r,
   };
 }
 
@@ -171,8 +183,32 @@ async function loadSessions() {
       continue;
     }
     for (const o of Array.isArray(blob.sessions) ? blob.sessions : []) {
-      if (!o || o.sim || !(o.t > 0)) continue; // demo-rower rows never leave the laptop
+      if (!o || o.sim || !(o.t >= MIN_EPOCH)) continue; // demo-rower rows never leave the laptop
       sessions.push(fromLog(o, profile));
+    }
+  }
+  const isDup = (h) => sessions.some((s) => s.profile === h.profile && Math.abs(s._t - h._t) < 5 * 60e3
+    && Math.abs(s.meters - h.meters) <= Math.max(20, h.meters * 0.05));
+  // Rows rebuilt from old link captures (server/data/rebuilt/<profile>.json, gitignored).
+  let rebuilt = [];
+  try {
+    rebuilt = (await fsp.readdir(REBUILT_DIR)).filter((n) => n.endsWith('.json'));
+  } catch {
+    rebuilt = [];
+  }
+  for (const name of rebuilt) {
+    const profile = name.slice(0, -'.json'.length);
+    let blob;
+    try {
+      blob = JSON.parse(await fsp.readFile(path.join(REBUILT_DIR, name), 'utf8'));
+    } catch {
+      continue;
+    }
+    for (const o of Array.isArray(blob.sessions) ? blob.sessions : []) {
+      if (!o || o.sim || !(o.t >= MIN_EPOCH)) continue;
+      const r = fromLog(o, profile, SOURCE_REBUILT);
+      r._raw = o;
+      if (!isDup(r)) sessions.push(r);
     }
   }
   // Rows the laptop received one by one but the log does not hold (older tablets, a lost log).
@@ -200,10 +236,8 @@ async function loadSessions() {
       }
       if (r.sim) continue;
       const h = fromHistory(r, profile);
-      if (!(h._t > 0)) continue;
-      const dup = sessions.some((s) => s.profile === profile && Math.abs(s._t - h._t) < 5 * 60e3
-        && Math.abs(s.meters - h.meters) <= Math.max(20, h.meters * 0.05));
-      if (!dup) sessions.push(h);
+      if (!(h._t >= MIN_EPOCH)) continue;
+      if (!isDup(h)) sessions.push(h);
     }
   }
   sessions.sort((a, b) => b._t - a._t);
@@ -257,6 +291,9 @@ const ABOUT = {
     series: 'per-bucket average watts and split seconds, bucketSeconds long each (30 s; longer rows are '
       + 'decimated to 60 s, 120 s...). Index 0 is the start of the row.',
     start: 'UTC time of the first stroke; startLocal is the same in US Pacific time',
+    source: '"tablet session log" for rows the app logged; "rebuilt from link capture" for rows before '
+      + '2026-09-20, reconstructed from the laptop\'s raw link data (checked against logged rows: strokes '
+      + 'exact, watts within 1%, metres within ~3%)',
   },
   machineEnvelope: 'For scale: this rower\'s steady rowing is typically ~95-160 W at 23-27 strokes/min, '
     + 'about 2:00-2:20 per 500 m. Heart rate is not recorded (no strap).',
@@ -294,7 +331,7 @@ function toReadme(doc, links) {
   lines.push(`- \`sessions.csv\` - one line per row, no series.${links ? ' ' + links.csv : ''}`);
   lines.push('- `README.md` - this file.');
   lines.push('');
-  lines.push('The links above always serve the newest copy; the laptop refreshes them after every row.');
+  lines.push('The links above always serve the newest copy, refreshed after every row.');
   lines.push('');
   lines.push('## Summary');
   lines.push('');
@@ -331,11 +368,13 @@ function toReadme(doc, links) {
 }
 
 async function buildFiles(links) {
-  const now = Date.now();
-  const sessions = await loadSessions();
+  return buildFromSessions(await loadSessions(), Date.now(), links);
+}
+
+function buildFromSessions(sessions, now, links) {
   const summary = summarise(sessions, now);
   const clean = sessions.map((s) => {
-    const { _t, ...rest } = s;
+    const { _t, _raw, ...rest } = s;
     return rest;
   });
   const doc = {
@@ -386,6 +425,10 @@ async function push(reason, force) {
   if (!cfg || !cfg.enabled || !cfg.gistId) {
     return { ok: false, skipped: 'not set up' };
   }
+  if (cfg.tabletOwns && !force) {
+    // The tablet pushes after every row itself (3.30); two writers would only fight over formatting.
+    return { ok: true, skipped: 'the tablet keeps the gist current' };
+  }
   const built = await buildFiles(rawLinks(cfg));
   state.rows = built.rows;
   if (!force && (built.hash === state.lastHash || built.hash === cfg.lastHash)) {
@@ -406,7 +449,8 @@ async function push(reason, force) {
 // Called by server.js after a backup or a history row lands. Debounced: a session end posts the
 // row and then the backup a moment apart, and one push covers both.
 function schedule(reason) {
-  if (!readConfig()) return;
+  const cfg = readConfig();
+  if (!cfg || cfg.tabletOwns) return;
   clearTimeout(state.timer);
   state.timer = setTimeout(() => {
     if (state.busy) {
@@ -432,7 +476,35 @@ function status() {
     lastPushAt: state.lastPushAt || (cfg && cfg.lastPushAt) || null,
     lastError: state.lastError,
     rows: state.rows,
+    tabletOwns: Boolean(cfg && cfg.tabletOwns),
   };
+}
+
+// Rows the tablet's own log does not hold - rebuilt from old captures, or posted to the laptop one by
+// one - in the log's compact format, for the tablet to keep alongside its log once it pushes itself.
+async function archive(profile) {
+  const out = [];
+  for (const s of await loadSessions()) {
+    if (s.profile !== profile || s.source === SOURCE_LOG) continue;
+    if (s.source === SOURCE_REBUILT) {
+      const o = s._raw;
+      out.push({ t: o.t, d: o.d, m: o.m, w: o.w, sp: o.sp, st: o.st, pw: o.pw, j: o.j || 0, g: o.g || '',
+        bs: o.bs || 30, ss: o.ss || [], ws: o.ws || [], src: SOURCE_REBUILT });
+    } else {
+      const r = s._raw;
+      out.push({ t: s._t, d: Number(r.seconds) || 0, m: Number(r.meters) || 0, w: Number(r.avgWatts) || 0,
+        sp: Number(r.splitSeconds) || 0, st: Number(r.strokes) || 0, pw: Number(r.peakWatts) || 0,
+        j: Number(r.joules) || 0, g: String(r.game || ''), bs: 30, ss: [], ws: [], src: SOURCE_HISTORY });
+    }
+  }
+  return out;
+}
+
+function setTabletOwns(on) {
+  const cfg = readConfig();
+  if (!cfg) return false;
+  writeConfig({ ...cfg, tabletOwns: Boolean(on), tabletOwnsSince: on ? new Date().toISOString() : null });
+  return true;
 }
 
 async function create() {
@@ -453,7 +525,8 @@ async function create() {
   return cfg;
 }
 
-module.exports = { schedule, push, status, buildFiles, rawLinks, readConfig };
+module.exports = { schedule, push, status, buildFiles, buildFromSessions, loadSessions, archive, rawLinks,
+  readConfig, setTabletOwns, _fromLog: fromLog };
 
 if (require.main === module) {
   const arg = process.argv[2];
