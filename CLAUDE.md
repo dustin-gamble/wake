@@ -220,7 +220,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.31.0-debug
+3.31.1-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1511,6 +1511,12 @@ The model now:
 - **A session begins** on START SESSION, or on the **first stroke** with none running - so a row is
   never lost because someone forgot the button. The first status only sets the stroke baseline, so
   the stale counter at launch cannot look like a stroke; a session begun by a stroke counts it.
+- **The counter reads 0 until it has been read (fixed 3.31.1).** `S4Protocol` reports `strokes = 0`
+  before the first `140` reply and after a reopen, so the first real read jumped 0 -> 366 and
+  counted as a stroke: three of the tablet's five sessions on 2026-12-06 began that way, flywheel
+  still, a few seconds after launch. `feedRecorder` now treats a jump from 0 of more than three as
+  a new baseline; a session already running keeps the strokes it logged. `GameView.trackStrokes`
+  has the same blind spot but games open after the counter is read; the catch-up caps it at three.
 - **It spans every screen.** `startRecorder(title)` no longer opens or closes anything; it adds the
   screen to the running session's list (`Recorder.addGame`) or names the next one. History stores
   the first real game plus a count ("HEAD RACE +2"); GAUGES is never the headline if a game was

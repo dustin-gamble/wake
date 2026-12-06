@@ -166,6 +166,8 @@ public class MainActivity extends Activity
     private boolean sessionActive;
     /** Stroke counter at the last tick, to see a stroke land; -1 until the first reading. */
     private int sessionLastStrokeCount = -1;
+    /** From a counter at 0, more than this in one read is the counter being read, not rowing. */
+    private static final int MAX_STROKES_FROM_ZERO = 3;
     private long sessionLastStrokeMs;
     /** What the next session will be named after: the screen in front when it begins. */
     private String pendingSessionGame = "GAUGES";
@@ -2783,7 +2785,19 @@ public class MainActivity extends Activity
         // A stroke landing is what begins a session nobody started, and its absence for ten
         // minutes is what ends one nobody ended. The first reading only sets the baseline, so the
         // stale counter at launch can never look like a stroke.
-        boolean stroked = sessionLastStrokeCount >= 0 && status.strokes > sessionLastStrokeCount;
+        //
+        // But the protocol reports 0 until the counter has actually been read (and again after a
+        // port reopen), so the first real read jumps 0 -> the monitor's lifetime count. Measured
+        // 2026-12-06: three of the tablet's five sessions that day began on 0 -> 366 with the
+        // flywheel still - a SESSION RUNNING banner nobody asked for. From 0, a real stroke is +1
+        // (+2 on a slow poll); a bigger jump is that first read, a new baseline, not a stroke.
+        boolean reread = sessionLastStrokeCount == 0 && status.strokes > MAX_STROKES_FROM_ZERO;
+        boolean stroked = !reread && sessionLastStrokeCount >= 0 && status.strokes > sessionLastStrokeCount;
+        if (reread && sessionActive && recorder != null && recorderStrokesBase >= 0) {
+            // A session already running (START pressed before the first read, or a reopen
+            // mid-row) keeps the strokes it has logged and counts on from the real figure.
+            recorderStrokesBase = status.strokes - recorder.strokes();
+        }
         if (status.strokes >= 0) {
             sessionLastStrokeCount = status.strokes;
         }
