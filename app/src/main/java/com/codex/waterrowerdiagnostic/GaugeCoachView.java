@@ -549,7 +549,7 @@ final class GaugeCoachView extends View {
         weekShown += (weekShare - weekShown) * Math.min(1f, dt * 3f);
 
         float dockW = Math.min(w - dp(32f), dp(560f));
-        float dockH = dp(104f);
+        float dockH = dp(112f);
         float dockRight = w - dp(16f);
         // Lifted clear of the Diagnostics button: it must stay visible and tappable underneath.
         float dockBottom = Math.max(dockH + dp(12f), h - dp(12f) - bottomInset);
@@ -561,13 +561,13 @@ final class GaugeCoachView extends View {
         float stackBottom = dockTop - dp(10f);
         if (negArmed || negVerdictAge < 4f) {
             float cw = Math.min(w - dp(32f), dp(430f));
-            float chipTop = stackBottom - dp(46f);
+            float chipTop = stackBottom - dp(54f);
             rect.set(dockRight - cw, chipTop, dockRight, stackBottom);
             drawNegChip(c, rect);
             stackBottom = chipTop - dp(8f);
         }
         if (warmOfferAge >= 0) {
-            float cw = Math.min(w - dp(32f), dp(430f));
+            float cw = Math.min(w - dp(32f), dp(520f));
             rect.set(dockRight - cw, stackBottom - dp(128f), dockRight, stackBottom);
             drawWarmUp(c, rect);
         }
@@ -673,8 +673,8 @@ final class GaugeCoachView extends View {
 
         label.setColor(dim);
         label.setAlpha((int) (255 * a));
-        label.setTextSize(dp(11f));
-        c.drawText(negTargetText, cx, negRect.top + dp(112f), label);
+        label.setTextSize(dp(13f));
+        c.drawText(negTargetText, cx, negRect.top + dp(114f), label);
         c.drawText("GO OUT HARDER THAN YOU CAME IN  ·  TAP TO CLOSE", cx, negRect.bottom - dp(20f), label);
         label.setTextAlign(Paint.Align.LEFT);
     }
@@ -701,28 +701,32 @@ final class GaugeCoachView extends View {
         label.setTextAlign(Paint.Align.LEFT);
         label.setColor(accent);
         label.setAlpha(255);
-        label.setTextSize(dp(11f));
+        label.setTextSize(dp(13f));
         c.drawText(verdict ? (negVerdictWon ? "NEGATIVE SPLIT" : "MISSED THE SECOND HALF")
-                : "SECOND HALF", r.left + dp(14f), r.top + dp(19f), label);
+                : "SECOND HALF", r.left + dp(14f), r.top + dp(20f), label);
         value.setTextAlign(Paint.Align.RIGHT);
         value.setColor(text);
         value.setAlpha(255);
-        value.setTextSize(dp(13f));
-        c.drawText(negSplitText, r.right - dp(14f), r.top + dp(20f), value);
+        value.setTextSize(dp(15f));
+        c.drawText(negSplitText, r.right - dp(14f), r.top + dp(21f), value);
         label.setColor(dim);
-        label.setTextSize(dp(10f));
+        label.setTextSize(dp(13f));
         c.drawText(negLiveText.isEmpty() ? negChipTarget : negLiveText,
-                r.left + dp(14f), r.top + dp(34f), label);
+                r.left + dp(14f), r.top + dp(38f), label);
     }
 
     /* ---------- 3 and 5: the dock ---------- */
 
     private void drawDock(Canvas c, RectF r) {
-        card.setAlpha(228);
+        card.setAlpha(240);
         c.drawRoundRect(r, dp(12f), dp(12f), card);
+        stroke.setColor(Color.parseColor("#243042"));
+        stroke.setAlpha(255);
+        stroke.setStrokeWidth(dp(1f));
+        c.drawRoundRect(r, dp(12f), dp(12f), stroke);
 
         float ringR = dp(34f);
-        float ringCx = r.right - dp(22f) - ringR;
+        float ringCx = r.right - dp(30f) - ringR;
         drawWeekRing(c, ringCx, r.centerY(), ringR);
 
         bankRect.set(r.left + dp(12f), r.top + dp(10f), ringCx - ringR - dp(28f), r.bottom - dp(10f));
@@ -740,10 +744,10 @@ final class GaugeCoachView extends View {
         label.setTextAlign(Paint.Align.LEFT);
         label.setColor(full ? warn : dim);
         label.setAlpha(255);
-        label.setTextSize(dp(11f));
-        c.drawText(full ? "EFFORT BANK FULL" : "EFFORT BANK", r.left, r.top + dp(14f), label);
+        label.setTextSize(dp(13f));
+        c.drawText(full ? "EFFORT BANK FULL" : "EFFORT BANK", r.left, r.top + dp(15f), label);
 
-        float barTop = r.top + dp(26f);
+        float barTop = r.top + dp(25f);
         float barBottom = barTop + dp(20f);
         rect.set(r.left, barTop, r.right, barBottom);
         fill.setColor(track);
@@ -781,7 +785,7 @@ final class GaugeCoachView extends View {
                 bankHintText = "ROW ABOVE " + hint + " W TO FILL IT";
             }
             label.setColor(dim);
-            label.setTextSize(dp(10f));
+            label.setTextSize(dp(13f));
             c.drawText(bankHintText, r.left, r.bottom - dp(4f), label);
             int pct = Math.round(bankShown * 100f);
             if (pct != bankPctKey) {
@@ -791,8 +795,8 @@ final class GaugeCoachView extends View {
             value.setTextAlign(Paint.Align.RIGHT);
             value.setColor(text);
             value.setAlpha(255);
-            value.setTextSize(dp(12f));
-            c.drawText(bankPctText, r.right, r.top + dp(14f), value);
+            value.setTextSize(dp(15f));
+            c.drawText(bankPctText, r.right, r.top + dp(15f), value);
         }
     }
 
@@ -808,8 +812,8 @@ final class GaugeCoachView extends View {
         label.setTextAlign(Paint.Align.LEFT);
         label.setColor(accent);
         label.setAlpha(255);
-        label.setTextSize(dp(12f));
-        c.drawText(minuteTargetText, r.left, r.top + dp(14f), label);
+        label.setTextSize(dp(13f));
+        c.drawText(minuteTargetText, r.left, r.top + dp(15f), label);
 
         int secs = (int) Math.ceil(minuteLeft);
         if (secs != minuteClockKey) {
@@ -849,7 +853,7 @@ final class GaugeCoachView extends View {
             minuteHeldText = held + " s HELD";
         }
         label.setColor(dim);
-        label.setTextSize(dp(10f));
+        label.setTextSize(dp(13f));
         c.drawText(minuteHeldText, barLeft, barTop - dp(8f), label);
         int live = Math.round(shownWatts);
         if (live != liveWattsKey) {
@@ -868,7 +872,7 @@ final class GaugeCoachView extends View {
         label.setTextAlign(Paint.Align.LEFT);
         label.setColor(accent);
         label.setAlpha((int) (255 * a));
-        label.setTextSize(dp(12f));
+        label.setTextSize(dp(13f));
         c.drawText(minuteResultBest ? "POWER MINUTE  ·  NEW BEST" : "POWER MINUTE DONE",
                 r.left, r.top + dp(14f), label);
         value.setTextAlign(Paint.Align.LEFT);
@@ -879,7 +883,7 @@ final class GaugeCoachView extends View {
         c.drawText(minuteResultText, r.left, r.bottom - dp(20f), value);
         label.setColor(dim);
         label.setAlpha((int) (255 * a));
-        label.setTextSize(dp(10f));
+        label.setTextSize(dp(13f));
         c.drawText(minuteResultHeld, r.left, r.bottom - dp(4f), label);
     }
 
@@ -917,7 +921,13 @@ final class GaugeCoachView extends View {
         big.setColor(text);
         big.setAlpha(255);
         big.setTextSize(dp(15f));
-        c.drawText(weekText, cx, cy + dp(2f), big);
+        // Shrink to fit inside the ring, so a three-digit week never touches the arc.
+        float inside = (r - dp(6f)) * 2f;
+        float ww = big.measureText(weekText);
+        if (ww > inside) {
+            big.setTextSize(dp(15f) * inside / ww);
+        }
+        c.drawText(weekText, cx, cy + dp(5f), big);
         if (weekStreak != weekStreakKey) {
             weekStreakKey = weekStreak;
             weekStreakText = weekStreak > 0 ? weekStreak + " DAY STREAK" : "WEEK MIN";
@@ -929,14 +939,14 @@ final class GaugeCoachView extends View {
         // It goes under the ring instead, where it has the dock's full width to sit in, and it
         // shrinks a little further if a long streak still overruns.
         String note = weekFlareAge < 4f ? "WEEK DONE" : weekStreakText;
-        float size = dp(9.5f);
+        float size = dp(13f);
         label.setTextSize(size);
-        float room = r * 2.6f;
+        float room = r * 2f + dp(52f);
         float wide = label.measureText(note);
         if (wide > room) {
             label.setTextSize(size * room / wide);
         }
-        c.drawText(note, cx, cy + r + dp(12f), label);
+        c.drawText(note, cx, cy + r + dp(16f), label);
         label.setTextSize(size);
         label.setTextAlign(Paint.Align.LEFT);
     }
@@ -965,8 +975,8 @@ final class GaugeCoachView extends View {
             warmSteadyText = mins + " min steady at your own rate  ·  ready for a piece?";
         }
         label.setColor(dim);
-        label.setTextSize(dp(11f));
-        c.drawText(warmSteadyText, rect.left + dp(16f), rect.top + dp(46f), label);
+        label.setTextSize(dp(13f));
+        c.drawText(warmSteadyText, rect.left + dp(16f), rect.top + dp(48f), label);
 
         float bw = (rect.width() - dp(44f)) / 2f;
         warmTenRect.set(rect.left + dp(16f), rect.bottom - dp(56f), rect.left + dp(16f) + bw,
@@ -994,8 +1004,8 @@ final class GaugeCoachView extends View {
         label.setTextAlign(Paint.Align.CENTER);
         label.setColor(accent);
         label.setAlpha((int) (255 * alpha));
-        label.setTextSize(dp(12f));
-        c.drawText(text, r.centerX(), r.centerY() + dp(4f), label);
+        label.setTextSize(dp(14f));
+        c.drawText(text, r.centerX(), r.centerY() + dp(5f), label);
         label.setTextAlign(Paint.Align.LEFT);
     }
 }

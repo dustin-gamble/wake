@@ -27,6 +27,8 @@ final class GaugePowerStripView extends View {
     private float lastBar;
     /** 0 to 1 while the newest bar grows in and the strip slides one slot left. */
     private float arrive = 1f;
+    /** Seconds since the newest bar landed: its light fades out over the first second. */
+    private float landed = 99f;
     private float shownMax = 150f;
     private long lastFrameMs;
     /** Captions, rebuilt once per stroke rather than on every frame of the slide. */
@@ -49,9 +51,9 @@ final class GaugePowerStripView extends View {
         avgLine.setColor(Color.argb(170, 230, 237, 247));
         avgLine.setPathEffect(new DashPathEffect(new float[]{dp(6f), dp(4f)}, 0f));
         text.setColor(Color.parseColor("#8D9BB0"));
-        text.setTextSize(dp(10f));
+        text.setTextSize(dp(13f));
         strong.setFakeBoldText(true);
-        strong.setTextSize(dp(15f));
+        strong.setTextSize(dp(19f));
     }
 
     /** A stroke's average power, in watts. */
@@ -70,6 +72,7 @@ final class GaugePowerStripView extends View {
         lastText = Math.round(lastBar) + " W  " + (delta >= 0 ? "+" : "") + Math.round(delta) + "%";
         avgText = "avg " + Math.round(avg) + " W  \u00b7  " + sessionStrokes + " strokes";
         arrive = 0f;
+        landed = 0f;
         postInvalidateOnAnimation();
     }
 
@@ -99,12 +102,12 @@ final class GaugePowerStripView extends View {
         float dt = lastFrameMs > 0 ? Math.min(0.1f, (now - lastFrameMs) / 1000f) : 0f;
         lastFrameMs = now;
 
-        float labelW = dp(150f);
+        float labelW = dp(205f);
         float plotW = w - labelW;
         float top = dp(4f);
         float bottom = h - dp(3f);
         if (count == 0) {
-            c.drawText("One bar per stroke, coloured against your average - start rowing", dp(4f), h / 2f + dp(4f), text);
+            c.drawText("One bar per stroke, coloured against your average - start rowing", dp(4f), h / 2f + dp(5f), text);
             return;
         }
         float avg = average();
@@ -117,6 +120,8 @@ final class GaugePowerStripView extends View {
             shownMax = max;
         }
         arrive = Math.min(1f, arrive + dt / 0.35f);
+        landed += dt;
+        float light = Math.max(0f, 1f - landed / 1.1f);
         float ease = 1f - (1f - arrive) * (1f - arrive);
 
         float slot = plotW / CAPACITY;
@@ -134,16 +139,24 @@ final class GaugePowerStripView extends View {
             bar.setColor(colorFor(v, avg));
             bar.setAlpha(newest ? 255 : 150 + (int) (90f * i / count));
             c.drawRect(x + slot * 0.14f, bottom - barH, x + slot * 0.86f, bottom, bar);
+            if (newest && light > 0f) {
+                // The stroke that just landed: a lit cap and a glow that fade out as it settles.
+                bar.setColor(0xFFFFFFFF);
+                bar.setAlpha((int) (230 * light));
+                c.drawRect(x + slot * 0.14f, bottom - barH, x + slot * 0.86f, bottom - barH + dp(2.5f), bar);
+                Fx.glow(c, x + slot / 2f, bottom - barH, slot * 1.4f,
+                        (colorFor(v, avg) & 0x00FFFFFF) | ((int) (210 * light) << 24));
+            }
         }
         float avgY = bottom - (bottom - top) * Math.min(1f, avg / shownMax);
         c.drawLine(0, avgY, plotW, avgY, avgLine);
 
         // The last stroke against the average, big enough to read mid-drive.
         strong.setColor(colorFor(lastBar, avg));
-        c.drawText(lastText, plotW + dp(10f), top + dp(16f), strong);
-        c.drawText(avgText, plotW + dp(10f), top + dp(32f), text);
+        c.drawText(lastText, plotW + dp(12f), top + dp(18f), strong);
+        c.drawText(avgText, plotW + dp(12f), top + dp(38f), text);
 
-        if (arrive < 1f || Math.abs(max - shownMax) > 0.5f) {
+        if (arrive < 1f || light > 0f || Math.abs(max - shownMax) > 0.5f) {
             postInvalidateOnAnimation();
         }
     }

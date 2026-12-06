@@ -23,6 +23,7 @@ final class GaugeSummaryView extends View {
     private final Paint foot = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
     private final RectF tileRect = new RectF();
+    private final Paint tileEdge = new Paint();
 
     private final int good = Color.parseColor("#35D0BA");
     private final int blue = Color.parseColor("#6F8CFF");
@@ -110,22 +111,32 @@ final class GaugeSummaryView extends View {
         c.drawRect(0, 0, w, h, scrim);
 
         float cw = Math.min(w - dp(40f), dp(760f));
-        float ch = Math.min(h - dp(40f), dp(300f));
+        float ch = Math.min(h - dp(40f), dp(320f));
         float cx = w / 2f;
         float cy = h / 2f + (1f - in) * dp(40f);
         rect.set(cx - cw / 2f, cy - ch / 2f, cx + cw / 2f, cy + ch / 2f);
         c.drawRoundRect(rect, dp(14f), dp(14f), card);
 
-        title.setTextSize(dp(18f));
-        c.drawText("PIECE DONE", cx, rect.top + dp(34f), title);
+        title.setTextSize(dp(22f));
+        c.drawText("PIECE DONE", cx, rect.top + dp(36f), title);
+        // A rule in the three figure colours under the title.
+        float ruleW = dp(36f);
+        foot.setStrokeWidth(dp(3f));
+        foot.setColor(warn);
+        c.drawLine(cx - ruleW * 1.5f, rect.top + dp(46f), cx - ruleW * 0.5f - dp(3f), rect.top + dp(46f), foot);
+        foot.setColor(good);
+        c.drawLine(cx - ruleW * 0.5f, rect.top + dp(46f), cx + ruleW * 0.5f, rect.top + dp(46f), foot);
+        foot.setColor(blue);
+        c.drawLine(cx + ruleW * 0.5f + dp(3f), rect.top + dp(46f), cx + ruleW * 1.5f, rect.top + dp(46f), foot);
+        foot.setColor(dim);
 
         // Figures count up over the first second, one after another.
         float t0 = clamp01((age - 0.2f) / 0.8f);
         float t1 = clamp01((age - 0.45f) / 0.8f);
         float t2 = clamp01((age - 0.7f) / 0.8f);
         float tileW = (cw - dp(48f)) / 3f;
-        float tileTop = rect.top + dp(54f);
-        float tileH = ch - dp(54f) - dp(56f);
+        float tileTop = rect.top + dp(58f);
+        float tileH = ch - dp(58f) - dp(60f);
         drawTile(c, rect.left + dp(12f), tileTop, tileW, tileH, "PEAK POWER",
                 Math.round(peakWatts * ease(t0)) + " W", newPeak && t0 >= 1f ? "SESSION BEST" : "", warn, t0);
         // Pace counts DOWN from 3:30 onto the best split, which reads as getting faster.
@@ -135,9 +146,9 @@ final class GaugeSummaryView extends View {
         drawTile(c, rect.left + dp(36f) + tileW * 2f, tileTop, tileW, tileH, "ENERGY",
                 Math.round(energyKj * ease(t2)) + " kJ", kcalText, blue, t2);
 
-        foot.setTextSize(dp(12f));
-        c.drawText(footer, cx, rect.bottom - dp(30f), foot);
-        foot.setTextSize(dp(10f));
+        foot.setTextSize(dp(15f));
+        c.drawText(footer, cx, rect.bottom - dp(34f), foot);
+        foot.setTextSize(dp(13f));
         c.drawText("tap to close  ·  or just take a stroke", cx, rect.bottom - dp(12f), foot);
 
         if (age < 1.6f) {
@@ -149,9 +160,13 @@ final class GaugeSummaryView extends View {
                           String sub, int color, float t) {
         tileRect.set(x, y, x + tw, y + th);
         c.drawRoundRect(tileRect, dp(10f), dp(10f), tile);
-        caption.setTextSize(dp(10f));
+        caption.setTextSize(dp(13f));
         caption.setColor(dim);
-        c.drawText(label, x + tw / 2f, y + dp(20f), caption);
+        c.drawText(label, x + tw / 2f, y + dp(24f), caption);
+        // The tile's colour as a thin top edge, so each figure owns its colour.
+        tileEdge.setColor(color);
+        tileEdge.setAlpha((int) (200 * Math.max(0.3f, t)));
+        c.drawRect(x + dp(10f), y, x + tw - dp(10f), y + dp(2.5f), tileEdge);
         value.setColor(color);
         value.setTextSize(dp(34f) * (0.9f + 0.1f * ease(t)));
         c.drawText(text, x + tw / 2f, y + th / 2f + dp(14f), value);
