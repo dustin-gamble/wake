@@ -241,7 +241,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.33.1-debug
+3.33.2-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1433,6 +1433,14 @@ look like." Each card now plays a 16-frame sprite sheet cut from that game's pre
 look changes, then rebuild** - both ship inside the APK. The story games record at a chosen chapter
 (4th field of the CARDS table) or they would film their prologue card. Card layout: preview on top,
 name left, best right; columns are chosen from card count and screen size.
+
+**GAUGES has a flipbook too (3.33.2)**, but not from a preview clip - it opens with no popup, and a
+centre crop of the 16:9 instrument wall is either one dial or an unreadable strip. `tools/make-gauges-
+flipbook.sh` films the gauges screen under the demo rower, cuts out the three dial cards and the water
+panel, stacks them 2x2 and hands the result to `make-flipbooks.sh` via `IN=` (19 frames at 8 fps =
+one 2.4 s demo stroke, 300x188, ~2 MB RAM). The crops are pixel positions on the 3.30 layout:
+**re-check them against a screenshot and re-run the script whenever the gauges screen changes.**
+Keep it at 8 fps - the home's single flipbook clock ticks at the fastest sheet's rate.
 
 ## Bigger header, a Pacific clock, and sessions that explain themselves (3.29.0)
 

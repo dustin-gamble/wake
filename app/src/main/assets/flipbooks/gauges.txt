@@ -1,0 +1,1 @@
+frames=19 cols=4 w=300 h=188 fps=8

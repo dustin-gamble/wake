@@ -27,7 +27,7 @@
 # be left out safely. Needs ffmpeg and python3 with Pillow and numpy.
 set -e
 cd "$(dirname "$0")/.."
-IN=app/src/main/assets/previews
+IN=${IN:-app/src/main/assets/previews}   # make-gauges-flipbook.sh points this at a scratch clip
 OUT=app/src/main/assets/flipbooks
 FRAMES=${FRAMES:-16}
 FPS=${FPS:-8}

@@ -30,8 +30,10 @@ import java.io.InputStreamReader;
  * from the popup's preview clip by {@code tools/make-flipbooks.sh}, with a one-line sidecar
  * {@code <id>.txt} saying how to read it. One bitmap blit a card per frame, nothing else - no video
  * decoder, no TextureView, no layer - because the tablet's GPU is the bottleneck and there are ~21 of
- * these on one screen. A card with no sheet (GAUGES, a game not recorded yet), or one that fails to
- * decode, shows its drawn {@link GameIconView} on a tinted panel instead. SHUFFLE plays a montage of
+ * these on one screen. GAUGES' sheet is not cut from a preview clip but composed from the gauges
+ * screen as a 2x2 grid of its instruments ({@code tools/make-gauges-flipbook.sh}). A card with no
+ * sheet (a game not recorded yet), or one that fails to decode, shows its drawn {@link GameIconView}
+ * on a tinted panel instead. SHUFFLE plays a montage of
  * the games it deals from ({@link #playMontage}).
  *
  * <p><b>Sheets</b> are decoded once, off the UI thread, as RGB_565, and kept in a static cache so a
