@@ -21,9 +21,11 @@ TMP=$(mktemp -d)
 mkdir -p "$OUT"
 
 # id | card title | seconds of demo rowing before recording | extra am-start args (optional)
-# The story games open at a chosen chapter, or a fresh campaign would film its prologue card.
+# The story games open at a chosen chapter, or a fresh campaign would film its prologue card;
+# COMICS opens a story at a page mid-reveal (chapter = 0-based page), not the shelf.
 CARDS="starship|STARSHIP|14|--ei chapter 0 --ef progress 0.35
 dungeon|DUNGEON|14|--ei chapter 0 --ef progress 0.35
+comics|COMICS|20|--es comic gannet-reach-1 --ei chapter 6
 zone-row|ZONE ROW|28
 river|RIVER|30
 coach|COACH|30

@@ -1,0 +1,703 @@
+{
+  "id": "news-2026-12-05",
+  "kind": "news",
+  "number": 1,
+  "title": "Slingshots & Star Maps",
+  "subtitle": "Your news, Nov. 29 - Dec. 5",
+  "date": "2026-12-05",
+  "blurb": "SCOOP the gull reporter rows you through the week: Warren Buffett, a record El Niño, a probe that slingshots past Earth and a marathon in orbit.",
+  "palette": {
+    "paper": "#FFF8E7",
+    "ink": "#14121A",
+    "accent": "#D9362B",
+    "caption": "#FFE9A8"
+  },
+  "cast": {
+    "scoop": {
+      "name": "SCOOP",
+      "type": "animal",
+      "species": "gull",
+      "hat": "press"
+    }
+  },
+  "cover": {
+    "scene": "harbour",
+    "time": "day",
+    "weather": "clear",
+    "shot": "wide",
+    "cast": [
+      {
+        "id": "scoop",
+        "x": 0.5,
+        "lift": 0.12,
+        "pose": "fly",
+        "expr": "happy",
+        "face": "right"
+      }
+    ],
+    "props": [
+      {
+        "id": "ship",
+        "x": 0.85,
+        "scale": 0.8
+      }
+    ],
+    "fx": [
+      "wind"
+    ]
+  },
+  "pages": [
+    {
+      "title": "HELLO FROM SCOOP",
+      "panels": [
+        {
+          "scene": "harbour",
+          "time": "day",
+          "weather": "clear",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "scoop",
+              "x": 0.3,
+              "pose": "wave",
+              "expr": "happy",
+              "face": "right"
+            }
+          ],
+          "props": [
+            {
+              "id": "sign",
+              "x": 0.72,
+              "label": "WAKE WIRE"
+            }
+          ],
+          "caption": "The Wake Wire: news from Nov. 29 to Dec. 5, 2026.",
+          "say": [
+            {
+              "who": "scoop",
+              "text": "Hi, I'm SCOOP! Row along and I'll bring you the week's news.",
+              "style": "say"
+            }
+          ]
+        },
+        {
+          "scene": "icon",
+          "icon": "newspaper",
+          "tint": "#D9362B",
+          "kicker": "HOW IT WORKS",
+          "headline": "8 stories, one per page",
+          "caption": "Each panel inks itself as you row. Stop to rest and the news waits for you."
+        },
+        {
+          "scene": "icon",
+          "icon": "megaphone",
+          "tint": "#2B5BD9",
+          "kicker": "INSIDE",
+          "caption": "A record El Niño, a probe that slingshots past Earth, and a new map of nearly 2 billion stars."
+        },
+        {
+          "scene": "city",
+          "time": "day",
+          "weather": "clear",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "scoop",
+              "x": 0.3,
+              "pose": "point",
+              "expr": "determined",
+              "face": "right"
+            }
+          ],
+          "caption": "Plus: encryption, World AIDS Day, record hurdlers and a marathon in orbit.",
+          "say": [
+            {
+              "who": "scoop",
+              "text": "We start with a giant of business.",
+              "style": "say"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "A GIANT OF INVESTING",
+      "panels": [
+        {
+          "scene": "icon",
+          "icon": "bank",
+          "tint": "#2E7D5B",
+          "kicker": "BUSINESS",
+          "headline": "Warren Buffett dies at 96",
+          "caption": "The investor known as the Oracle of Omaha died peacefully on Tuesday, Dec. 1, his company said."
+        },
+        {
+          "scene": "icon",
+          "icon": "house",
+          "tint": "#2E7D5B",
+          "caption": "Berkshire Hathaway shared the news. Buffett was born in 1930 in Omaha, Nebraska, and lived there."
+        },
+        {
+          "scene": "icon",
+          "icon": "chart-up",
+          "tint": "#2E7D5B",
+          "headline": "Now worth over $1 trillion",
+          "caption": "He took control of a struggling textile company and built it into a giant that owns many businesses."
+        },
+        {
+          "scene": "icon",
+          "icon": "handshake",
+          "tint": "#2E7D5B",
+          "headline": "He pledged to give nearly all his wealth away",
+          "caption": "Greg Abel took over as CEO at the end of 2025. Buffett's son Howard is now Berkshire's chairman."
+        }
+      ]
+    },
+    {
+      "title": "THE STRONGEST EL NIÑO",
+      "panels": [
+        {
+          "scene": "icon",
+          "icon": "wave",
+          "tint": "#1F6FB2",
+          "kicker": "WEATHER",
+          "headline": "UN: strongest El Niño on record",
+          "caption": "The World Meteorological Organization, WMO, made the call on Thursday, Dec. 3."
+        },
+        {
+          "scene": "icon",
+          "icon": "globe",
+          "tint": "#1F6FB2",
+          "headline": "Modern records go back to 1950",
+          "caption": "El Niño is a warming of Pacific waters near the equator. It shifts rain and heat around the world."
+        },
+        {
+          "scene": "icon",
+          "icon": "sun",
+          "tint": "#1F6FB2",
+          "headline": "+3.6°C above normal",
+          "caption": "Central and eastern Pacific waters are forecast to average a record 3.6°C above normal, Dec. to Feb."
+        },
+        {
+          "scene": "beach",
+          "time": "day",
+          "weather": "rain",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "scoop",
+              "x": 0.3,
+              "pose": "stand",
+              "expr": "worried",
+              "face": "right",
+              "holding": "umbrella"
+            }
+          ],
+          "caption": "It should last until at least March 2027. NOAA, the U.S. forecaster, has not yet called it a record.",
+          "say": [
+            {
+              "who": "scoop",
+              "text": "Good thing I brought my umbrella!",
+              "style": "say"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "SLINGSHOT TO JUPITER",
+      "panels": [
+        {
+          "scene": "icon",
+          "icon": "satellite",
+          "tint": "#2B2D6E",
+          "kicker": "SPACE",
+          "headline": "NASA probe slingshots past Earth",
+          "caption": "Europa Clipper swung by home on Thursday, Dec. 3, on its way to Jupiter."
+        },
+        {
+          "scene": "icon",
+          "icon": "globe",
+          "tint": "#2B2D6E",
+          "caption": "It passed within about 2,000 miles of Earth, over the Atlantic just west of Africa.",
+          "headline": "Earth's gravity gave it a free speed boost"
+        },
+        {
+          "scene": "icon",
+          "icon": "moon",
+          "tint": "#2B2D6E",
+          "headline": "A 1.8-billion-mile trip",
+          "caption": "Its target is Europa, a moon of Jupiter thought to hide a salty ocean under its ice."
+        },
+        {
+          "scene": "rooftop",
+          "time": "night",
+          "weather": "clear",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "scoop",
+              "x": 0.3,
+              "pose": "stand",
+              "expr": "happy",
+              "face": "right",
+              "holding": "telescope"
+            }
+          ],
+          "caption": "It reaches Jupiter in 2030, then flies past Europa dozens of times to see if it could host life.",
+          "say": [
+            {
+              "who": "scoop",
+              "text": "See you in 2030, Clipper!",
+              "style": "say"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "MAPPING THE MILKY WAY",
+      "panels": [
+        {
+          "scene": "icon",
+          "icon": "telescope",
+          "tint": "#5B3FA0",
+          "kicker": "SCIENCE",
+          "headline": "Gaia maps nearly 2 billion stars in 3D",
+          "caption": "The European Space Agency released data from its Gaia telescope on Wednesday, Dec. 2."
+        },
+        {
+          "scene": "icon",
+          "icon": "camera",
+          "tint": "#5B3FA0",
+          "caption": "It lists 2.8 billion objects, mostly stars and galaxies, from more than 1.5 trillion observations."
+        },
+        {
+          "scene": "icon",
+          "icon": "planet",
+          "tint": "#5B3FA0",
+          "headline": "More than 20 hidden black holes",
+          "caption": "The data also points to thousands of possible planets around other stars, still to be confirmed."
+        },
+        {
+          "scene": "icon",
+          "icon": "gear",
+          "tint": "#5B3FA0",
+          "caption": "Gaia scanned the sky for 11 years. A final release, using all of its data, is now in the works."
+        }
+      ]
+    },
+    {
+      "title": "A CALL FOR STRONGER CODES",
+      "panels": [
+        {
+          "scene": "icon",
+          "icon": "chip",
+          "tint": "#0F7C86",
+          "kicker": "TECH",
+          "headline": "AI findings spur a call for stronger encryption",
+          "caption": "Three U.S. agencies, including the NSA, issued statements on Wednesday, Dec. 2."
+        },
+        {
+          "scene": "icon",
+          "icon": "brain",
+          "tint": "#0F7C86",
+          "caption": "AI companies told the government about new discoveries that affect some encryption in use today."
+        },
+        {
+          "scene": "icon",
+          "icon": "gear",
+          "tint": "#0F7C86",
+          "headline": "Agencies: no immediate, widespread threat",
+          "caption": "Experts say encryption isn't broken. But the NSA urged a faster move to quantum-resistant codes."
+        },
+        {
+          "scene": "room",
+          "time": "day",
+          "weather": "clear",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "scoop",
+              "x": 0.3,
+              "pose": "stand",
+              "expr": "happy",
+              "face": "right",
+              "holding": "phone"
+            }
+          ],
+          "caption": "Eight big tech firms, including Apple, Google and Microsoft, backed the call.",
+          "say": [
+            {
+              "who": "scoop",
+              "text": "Britain's PM had a tip for everyone: keep your devices updated!",
+              "style": "say"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "WORLD AIDS DAY",
+      "panels": [
+        {
+          "scene": "icon",
+          "icon": "heart",
+          "tint": "#C2185B",
+          "kicker": "HEALTH",
+          "headline": "Guyana hits WHO target on mother-to-baby HIV",
+          "caption": "Health agencies hailed it on World AIDS Day, Tuesday, Dec. 1. It covers syphilis too."
+        },
+        {
+          "scene": "icon",
+          "icon": "microscope",
+          "tint": "#C2185B",
+          "headline": "16th in Latin America and the Caribbean to do it",
+          "caption": "Mother-to-baby spread of both is below global targets. Officials say that doesn't mean they're gone."
+        },
+        {
+          "scene": "icon",
+          "icon": "chart-down",
+          "tint": "#C2185B",
+          "headline": "1.2 million new HIV infections in 2025",
+          "caption": "UNAIDS says new infections worldwide have fallen 42% since 2010."
+        },
+        {
+          "scene": "icon",
+          "icon": "pill",
+          "tint": "#C2185B",
+          "headline": "Still off track for the 2030 targets",
+          "caption": "Nearly 9 million people have no HIV treatment, and outside funding fell 18% in 2025, UNAIDS says."
+        }
+      ]
+    },
+    {
+      "title": "HURDLERS OF THE YEAR",
+      "panels": [
+        {
+          "scene": "icon",
+          "icon": "medal",
+          "tint": "#E07A1F",
+          "kicker": "SPORTS",
+          "headline": "Record-breaking hurdlers win top awards",
+          "caption": "World Athletics named its Athletes of the Year in Monaco on Sunday, Nov. 29."
+        },
+        {
+          "scene": "icon",
+          "icon": "trophy",
+          "tint": "#E07A1F",
+          "caption": "Brazil's Alison dos Santos and USA's Masai Russell won. Both were unbeaten in their event in 2026."
+        },
+        {
+          "scene": "icon",
+          "icon": "chart-up",
+          "tint": "#E07A1F",
+          "headline": "45.80 seconds and 12.09 seconds",
+          "caption": "Both broke world records in Zurich: dos Santos in the 400m hurdles, Russell in the 100m hurdles."
+        },
+        {
+          "scene": "stadium",
+          "time": "day",
+          "weather": "clear",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "scoop",
+              "x": 0.3,
+              "pose": "cheer",
+              "expr": "laugh",
+              "face": "right"
+            }
+          ],
+          "fx": [
+            "confetti"
+          ],
+          "caption": "Next big stage: the World Championships in Beijing in September 2027.",
+          "say": [
+            {
+              "who": "scoop",
+              "text": "Fans voted Sabastian Sawe's 1:59:30 marathon record the Moment of the Year!",
+              "style": "say"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "A MARATHON IN ORBIT",
+      "panels": [
+        {
+          "scene": "icon",
+          "icon": "rocket",
+          "tint": "#B8862B",
+          "kicker": "LIGHTER SIDE",
+          "headline": "An astronaut takes on a marathon in space",
+          "caption": "NASA's Anil Menon planned to run Saturday's St. Jude Memphis Marathon from the space station."
+        },
+        {
+          "scene": "icon",
+          "icon": "heart",
+          "tint": "#B8862B",
+          "caption": "On the treadmill, a harness holds him onto the belt and bungee cords stop him drifting away."
+        },
+        {
+          "scene": "icon",
+          "icon": "globe",
+          "tint": "#B8862B",
+          "headline": "26.2 miles at 17,500 mph",
+          "caption": "The station circles Earth about every 90 minutes, so he expected to lap it about three times."
+        },
+        {
+          "scene": "station",
+          "time": "day",
+          "weather": "clear",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "scoop",
+              "x": 0.25,
+              "pose": "fly",
+              "expr": "laugh",
+              "face": "right"
+            }
+          ],
+          "caption": "Menon is about halfway through an eight-month stay. Others ran marathons in orbit in 2007 and 2016.",
+          "say": [
+            {
+              "who": "scoop",
+              "text": "Miles without going anywhere? Rowers know that feeling!",
+              "style": "say"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "THAT'S THE WEEK",
+      "panels": [
+        {
+          "scene": "harbour",
+          "time": "dusk",
+          "weather": "clear",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "scoop",
+              "x": 0.3,
+              "pose": "talk",
+              "expr": "happy",
+              "face": "right"
+            }
+          ],
+          "caption": "That's the news from Nov. 29 to Dec. 5.",
+          "say": [
+            {
+              "who": "scoop",
+              "text": "Thanks for rowing through the week with me!",
+              "style": "say"
+            }
+          ]
+        },
+        {
+          "scene": "icon",
+          "icon": "newspaper",
+          "tint": "#D9362B",
+          "kicker": "RECAP",
+          "headline": "The week in numbers",
+          "caption": "El Niño: +3.6°C. Clipper: ~2,000 mi from Earth. Gaia: 2.8 billion objects. Hurdles: 45.80, 12.09."
+        },
+        {
+          "scene": "icon",
+          "icon": "calendar",
+          "tint": "#5C6B7A",
+          "kicker": "COMING UP",
+          "caption": "WHO's world malaria report is due Dec. 9. The 2027 Women's World Cup draw is Dec. 11 in Rio."
+        },
+        {
+          "scene": "sky",
+          "time": "dusk",
+          "weather": "clear",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "scoop",
+              "x": 0.4,
+              "lift": 0.3,
+              "pose": "fly",
+              "expr": "happy",
+              "face": "right"
+            }
+          ],
+          "say": [
+            {
+              "who": "scoop",
+              "text": "Keep pulling. See you next week!",
+              "style": "shout"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "title": "Warren Buffett, billionaire investor and philanthropist, dead at 96",
+      "publisher": "Reuters (via BNN Bloomberg)",
+      "url": "https://www.bnnbloomberg.ca/business/2026/12/01/warren-buffett-dead-at-96-berkshire-hathaway-says/",
+      "date": "2026-12-01"
+    },
+    {
+      "title": "Billionaire investor Warren Buffett dies at 96",
+      "publisher": "Scripps News",
+      "url": "https://www.scrippsnews.com/obituaries/billionaire-investor-warren-buffett-dies-at-96",
+      "date": "2026-12-01"
+    },
+    {
+      "title": "Record-breaking El Niño set to continue until at least March 2027",
+      "publisher": "World Meteorological Organization",
+      "url": "https://wmo.int/media/news/record-breaking-el-nino-set-continue-until-least-march-2027",
+      "date": "2026-12-03"
+    },
+    {
+      "title": "El Niño reaches record strength, will continue to bring impacts well into 2027: Report",
+      "publisher": "ABC News (ABC7)",
+      "url": "https://abc7news.com/story/el-nino-reaches-record-strength-will-continue-bring-impacts-2027-report/20114334/",
+      "date": "2026-12-04"
+    },
+    {
+      "title": "WMO says record-strength El Niño will last until at least March 2027",
+      "publisher": "Nature World News",
+      "url": "https://www.natureworldnews.com/articles/74232/20261203/wmo-says-record-strength-el-nino-will-last-until-least-march-2027.htm",
+      "date": "2026-12-03"
+    },
+    {
+      "title": "NASA's Europa Clipper buzzes Earth on its way to Jupiter and its icy moon",
+      "publisher": "Associated Press (via WSB-TV)",
+      "url": "https://www.wsbtv.com/news/weird-news/nasas-europa-clipper/CNPSDHBSYI7LPGIHP5RSTKHPVM/",
+      "date": "2026-12-03"
+    },
+    {
+      "title": "NASA's Europa Clipper slingshots around Earth today on its way to the Jupiter system",
+      "publisher": "Space.com",
+      "url": "https://space.com/space-exploration/launches-spacecraft/nasas-europa-clipper-slingshots-around-earth-today-on-its-way-to-the-jupiter-system",
+      "date": "2026-12-04"
+    },
+    {
+      "title": "Europa Clipper mission timeline",
+      "publisher": "NASA",
+      "url": "https://science.nasa.gov/mission/europa-clipper/mission-timeline"
+    },
+    {
+      "title": "Billions of stars are revealed in latest map of the Milky Way by the Gaia space telescope",
+      "publisher": "Associated Press (via WSB-TV)",
+      "url": "https://www.wsbtv.com/news/science/billions-stars-are/EVZX73X4PAYGZCZK5FFIZBGERU/",
+      "date": "2026-12-02"
+    },
+    {
+      "title": "Gaia unveils 2-billion-star map of our galaxy and beyond",
+      "publisher": "European Space Agency (via Phys.org)",
+      "url": "https://phys.org/news/2026-12-gaia-unveils-billion-star-galaxy.html",
+      "date": "2026-12-05"
+    },
+    {
+      "title": "ESA Releases Gaia DR4 Data Covering 2.8 Billion Sources",
+      "publisher": "New Space Economy",
+      "url": "https://newspaceeconomy.ca/2026/12/02/esa-gaia-dr4-release-2-8-billion-sources/",
+      "date": "2026-12-02"
+    },
+    {
+      "title": "Gaia news 2026 (DR4 published 2 December 2026)",
+      "publisher": "European Space Agency",
+      "url": "https://www.cosmos.esa.int/web/gaia/news-2026",
+      "date": "2026-12-02"
+    },
+    {
+      "title": "Tech companies back US call to upgrade encryption systems as cybersecurity fears mount",
+      "publisher": "Associated Press (via FOX19)",
+      "url": "https://www.fox19.com/2026/12/03/tech-companies-back-us-call-upgrade-encryption-systems-cybersecurity-fears-mount/",
+      "date": "2026-12-03"
+    },
+    {
+      "title": "CISA, ONCD and NSA cryptography warnings and quantum-resistance guidance",
+      "publisher": "The Record (Recorded Future News)",
+      "url": "https://therecord.media/cisa-oncd-nsa-cryptography-warnings-quantum-resistance-guidance",
+      "date": "2026-12-02"
+    },
+    {
+      "title": "NSA urges immediate post-quantum shift after AI labs report cryptography breakthroughs",
+      "publisher": "CSO Online",
+      "url": "https://www.csoonline.com/article/4256210/nsa-urges-immediate-post-quantum-shift-after-ai-labs-report-cryptography-breakthroughs.html",
+      "date": "2026-12-03"
+    },
+    {
+      "title": "'No imminent risk', says PM after warnings of AI impact on online security",
+      "publisher": "ITV News",
+      "url": "https://www.itv.com/news/2026-12-03/no-imminent-risk-says-pm-after-warnings-of-ai-impact-on-online-security",
+      "date": "2026-12-03"
+    },
+    {
+      "title": "PAHO congratulates Guyana for eliminating mother-to-child transmission of HIV and syphilis as a public health problem",
+      "publisher": "Pan American Health Organization",
+      "url": "https://www.paho.org/en/news/1-12-2026-paho-congratulates-guyana-eliminating-mother-child-transmission-hiv-and-syphilis",
+      "date": "2026-12-01"
+    },
+    {
+      "title": "UNAIDS congratulates Guyana on eliminating mother-to-child transmission of HIV and syphilis",
+      "publisher": "UNAIDS",
+      "url": "https://unaids.org/en/resources/presscentre/pressreleaseandstatementarchive/2026/december/20261201_PS_Guyana_emtct",
+      "date": "2026-12-01"
+    },
+    {
+      "title": "World AIDS Day 2026",
+      "publisher": "UNAIDS",
+      "url": "https://www.unaids.org/en/2026-world-aids-day"
+    },
+    {
+      "title": "HIV infections rise in several countries as prevention funding falls",
+      "publisher": "Al Jazeera",
+      "url": "https://aljazeera.com/news/2026/12/1/hiv-infections-rise-in-several-countries-as-prevention-funding-falls",
+      "date": "2026-12-01"
+    },
+    {
+      "title": "Dos Santos and Russell named 2026 World Athletes of the Year",
+      "publisher": "World Athletics",
+      "url": "https://worldathletics.org/awards/news/dos-santos-russell-2026-world-athletes-of-the-year",
+      "date": "2026-11-29"
+    },
+    {
+      "title": "Record-breaking dos Santos, Russell named World Athletes of the Year",
+      "publisher": "Al Jazeera / Reuters",
+      "url": "https://www.aljazeera.com/sports/2026/11/30/record-breaking-dos-santos-russell-named-world-athletes-of-the-year",
+      "date": "2026-11-30"
+    },
+    {
+      "title": "World Athletics Championships Beijing 27 timetable",
+      "publisher": "World Athletics",
+      "url": "https://worldathletics.org/competitions/world-athletics-championships/beijing27/news/press-releases/wch-beijing-27-timetable",
+      "date": "2026-11-12"
+    },
+    {
+      "title": "NASA astronaut gears up to run a marathon on the space station",
+      "publisher": "Associated Press (via Phys.org)",
+      "url": "https://phys.org/news/2026-12-nasa-astronaut-gears-marathon-space.html",
+      "date": "2026-12-05"
+    },
+    {
+      "title": "NASA astronaut Anil Menon talks space, perseverance and the St. Jude Memphis Marathon with patients",
+      "publisher": "St. Jude Children's Research Hospital",
+      "url": "https://www.stjude.org/inspire/news/nasa-astronaut-anil-menon-answers-patients-questions-from-space.html",
+      "date": "2026-10-13"
+    },
+    {
+      "title": "World malaria report 2026",
+      "publisher": "World Health Organization",
+      "url": "https://www.who.int/teams/global-malaria-programme/reports/world-malaria-report-2026"
+    },
+    {
+      "title": "FIFA Women's World Cup 2027 Final Draw at the Museum of Modern Art in Rio de Janeiro",
+      "publisher": "FIFA",
+      "url": "https://inside.fifa.com/en/news/womens-world-cup-2027-final-draw-museum-modern-art-rio-janeiro",
+      "date": "2026-08-25"
+    }
+  ]
+}

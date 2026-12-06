@@ -1,0 +1,1705 @@
+{
+  "id": "gannet-reach-1",
+  "kind": "story",
+  "number": 1,
+  "title": "Lights Out on Gannet Reach",
+  "subtitle": "The fog walks. She rows faster.",
+  "blurb": "Every night another lighthouse goes dark, and the fog is moving upwind. A lampwright, a gull and a borrowed racing single have one night to stop it.",
+  "palette": {
+    "paper": "#EFEBE2",
+    "ink": "#0E1822",
+    "accent": "#F2A51A",
+    "caption": "#F6E2A6"
+  },
+  "cast": {
+    "ida": {
+      "name": "IDA",
+      "type": "person",
+      "size": "adult",
+      "skin": "#B07A52",
+      "hair": "#2B1A12",
+      "hairStyle": "ponytail",
+      "hat": "beanie",
+      "top": "#F2B705",
+      "bottom": "#2A3540",
+      "accent": "#C7402D",
+      "extras": [
+        "scarf"
+      ]
+    },
+    "nib": {
+      "name": "NIB",
+      "type": "animal",
+      "species": "gull"
+    },
+    "sal": {
+      "name": "SAL",
+      "type": "person",
+      "size": "adult",
+      "skin": "#EBC6A4",
+      "hair": "#B4472C",
+      "hairStyle": "curly",
+      "top": "#3E5C78",
+      "bottom": "#2B2B30",
+      "accent": "#E6E1D3",
+      "extras": [
+        "glasses"
+      ]
+    },
+    "ruth": {
+      "name": "RUTH",
+      "type": "person",
+      "size": "adult",
+      "skin": "#6B4230",
+      "hair": "#16120F",
+      "hairStyle": "bun",
+      "hat": "cap",
+      "top": "#1F3A66",
+      "bottom": "#1D1F26",
+      "accent": "#E5C04A",
+      "extras": [
+        "badge"
+      ]
+    },
+    "gus": {
+      "name": "GUS",
+      "type": "person",
+      "size": "adult",
+      "skin": "#E1B08C",
+      "hair": "#D6D6D6",
+      "hairStyle": "bald",
+      "top": "#7C2F2B",
+      "bottom": "#3B342B",
+      "accent": "#D6D6D6",
+      "extras": [
+        "beard"
+      ]
+    },
+    "haar": {
+      "name": "THE HAAR",
+      "type": "creature",
+      "species": "ghost",
+      "size": "big",
+      "top": "#C9D4DB",
+      "accent": "#F4F8FA"
+    }
+  },
+  "cover": {
+    "scene": "sea",
+    "time": "night",
+    "weather": "storm",
+    "shot": "wide",
+    "fx": [
+      "wind"
+    ],
+    "cast": [
+      {
+        "id": "ida",
+        "x": 0.3,
+        "pose": "row",
+        "expr": "determined",
+        "face": "right",
+        "lift": 0.1
+      },
+      {
+        "id": "haar",
+        "x": 0.74,
+        "pose": "run",
+        "expr": "angry",
+        "face": "left",
+        "lift": 0.2
+      }
+    ],
+    "props": [
+      {
+        "id": "boat",
+        "x": 0.3,
+        "front": true,
+        "lift": 0.1,
+        "colour": "#E6E1D6"
+      },
+      {
+        "id": "lantern",
+        "x": 0.47,
+        "front": true,
+        "lift": 0.13,
+        "scale": 0.7
+      }
+    ]
+  },
+  "pages": [
+    {
+      "title": "Nine Days of Fog",
+      "panels": [
+        {
+          "scene": "lighthouse",
+          "time": "night",
+          "weather": "fog",
+          "shot": "wide",
+          "caption": "Gannet Reach. Forty miles of rock, nine lighthouses, and nine days of fog."
+        },
+        {
+          "scene": "room",
+          "time": "night",
+          "weather": "fog",
+          "shot": "medium",
+          "cast": [
+            {
+              "id": "sal",
+              "x": 0.64,
+              "pose": "talk",
+              "expr": "worried",
+              "face": "left"
+            }
+          ],
+          "caption": "Every night, one more light goes out.",
+          "say": [
+            {
+              "who": "sal",
+              "text": "Cinder Point to Lowmarrow. There's fog inside the lantern. Inside the glass.",
+              "style": "radio"
+            }
+          ]
+        },
+        {
+          "scene": "workshop",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.28,
+              "pose": "sit",
+              "expr": "surprised",
+              "face": "right",
+              "fx": [
+                "exclaim"
+              ]
+            }
+          ],
+          "props": [
+            {
+              "id": "bench",
+              "x": 0.28
+            },
+            {
+              "id": "rowboat",
+              "x": 0.74
+            },
+            {
+              "id": "lantern",
+              "x": 0.5
+            }
+          ],
+          "say": [
+            {
+              "who": "ida",
+              "text": "Sal? Say again, Sal."
+            },
+            {
+              "who": "off",
+              "text": "It's sitting on the lamp, Ida. Like it's warming its hands.",
+              "style": "radio"
+            }
+          ]
+        },
+        {
+          "scene": "black",
+          "time": "night",
+          "shot": "wide",
+          "caption": "2:10 a.m. Cinder Point went dark. Eight down. One light left on the whole Reach.",
+          "sfx": "FFFT"
+        }
+      ]
+    },
+    {
+      "title": "Cinder Point",
+      "panels": [
+        {
+          "scene": "sea",
+          "time": "day",
+          "weather": "fog",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.38,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "nib",
+              "x": 0.49,
+              "pose": "sit",
+              "expr": "smug",
+              "face": "left",
+              "lift": 0.06
+            }
+          ],
+          "props": [
+            {
+              "id": "rowboat",
+              "x": 0.38,
+              "front": true
+            }
+          ],
+          "caption": "Ida Fenn, lampwright. Nine lights to keep, one boat, and a gull who came with the job.",
+          "say": [
+            {
+              "who": "ida",
+              "text": "Nib. Those are my biscuits."
+            }
+          ],
+          "fast": {
+            "fx": [
+              "speed"
+            ],
+            "say": [
+              {
+                "who": "ida",
+                "text": "Cinder Point in forty minutes. Beat that, Nib."
+              }
+            ]
+          },
+          "easy": {
+            "say": [
+              {
+                "who": "ida",
+                "text": "Slow and steady, Nib. And stop eating my biscuits."
+              }
+            ]
+          }
+        },
+        {
+          "scene": "room",
+          "time": "day",
+          "weather": "fog",
+          "shot": "medium",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.3,
+              "pose": "talk",
+              "expr": "worried",
+              "face": "right"
+            },
+            {
+              "id": "sal",
+              "x": 0.7,
+              "pose": "sit",
+              "expr": "sleepy",
+              "face": "left",
+              "fx": [
+                "zzz"
+              ]
+            }
+          ],
+          "props": [
+            {
+              "id": "chair",
+              "x": 0.7
+            }
+          ],
+          "caption": "Sal was asleep in her chair, smiling. She would not wake.",
+          "captionAt": "bottom",
+          "say": [
+            {
+              "who": "ida",
+              "text": "Sal. Sal! Come on."
+            }
+          ]
+        },
+        {
+          "scene": "room",
+          "time": "day",
+          "weather": "fog",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "sal",
+              "x": 0.22,
+              "pose": "sit",
+              "expr": "sleepy",
+              "face": "right",
+              "fx": [
+                "zzz"
+              ]
+            },
+            {
+              "id": "ida",
+              "x": 0.66,
+              "pose": "think",
+              "expr": "determined",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "chair",
+              "x": 0.22
+            },
+            {
+              "id": "lamp",
+              "x": 0.44
+            }
+          ],
+          "caption": "Oil full. Wick trimmed. Lens clean. Glass sealed tight.",
+          "say": [
+            {
+              "who": "ida",
+              "text": "So why is it wet on the inside?",
+              "style": "think"
+            }
+          ]
+        },
+        {
+          "scene": "lighthouse",
+          "time": "day",
+          "weather": "fog",
+          "shot": "wide",
+          "fx": [
+            "wind"
+          ],
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.42,
+              "pose": "row",
+              "expr": "surprised",
+              "face": "right",
+              "fx": [
+                "exclaim"
+              ]
+            },
+            {
+              "id": "nib",
+              "x": 0.51,
+              "pose": "sit",
+              "expr": "neutral",
+              "face": "left",
+              "lift": 0.06
+            }
+          ],
+          "props": [
+            {
+              "id": "rowboat",
+              "x": 0.42,
+              "front": true
+            }
+          ],
+          "say": [
+            {
+              "who": "ida",
+              "text": "Wind's been southerly nine days. Fog goes where the wind sends it.",
+              "style": "think"
+            },
+            {
+              "who": "ida",
+              "text": "This fog's walking south. Into the wind."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Lowmarrow",
+      "panels": [
+        {
+          "scene": "city",
+          "time": "dusk",
+          "weather": "fog",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ruth",
+              "x": 0.35,
+              "pose": "stand",
+              "expr": "worried",
+              "face": "right",
+              "holding": "book"
+            },
+            {
+              "id": "ida",
+              "x": 0.72,
+              "pose": "walk",
+              "expr": "determined",
+              "face": "left"
+            }
+          ],
+          "caption": "Lowmarrow. Last town on the Reach. Last light burning.",
+          "captionAt": "bottom",
+          "say": [
+            {
+              "who": "ruth",
+              "text": "Tell me it's a blocked fuel line."
+            },
+            {
+              "who": "ida",
+              "text": "Fog doesn't walk upwind, Ruth. Something's walking it."
+            }
+          ]
+        },
+        {
+          "scene": "city",
+          "time": "dusk",
+          "weather": "fog",
+          "shot": "medium",
+          "cast": [
+            {
+              "id": "ruth",
+              "x": 0.2,
+              "pose": "point",
+              "expr": "angry",
+              "face": "right"
+            },
+            {
+              "id": "ida",
+              "x": 0.8,
+              "pose": "stand",
+              "expr": "worried",
+              "face": "left"
+            }
+          ],
+          "say": [
+            {
+              "who": "ruth",
+              "text": "Night ferry docks at one. Forty aboard. They steer by that light."
+            },
+            {
+              "who": "ida",
+              "text": "So does the fog."
+            }
+          ]
+        },
+        {
+          "scene": "city",
+          "time": "dusk",
+          "weather": "fog",
+          "shot": "medium",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.26,
+              "pose": "point",
+              "expr": "determined",
+              "face": "right",
+              "holding": "map"
+            }
+          ],
+          "say": [
+            {
+              "who": "ida",
+              "text": "Eight lights. One a night, five miles apart, north to south."
+            },
+            {
+              "who": "ida",
+              "text": "They're not outages, Ruth. They're footprints."
+            }
+          ]
+        },
+        {
+          "scene": "city",
+          "time": "dusk",
+          "weather": "fog",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ruth",
+              "x": 0.3,
+              "pose": "point",
+              "expr": "shout",
+              "face": "right"
+            },
+            {
+              "id": "ida",
+              "x": 0.68,
+              "pose": "stand",
+              "expr": "worried",
+              "face": "left"
+            }
+          ],
+          "say": [
+            {
+              "who": "ruth",
+              "text": "Then I'll light every lamp in Lowmarrow!",
+              "style": "shout"
+            },
+            {
+              "who": "ida",
+              "text": "Ruth, that isn't a warning. It's a dinner bell."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Old Gus",
+      "panels": [
+        {
+          "scene": "room",
+          "time": "dusk",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.24,
+              "pose": "walk",
+              "expr": "neutral",
+              "face": "right"
+            },
+            {
+              "id": "gus",
+              "x": 0.66,
+              "pose": "sit",
+              "expr": "smug",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "chair",
+              "x": 0.66
+            },
+            {
+              "id": "telescope",
+              "x": 0.9
+            },
+            {
+              "id": "lamp",
+              "x": 0.44
+            }
+          ],
+          "caption": "Gus Rooke kept Cinder Point for forty years. He'd seen fog. Not this fog.",
+          "say": [
+            {
+              "who": "gus",
+              "text": "Took you long enough, lampwright."
+            }
+          ]
+        },
+        {
+          "scene": "room",
+          "time": "dusk",
+          "shot": "medium",
+          "cast": [
+            {
+              "id": "gus",
+              "x": 0.2,
+              "pose": "talk",
+              "expr": "neutral",
+              "face": "right"
+            },
+            {
+              "id": "ida",
+              "x": 0.8,
+              "pose": "stand",
+              "expr": "worried",
+              "face": "left"
+            }
+          ],
+          "say": [
+            {
+              "who": "gus",
+              "text": "My gran called it the Walking Haar. Once a lifetime, it walks the lights."
+            },
+            {
+              "who": "ida",
+              "text": "Like stepping stones."
+            }
+          ]
+        },
+        {
+          "scene": "room",
+          "time": "dusk",
+          "shot": "close",
+          "cast": [
+            {
+              "id": "gus",
+              "x": 0.5,
+              "pose": "talk",
+              "expr": "worried",
+              "face": "left"
+            }
+          ],
+          "say": [
+            {
+              "who": "gus",
+              "text": "It used to step out to sea at Farthing Rock. Then Farthing Rock sank."
+            }
+          ]
+        },
+        {
+          "scene": "room",
+          "time": "dusk",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "gus",
+              "x": 0.3,
+              "pose": "sit",
+              "expr": "neutral",
+              "face": "right"
+            },
+            {
+              "id": "ida",
+              "x": 0.7,
+              "pose": "stand",
+              "expr": "scared",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "chair",
+              "x": 0.3
+            },
+            {
+              "id": "lamp",
+              "x": 0.5
+            }
+          ],
+          "say": [
+            {
+              "who": "gus",
+              "text": "Run out of stones, and it sits down. On whatever's under it."
+            },
+            {
+              "who": "ida",
+              "text": "And the last stone is Lowmarrow."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "One More Stone",
+      "panels": [
+        {
+          "scene": "room",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.3,
+              "pose": "point",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "gus",
+              "x": 0.7,
+              "pose": "sit",
+              "expr": "worried",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "chair",
+              "x": 0.7
+            }
+          ],
+          "say": [
+            {
+              "who": "ida",
+              "text": "Then I give it one more stone. A light that moves, out past the reef."
+            },
+            {
+              "who": "gus",
+              "text": "It walks at three and a half metres a second."
+            }
+          ]
+        },
+        {
+          "scene": "room",
+          "time": "night",
+          "shot": "close",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.4,
+              "pose": "talk",
+              "expr": "smug",
+              "face": "right"
+            }
+          ],
+          "say": [
+            {
+              "who": "ida",
+              "text": "I row at four."
+            },
+            {
+              "who": "off",
+              "text": "For how long?"
+            }
+          ]
+        },
+        {
+          "scene": "workshop",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.2,
+              "pose": "stand",
+              "expr": "determined",
+              "face": "right",
+              "holding": "lantern"
+            },
+            {
+              "id": "nib",
+              "x": 0.88,
+              "pose": "stand",
+              "expr": "neutral",
+              "face": "left",
+              "fx": [
+                "question"
+              ]
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.55,
+              "colour": "#E6E1D6"
+            }
+          ],
+          "caption": "Her work boat was built for crates. The rowing club's racing single was not.",
+          "say": [
+            {
+              "who": "ida",
+              "text": "Sorry, club. Borrowing this."
+            }
+          ]
+        },
+        {
+          "scene": "sea",
+          "time": "night",
+          "weather": "fog",
+          "shot": "wide",
+          "fx": [
+            "wind"
+          ],
+          "cast": [
+            {
+              "id": "haar",
+              "x": 0.62,
+              "pose": "walk",
+              "expr": "angry",
+              "face": "left",
+              "fx": [
+                "glow"
+              ]
+            }
+          ],
+          "caption": "11:52 p.m. The fog came round the headland. It wasn't drifting. It was walking.",
+          "say": [
+            {
+              "who": "off",
+              "text": "Ida, it's here! And the ferry's early!",
+              "style": "radio"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Midnight",
+      "panels": [
+        {
+          "scene": "harbour",
+          "time": "night",
+          "weather": "fog",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.4,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "nib",
+              "x": 0.16,
+              "pose": "fly",
+              "expr": "neutral",
+              "face": "right",
+              "lift": 0.36
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.4,
+              "front": true,
+              "colour": "#E6E1D6"
+            },
+            {
+              "id": "lantern",
+              "x": 0.59,
+              "front": true,
+              "lift": 0.03
+            }
+          ],
+          "caption": "Midnight. One lampwright, one lantern, one very unhappy gull.",
+          "sfx": "SPLASH",
+          "fast": {
+            "fx": [
+              "speed"
+            ],
+            "sfx": "SWOOSH",
+            "caption": "Off the quay in four clean strokes. No wobble. The club would have wept."
+          },
+          "easy": {
+            "sfx": "SKRAW!",
+            "caption": "She wobbled off the quay. The gull said something unprintable."
+          }
+        },
+        {
+          "scene": "sea",
+          "time": "night",
+          "weather": "fog",
+          "shot": "wide",
+          "fx": [
+            "glow"
+          ],
+          "cast": [
+            {
+              "id": "haar",
+              "x": 0.6,
+              "pose": "stand",
+              "expr": "surprised",
+              "face": "left",
+              "lift": 0.06,
+              "fx": [
+                "glow"
+              ]
+            }
+          ],
+          "caption": "It saw the lantern."
+        },
+        {
+          "scene": "sea",
+          "time": "night",
+          "weather": "fog",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.3,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "haar",
+              "x": 0.82,
+              "pose": "walk",
+              "expr": "angry",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.3,
+              "front": true,
+              "colour": "#E6E1D6"
+            },
+            {
+              "id": "lantern",
+              "x": 0.49,
+              "front": true,
+              "lift": 0.03
+            }
+          ],
+          "say": [
+            {
+              "who": "ida",
+              "text": "That's it. Eyes on me. Not the town."
+            }
+          ]
+        },
+        {
+          "scene": "harbour",
+          "time": "night",
+          "weather": "fog",
+          "shot": "wide",
+          "fx": [
+            "wind"
+          ],
+          "cast": [
+            {
+              "id": "haar",
+              "x": 0.42,
+              "pose": "walk",
+              "expr": "angry",
+              "face": "left",
+              "lift": 0.04
+            }
+          ],
+          "caption": "The fog turned away from Lowmarrow, and came after her."
+        }
+      ]
+    },
+    {
+      "title": "Four Metres a Second",
+      "panels": [
+        {
+          "scene": "sea",
+          "time": "night",
+          "weather": "fog",
+          "shot": "wide",
+          "fx": [
+            "speed"
+          ],
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.3,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right",
+              "fx": [
+                "sweat"
+              ]
+            },
+            {
+              "id": "haar",
+              "x": 0.78,
+              "pose": "walk",
+              "expr": "angry",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.3,
+              "front": true,
+              "colour": "#E6E1D6"
+            },
+            {
+              "id": "lantern",
+              "x": 0.49,
+              "front": true,
+              "lift": 0.03
+            }
+          ],
+          "caption": "It walked at three and a half metres a second. She needed four. For twenty minutes.",
+          "fast": {
+            "fx": [
+              "speed"
+            ],
+            "cast": [
+              {
+                "id": "ida",
+                "x": 0.3,
+                "pose": "row",
+                "expr": "determined",
+                "face": "right"
+              },
+              {
+                "id": "haar",
+                "x": 0.92,
+                "pose": "walk",
+                "expr": "angry",
+                "face": "left"
+              }
+            ],
+            "caption": "She held four. Then a little more. The gap opened: twenty metres, thirty."
+          },
+          "easy": {
+            "cast": [
+              {
+                "id": "ida",
+                "x": 0.3,
+                "pose": "row",
+                "expr": "worried",
+                "face": "right",
+                "fx": [
+                  "sweat"
+                ]
+              },
+              {
+                "id": "haar",
+                "x": 0.68,
+                "pose": "walk",
+                "expr": "angry",
+                "face": "left"
+              }
+            ],
+            "caption": "She held three and a half. The fog matched her, stroke for stroke."
+          }
+        },
+        {
+          "scene": "sea",
+          "time": "night",
+          "weather": "fog",
+          "shot": "medium",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.3,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right",
+              "fx": [
+                "sweat"
+              ]
+            }
+          ],
+          "say": [
+            {
+              "who": "ida",
+              "text": "Worst thing about rowing away from something: you have to watch it come.",
+              "style": "think"
+            }
+          ],
+          "fast": {
+            "cast": [
+              {
+                "id": "ida",
+                "x": 0.3,
+                "pose": "row",
+                "expr": "smug",
+                "face": "right"
+              }
+            ],
+            "say": [
+              {
+                "who": "ida",
+                "text": "Legs, back, arms. Just a morning row. A very dark morning.",
+                "style": "think"
+              }
+            ]
+          },
+          "easy": {
+            "cast": [
+              {
+                "id": "ida",
+                "x": 0.3,
+                "pose": "row",
+                "expr": "scared",
+                "face": "right",
+                "fx": [
+                  "sweat"
+                ]
+              }
+            ],
+            "say": [
+              {
+                "who": "ida",
+                "text": "Don't look at it. Don't look at it. You're facing it, Ida.",
+                "style": "think"
+              }
+            ]
+          }
+        },
+        {
+          "scene": "sea",
+          "time": "night",
+          "weather": "fog",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.3,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "nib",
+              "x": 0.64,
+              "pose": "fly",
+              "expr": "neutral",
+              "face": "left",
+              "lift": 0.4,
+              "fx": [
+                "exclaim"
+              ]
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.3,
+              "front": true,
+              "colour": "#E6E1D6"
+            },
+            {
+              "id": "lantern",
+              "x": 0.49,
+              "front": true,
+              "lift": 0.03
+            }
+          ],
+          "sfx": "SKRAA!",
+          "say": [
+            {
+              "who": "ida",
+              "text": "Ruth! Where's the ferry?",
+              "style": "shout"
+            },
+            {
+              "who": "off",
+              "text": "Past the headland. Keep that thing south of the Teeth!",
+              "style": "radio"
+            }
+          ]
+        },
+        {
+          "scene": "sea",
+          "time": "night",
+          "weather": "storm",
+          "shot": "wide",
+          "fx": [
+            "wind",
+            "shake"
+          ],
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.38,
+              "pose": "row",
+              "expr": "surprised",
+              "face": "right",
+              "fx": [
+                "exclaim"
+              ]
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.38,
+              "front": true,
+              "colour": "#E6E1D6"
+            }
+          ],
+          "caption": "Then the wind swung north, and the lantern went out.",
+          "sfx": "FWUP"
+        }
+      ]
+    },
+    {
+      "title": "Dark Water",
+      "panels": [
+        {
+          "scene": "sea",
+          "time": "night",
+          "weather": "storm",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.2,
+              "pose": "row",
+              "expr": "scared",
+              "face": "right"
+            },
+            {
+              "id": "haar",
+              "x": 0.64,
+              "pose": "walk",
+              "expr": "angry",
+              "face": "right"
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.2,
+              "front": true,
+              "colour": "#E6E1D6"
+            }
+          ],
+          "caption": "No light. The fog stopped. Then it turned back toward the harbour, and the ferry."
+        },
+        {
+          "scene": "sea",
+          "time": "night",
+          "weather": "storm",
+          "shot": "medium",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.44,
+              "pose": "crouch",
+              "expr": "determined",
+              "face": "right",
+              "holding": "lantern"
+            }
+          ],
+          "caption": "Lighting a lamp in a gale is the first thing a lampwright learns.",
+          "say": [
+            {
+              "who": "ida",
+              "text": "Back to the wind. Wick up. One match.",
+              "style": "whisper"
+            }
+          ]
+        },
+        {
+          "scene": "sea",
+          "time": "night",
+          "weather": "storm",
+          "shot": "close",
+          "fx": [
+            "glow"
+          ],
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.5,
+              "pose": "crouch",
+              "expr": "determined",
+              "face": "right",
+              "fx": [
+                "glow"
+              ]
+            }
+          ],
+          "say": [
+            {
+              "who": "ida",
+              "text": "Don't miss.",
+              "style": "whisper"
+            }
+          ],
+          "sfx": "SKRITCH"
+        },
+        {
+          "scene": "sea",
+          "time": "night",
+          "weather": "storm",
+          "shot": "wide",
+          "fx": [
+            "glow",
+            "wind"
+          ],
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.3,
+              "pose": "row",
+              "expr": "shout",
+              "face": "right"
+            },
+            {
+              "id": "haar",
+              "x": 0.8,
+              "pose": "run",
+              "expr": "angry",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.3,
+              "front": true,
+              "colour": "#E6E1D6"
+            },
+            {
+              "id": "lantern",
+              "x": 0.49,
+              "front": true,
+              "lift": 0.03
+            }
+          ],
+          "caption": "It came back. Faster this time.",
+          "say": [
+            {
+              "who": "ida",
+              "text": "Over here, you great wet lump!",
+              "style": "shout"
+            }
+          ],
+          "fast": {
+            "caption": "It came back fast. She was already up to speed."
+          },
+          "easy": {
+            "caption": "It came back fast. She got the oars in with a second to spare."
+          }
+        }
+      ]
+    },
+    {
+      "title": "The Teeth",
+      "panels": [
+        {
+          "scene": "sea",
+          "time": "night",
+          "weather": "storm",
+          "shot": "wide",
+          "fx": [
+            "speed"
+          ],
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.4,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right",
+              "fx": [
+                "sweat"
+              ]
+            },
+            {
+              "id": "haar",
+              "x": 0.8,
+              "pose": "run",
+              "expr": "angry",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "rock",
+              "x": 0.07
+            },
+            {
+              "id": "rock",
+              "x": 0.97,
+              "scale": 1.3
+            },
+            {
+              "id": "boat",
+              "x": 0.4,
+              "front": true,
+              "colour": "#E6E1D6"
+            },
+            {
+              "id": "lantern",
+              "x": 0.59,
+              "front": true,
+              "lift": 0.03
+            }
+          ],
+          "caption": "The Teeth: a mile of rock with one gap, twelve metres wide. In the dark.",
+          "fast": {
+            "cast": [
+              {
+                "id": "ida",
+                "x": 0.4,
+                "pose": "row",
+                "expr": "determined",
+                "face": "right"
+              },
+              {
+                "id": "haar",
+                "x": 0.94,
+                "pose": "run",
+                "expr": "angry",
+                "face": "left"
+              }
+            ],
+            "caption": "She hit the gap at full pressure. The bow lifted. The fog fell back."
+          },
+          "easy": {
+            "cast": [
+              {
+                "id": "ida",
+                "x": 0.4,
+                "pose": "row",
+                "expr": "sleepy",
+                "face": "right",
+                "fx": [
+                  "zzz"
+                ]
+              },
+              {
+                "id": "haar",
+                "x": 0.7,
+                "pose": "run",
+                "expr": "happy",
+                "face": "left"
+              }
+            ],
+            "caption": "The fog touched the stern. Cold. Her eyelids went heavy."
+          }
+        },
+        {
+          "scene": "sea",
+          "time": "night",
+          "weather": "storm",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.34,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "nib",
+              "x": 0.58,
+              "pose": "fly",
+              "expr": "angry",
+              "face": "left",
+              "lift": 0.26,
+              "fx": [
+                "exclaim"
+              ]
+            }
+          ],
+          "props": [
+            {
+              "id": "rock",
+              "x": 0.07
+            },
+            {
+              "id": "rock",
+              "x": 0.97,
+              "scale": 1.3
+            },
+            {
+              "id": "boat",
+              "x": 0.34,
+              "front": true,
+              "colour": "#E6E1D6"
+            },
+            {
+              "id": "lantern",
+              "x": 0.53,
+              "front": true,
+              "lift": 0.03
+            }
+          ],
+          "sfx": "SKRAA!",
+          "say": [
+            {
+              "who": "ida",
+              "text": "I know, Nib. I'm rowing. I'm rowing."
+            }
+          ],
+          "fast": {
+            "cast": [
+              {
+                "id": "ida",
+                "x": 0.34,
+                "pose": "row",
+                "expr": "laugh",
+                "face": "right"
+              },
+              {
+                "id": "nib",
+                "x": 0.58,
+                "pose": "fly",
+                "expr": "happy",
+                "face": "left",
+                "lift": 0.26
+              }
+            ],
+            "sfx": "SKRAAA!",
+            "say": [
+              {
+                "who": "ida",
+                "text": "Through! Nib, we're through!",
+                "style": "shout"
+              }
+            ]
+          },
+          "easy": {
+            "cast": [
+              {
+                "id": "ida",
+                "x": 0.34,
+                "pose": "row",
+                "expr": "surprised",
+                "face": "right",
+                "fx": [
+                  "exclaim"
+                ]
+              },
+              {
+                "id": "nib",
+                "x": 0.48,
+                "pose": "fly",
+                "expr": "angry",
+                "face": "left",
+                "lift": 0.2
+              }
+            ],
+            "sfx": "PECK!",
+            "say": [
+              {
+                "who": "ida",
+                "text": "Ow! ...Thank you, Nib."
+              }
+            ]
+          }
+        },
+        {
+          "scene": "harbour",
+          "time": "night",
+          "weather": "storm",
+          "shot": "wide",
+          "props": [
+            {
+              "id": "ship",
+              "x": 0.6,
+              "scale": 0.8,
+              "colour": "#2F4A66"
+            }
+          ],
+          "caption": "Behind her, the ferry slid past the Teeth and into Lowmarrow under a burning light.",
+          "say": [
+            {
+              "who": "off",
+              "text": "Ferry's in! Ida, it's in!",
+              "style": "radio"
+            }
+          ]
+        },
+        {
+          "scene": "sea",
+          "time": "night",
+          "weather": "fog",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.22,
+              "pose": "row",
+              "expr": "surprised",
+              "face": "right",
+              "fx": [
+                "question"
+              ]
+            },
+            {
+              "id": "haar",
+              "x": 0.6,
+              "pose": "stand",
+              "expr": "neutral",
+              "face": "left",
+              "lift": 0.16
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.22,
+              "front": true,
+              "colour": "#E6E1D6"
+            },
+            {
+              "id": "lantern",
+              "x": 0.41,
+              "front": true,
+              "lift": 0.03
+            }
+          ],
+          "caption": "A mile past the reef, the fog stopped. It wasn't looking at her any more."
+        }
+      ]
+    },
+    {
+      "title": "The Tenth Light",
+      "panels": [
+        {
+          "scene": "lighthouse",
+          "time": "night",
+          "shot": "wide",
+          "caption": "Along forty miles of coast, eight keepers woke up. Eight lights came back on.",
+          "say": [
+            {
+              "who": "off",
+              "text": "Cinder Point to anyone. Did I... fall asleep?",
+              "style": "radio"
+            }
+          ]
+        },
+        {
+          "scene": "city",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ruth",
+              "x": 0.3,
+              "pose": "talk",
+              "expr": "happy",
+              "face": "right",
+              "holding": "radio"
+            },
+            {
+              "id": "gus",
+              "x": 0.7,
+              "pose": "cheer",
+              "expr": "laugh",
+              "face": "left"
+            }
+          ],
+          "say": [
+            {
+              "who": "ruth",
+              "text": "All forty ashore, Ida. They're complaining about the coffee.",
+              "style": "radio"
+            }
+          ]
+        },
+        {
+          "scene": "sea",
+          "time": "night",
+          "shot": "medium",
+          "cast": [
+            {
+              "id": "ida",
+              "x": 0.4,
+              "pose": "row",
+              "expr": "surprised",
+              "face": "left"
+            }
+          ],
+          "caption": "Then, far out, where the charts show nothing but deep water: a light.",
+          "say": [
+            {
+              "who": "ida",
+              "text": "Three flashes. Every fifteen seconds.",
+              "style": "think"
+            }
+          ]
+        },
+        {
+          "scene": "lighthouse",
+          "time": "night",
+          "weather": "fog",
+          "shot": "wide",
+          "fx": [
+            "glow"
+          ],
+          "cast": [
+            {
+              "id": "haar",
+              "x": 0.3,
+              "pose": "walk",
+              "expr": "happy",
+              "face": "right",
+              "fx": [
+                "glow"
+              ]
+            }
+          ],
+          "caption": "The fog walked out across the water toward it, like something going home.",
+          "say": [
+            {
+              "who": "off",
+              "text": "Three in fifteen? That's Farthing Rock. It sank ninety years ago.",
+              "style": "radio"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

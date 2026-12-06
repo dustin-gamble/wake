@@ -46,7 +46,13 @@ final class GameInfo {
             {"COACH", "3.26"},
             {"TUG OF WAR", "3.27"}, {"NIGHT GRID", "3.27"}, {"CANYON", "3.27"}, {"RACE", "3.27"},
             {"WAVE RIDER", "3.27"},
+            {"COMICS", "3.31"},
     };
+
+    /** Cards that are new games rather than redraws: their pill says NEW, not NEW LOOK. */
+    static boolean brandNew(String title) {
+        return "COMICS".equals(title);
+    }
 
     /** The version whose new look this card carries, or null. */
     static String newLookVersion(String title) {
@@ -61,6 +67,8 @@ final class GameInfo {
     /** What the redraw changed, for the popup's WHAT'S NEW block. Null for cards not redrawn. */
     static String whatsNew(String title) {
         switch (title) {
+            case "COMICS":
+                return "New: a comic that draws itself as you row - pencil, ink, colour, then the words. New issues arrive from the laptop.";
             case "ZOMBIE RUN":
                 return "Your runner lunges on every drive - watch the gap stretch. The camera keeps the whole horde in view.";
             case "ROW RUNNER":
@@ -89,6 +97,8 @@ final class GameInfo {
     /** One tip for the cards with nothing new to show, each true to the game's source. */
     static String tip(String title) {
         switch (title) {
+            case "COMICS":
+                return "Resting holds the page where it is - nothing is missed. Your place in every issue is saved.";
             case "DUNGEON":
                 return "The floor clock only runs while you row, so rest when you need to - but the monsters do not wait, and the fans drift off.";
             case "STARSHIP":
@@ -125,6 +135,18 @@ final class GameInfo {
 
     static GameInfo of(String title) {
         switch (title) {
+            case "COMICS":
+                return new GameInfo(title,
+                        "Read a four-square comic that draws itself while you row - original stories, and the week's news told in panels.",
+                        new String[]{
+                                "Strokes: three ink a box, two colour it, and each one after pops a caption, bubble or sound effect",
+                                "Distance: the next box lights after about 22 s at your typical speed - row harder and the story moves faster",
+                                "Power into a box against your own typical watts: some boxes have a POWER and an EASY version"},
+                        new String[]{
+                                "Pick an issue from the shelf - tap a cover, or row 3 strokes to open the highlighted one",
+                                "Just row: each box inks, colours and talks as you pull; the page turns by itself",
+                                "When the strip says PULL HARD INTO THE NEXT BOX, your next strokes change the story",
+                                "SHELF keeps your place; WANT MORE? asks the laptop for more of a kind"});
             case "DUNGEON":
                 return new GameInfo(title,
                         "Row through a six-floor dungeon game show: your legs swing the oar, outrun the collapsing floor and win the audience vote.",
@@ -385,6 +407,14 @@ final class GameInfo {
         List<String> out = new ArrayList<>();
         double split = prof.typicalSplit();
         switch (title) {
+            case "COMICS":
+                if (b.has("comics.panels")) {
+                    out.add(round(b, "comics.panels") + " boxes read so far - finish an issue");
+                } else {
+                    out.add("Open the first issue and ink your first box");
+                }
+                out.add("Pull hard into a POWER PANEL and see the other version");
+                break;
             case "DUNGEON":
                 out.add(!b.has("dungeon.seconds") && !b.has("dungeon.runs")
                         ? "Start the show: survive the tutorial floor"

@@ -220,7 +220,8 @@ final class GameInfoSheet extends FrameLayout {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.addView(title);
-        TextView pill = pill("NEW LOOK IN " + newLookVersion, accent, 16);
+        String name = title.getText() == null ? "" : title.getText().toString();
+        TextView pill = pill((GameInfo.brandNew(name) ? "NEW IN " : "NEW LOOK IN ") + newLookVersion, accent, 16);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = dp(16);

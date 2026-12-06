@@ -30,7 +30,7 @@ final class GameIconView extends View {
     enum Kind {
         GAUGES, ZOMBIE, RUNNER, BOSS, PACE, GHOST, RUN, INTERVALS, JOURNEY, STORM, ZONES,
         LADDER, TUG, COLLECTOR, DIVE, HEADRACE, CANYON, MEGAPULL, CHASE, ROCKET, CITY, SURF,
-        FLY, ZONEROW, RIVER, COACH, CREW, GRID, REGATTA, DAILY, SHUFFLE, STARSHIP, DUNGEON
+        FLY, ZONEROW, RIVER, COACH, CREW, GRID, REGATTA, DAILY, SHUFFLE, STARSHIP, DUNGEON, COMICS
     }
 
     /* ---------- the shared clock ---------- */
@@ -653,6 +653,46 @@ final class GameIconView extends View {
                 path.quadTo(u(20.8f), u(4.5f) - flick * u(1.5f), u(22), u(9));
                 path.close();
                 c.drawPath(path, p);
+                break;
+            }
+            case COMICS: {
+                // A four-square page: the boxes light one after another, like rowing through them,
+                // and the lit one gets its speech bubble.
+                float q = frac(t, 4.8f) * 5f;
+                int on = (int) Math.min(4f, q);
+                for (int i = 0; i < 4; i++) {
+                    float x = i % 2 == 0 ? u(3) : u(12.5f);
+                    float y = i / 2 == 0 ? u(4) : u(13);
+                    r.set(x, y, x + u(8.5f), y + u(7.5f));
+                    p.setStyle(Paint.Style.FILL);
+                    p.setColor(i < on ? color : 0xFF2A3242);
+                    if (i == on - 1) {
+                        p.setAlpha(Math.round(255 * Math.min(1f, (q - on + 1) * 3f)));
+                    }
+                    c.drawRect(r, p);
+                    p.setAlpha(255);
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(u(1.1f));
+                    p.setColor(0xFFE6EDF7);
+                    c.drawRect(r, p);
+                }
+                if (on >= 1 && on <= 4) {
+                    int i = on - 1;
+                    float x = i % 2 == 0 ? u(3) : u(12.5f);
+                    float y = i / 2 == 0 ? u(4) : u(13);
+                    p.setStyle(Paint.Style.FILL);
+                    p.setColor(0xFFFFFFFF);
+                    r.set(x + u(1.2f), y + u(1.1f), x + u(6.2f), y + u(4.2f));
+                    c.drawOval(r, p);
+                    path.reset();
+                    path.moveTo(x + u(2.6f), y + u(3.8f));
+                    path.lineTo(x + u(2.2f), y + u(5.6f));
+                    path.lineTo(x + u(4f), y + u(4f));
+                    path.close();
+                    c.drawPath(path, p);
+                }
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(color);
                 break;
             }
             case DAILY: {

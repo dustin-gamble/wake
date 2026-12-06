@@ -1,0 +1,2082 @@
+{
+  "id": "regatta-job-1",
+  "kind": "story",
+  "number": 1,
+  "title": "The Regatta Job",
+  "subtitle": "The getaway is officially timed.",
+  "blurb": "A duck with a plan, a bear who naps, an octopus with eight oars and a parking drone gone rogue. The target: a golden egg. The getaway: a boat race.",
+  "palette": {
+    "paper": "#FFF5E1",
+    "ink": "#1E1628",
+    "accent": "#FF5B3A",
+    "caption": "#FFE27A"
+  },
+  "cast": {
+    "irma": {
+      "name": "IRMA",
+      "type": "animal",
+      "species": "duck",
+      "hat": "headset",
+      "accent": "#FF5B3A"
+    },
+    "loaf": {
+      "name": "LOAF",
+      "type": "animal",
+      "species": "bear",
+      "size": "big",
+      "hat": "beanie",
+      "accent": "#3A7BD5"
+    },
+    "constance": {
+      "name": "CONSTANCE",
+      "type": "animal",
+      "species": "octopus",
+      "top": "#D2577E",
+      "extras": [
+        "goggles"
+      ]
+    },
+    "ticket": {
+      "name": "TICKET",
+      "type": "robot",
+      "species": "drone",
+      "top": "#F2C230",
+      "accent": "#1E1628",
+      "hat": "cap"
+    },
+    "huff": {
+      "name": "SGT HUFF",
+      "type": "animal",
+      "species": "dog",
+      "size": "big",
+      "hat": "cap",
+      "top": "#2B3E6B",
+      "extras": [
+        "badge"
+      ]
+    },
+    "percival": {
+      "name": "PERCIVAL",
+      "type": "animal",
+      "species": "cat",
+      "hat": "top",
+      "accent": "#7A1F3D",
+      "extras": [
+        "scarf"
+      ]
+    },
+    "duncan": {
+      "name": "DUNCAN",
+      "type": "creature",
+      "species": "dragon",
+      "size": "child",
+      "top": "#E9B53A",
+      "accent": "#FF5B3A"
+    },
+    "owner": {
+      "name": "THE OWNER",
+      "type": "creature",
+      "species": "dragon",
+      "size": "big",
+      "top": "#B8862A",
+      "accent": "#FF5B3A"
+    }
+  },
+  "cover": {
+    "scene": "river",
+    "time": "night",
+    "shot": "wide",
+    "fx": [
+      "sparkle"
+    ],
+    "cast": [
+      {
+        "id": "loaf",
+        "x": 0.2,
+        "pose": "row",
+        "expr": "determined",
+        "face": "right",
+        "lift": 0.07
+      },
+      {
+        "id": "irma",
+        "x": 0.84,
+        "pose": "sit",
+        "expr": "shout",
+        "face": "left",
+        "lift": 0.07
+      },
+      {
+        "id": "constance",
+        "x": 0.58,
+        "pose": "fall",
+        "expr": "laugh",
+        "face": "left",
+        "lift": 0.3
+      }
+    ],
+    "props": [
+      {
+        "id": "boat",
+        "x": 0.52,
+        "front": true,
+        "lift": 0.07,
+        "scale": 1.3,
+        "colour": "#9B6B3F"
+      },
+      {
+        "id": "egg",
+        "x": 0.4,
+        "front": true,
+        "lift": 0.58,
+        "scale": 0.9,
+        "colour": "#E9B53A"
+      }
+    ]
+  },
+  "pages": [
+    {
+      "title": "The Pitch",
+      "panels": [
+        {
+          "scene": "workshop",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "irma",
+              "x": 0.34,
+              "pose": "point",
+              "expr": "determined",
+              "face": "right",
+              "lift": 0.16
+            },
+            {
+              "id": "constance",
+              "x": 0.53,
+              "pose": "sit",
+              "expr": "neutral",
+              "face": "left"
+            },
+            {
+              "id": "loaf",
+              "x": 0.72,
+              "pose": "sit",
+              "expr": "sleepy",
+              "face": "left",
+              "fx": [
+                "zzz"
+              ]
+            },
+            {
+              "id": "ticket",
+              "x": 0.9,
+              "pose": "fly",
+              "expr": "neutral",
+              "face": "left",
+              "lift": 0.2
+            }
+          ],
+          "props": [
+            {
+              "id": "crate",
+              "x": 0.34
+            },
+            {
+              "id": "bench",
+              "x": 0.72
+            }
+          ],
+          "caption": "Bramblemouth. A boathouse under the third bridge. A duck had called a meeting."
+        },
+        {
+          "scene": "workshop",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "irma",
+              "x": 0.3,
+              "pose": "point",
+              "expr": "determined",
+              "face": "right",
+              "lift": 0.16
+            }
+          ],
+          "props": [
+            {
+              "id": "crate",
+              "x": 0.3
+            },
+            {
+              "id": "sign",
+              "x": 0.68,
+              "label": "GILDED EGG"
+            }
+          ],
+          "say": [
+            {
+              "who": "irma",
+              "text": "Tomorrow night, we steal the Gilded Egg from the Grand Museum."
+            }
+          ]
+        },
+        {
+          "scene": "workshop",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "constance",
+              "x": 0.28,
+              "pose": "talk",
+              "expr": "surprised",
+              "face": "right"
+            },
+            {
+              "id": "irma",
+              "x": 0.72,
+              "pose": "point",
+              "expr": "smug",
+              "face": "left",
+              "lift": 0.16
+            }
+          ],
+          "props": [
+            {
+              "id": "crate",
+              "x": 0.72
+            }
+          ],
+          "say": [
+            {
+              "who": "constance",
+              "text": "The museum with four locks, six guards and Sergeant Huff?"
+            },
+            {
+              "who": "irma",
+              "text": "During the Midnight Regatta. The getaway is the race."
+            }
+          ]
+        },
+        {
+          "scene": "workshop",
+          "time": "night",
+          "shot": "close",
+          "cast": [
+            {
+              "id": "irma",
+              "x": 0.5,
+              "pose": "talk",
+              "expr": "smug",
+              "face": "left"
+            }
+          ],
+          "say": [
+            {
+              "who": "irma",
+              "text": "Also, it's my egg."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "The Crew",
+      "panels": [
+        {
+          "scene": "workshop",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "constance",
+              "x": 0.3,
+              "pose": "talk",
+              "expr": "neutral",
+              "face": "right",
+              "holding": "key"
+            },
+            {
+              "id": "irma",
+              "x": 0.72,
+              "pose": "stand",
+              "expr": "smug",
+              "face": "left",
+              "lift": 0.16
+            }
+          ],
+          "props": [
+            {
+              "id": "crate",
+              "x": 0.72
+            },
+            {
+              "id": "chest",
+              "x": 0.12
+            }
+          ],
+          "caption": "Constance. Eight arms, eight lockpicks, no patience.",
+          "say": [
+            {
+              "who": "constance",
+              "text": "Irma, that egg is a hundred and fifty years old."
+            },
+            {
+              "who": "irma",
+              "text": "I had a very stressful spring."
+            }
+          ]
+        },
+        {
+          "scene": "workshop",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "loaf",
+              "x": 0.55,
+              "pose": "sit",
+              "expr": "sleepy",
+              "face": "left",
+              "fx": [
+                "zzz"
+              ]
+            }
+          ],
+          "props": [
+            {
+              "id": "bench",
+              "x": 0.55
+            }
+          ],
+          "caption": "Loaf. Strongest stroke on the river. Awake about four hours a day.",
+          "sfx": "SNRRK"
+        },
+        {
+          "scene": "workshop",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "irma",
+              "x": 0.24,
+              "pose": "stand",
+              "expr": "angry",
+              "face": "right"
+            },
+            {
+              "id": "ticket",
+              "x": 0.64,
+              "pose": "fly",
+              "expr": "neutral",
+              "face": "left",
+              "lift": 0.2,
+              "holding": "letter"
+            }
+          ],
+          "caption": "Ticket. A parking drone that quit the force. Some habits remain.",
+          "say": [
+            {
+              "who": "ticket",
+              "text": "You're parked in a no-duck zone, Irma. Forty credits."
+            }
+          ],
+          "sfx": "BZZT"
+        },
+        {
+          "scene": "workshop",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "irma",
+              "x": 0.42,
+              "pose": "point",
+              "expr": "happy",
+              "face": "right"
+            },
+            {
+              "id": "constance",
+              "x": 0.86,
+              "pose": "stand",
+              "expr": "worried",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.5,
+              "scale": 1.2,
+              "colour": "#9B6B3F"
+            }
+          ],
+          "caption": "The getaway boat: the Leaky Kettle, a rowing four of great age.",
+          "say": [
+            {
+              "who": "irma",
+              "text": "Isn't she beautiful?"
+            },
+            {
+              "who": "constance",
+              "text": "Irma. There's an egg-shaped hole in it."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "The Plan",
+      "panels": [
+        {
+          "scene": "workshop",
+          "time": "night",
+          "shot": "close",
+          "cast": [
+            {
+              "id": "irma",
+              "x": 0.5,
+              "pose": "talk",
+              "expr": "smug",
+              "face": "left"
+            }
+          ],
+          "say": [
+            {
+              "who": "irma",
+              "text": "That's a feature."
+            }
+          ]
+        },
+        {
+          "scene": "rooftop",
+          "time": "dusk",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "constance",
+              "x": 0.14,
+              "pose": "stand",
+              "expr": "neutral",
+              "face": "right"
+            },
+            {
+              "id": "loaf",
+              "x": 0.34,
+              "pose": "stand",
+              "expr": "sleepy",
+              "face": "right"
+            },
+            {
+              "id": "irma",
+              "x": 0.6,
+              "pose": "point",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "ticket",
+              "x": 0.86,
+              "pose": "fly",
+              "expr": "neutral",
+              "face": "left",
+              "lift": 0.2
+            }
+          ],
+          "caption": "The Grand Museum sits on the river, with a balcony right over the water.",
+          "say": [
+            {
+              "who": "irma",
+              "text": "At midnight, the regatta passes under that balcony."
+            }
+          ]
+        },
+        {
+          "scene": "rooftop",
+          "time": "dusk",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "irma",
+              "x": 0.22,
+              "pose": "point",
+              "expr": "determined",
+              "face": "right",
+              "holding": "map"
+            },
+            {
+              "id": "constance",
+              "x": 0.76,
+              "pose": "stand",
+              "expr": "worried",
+              "face": "left"
+            }
+          ],
+          "say": [
+            {
+              "who": "irma",
+              "text": "Constance climbs up, opens the case, and drops the egg in our boat as we pass."
+            },
+            {
+              "who": "constance",
+              "text": "Drops it. From a balcony. Into a moving boat."
+            }
+          ]
+        },
+        {
+          "scene": "rooftop",
+          "time": "dusk",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "irma",
+              "x": 0.24,
+              "pose": "talk",
+              "expr": "smug",
+              "face": "right"
+            },
+            {
+              "id": "ticket",
+              "x": 0.7,
+              "pose": "fly",
+              "expr": "neutral",
+              "face": "left",
+              "lift": 0.2,
+              "holding": "book"
+            }
+          ],
+          "say": [
+            {
+              "who": "irma",
+              "text": "Gently. Then we row like fury for the finish."
+            },
+            {
+              "who": "ticket",
+              "text": "By-law nine: nobody may stop a crew mid-race. Not even the police."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Preparations",
+      "panels": [
+        {
+          "scene": "castle",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "huff",
+              "x": 0.32,
+              "pose": "stand",
+              "expr": "angry",
+              "face": "right"
+            }
+          ],
+          "props": [
+            {
+              "id": "table",
+              "x": 0.72
+            },
+            {
+              "id": "egg",
+              "x": 0.72,
+              "front": true,
+              "lift": 0.2,
+              "scale": 0.7,
+              "colour": "#E9B53A"
+            }
+          ],
+          "caption": "One problem: Sergeant Huff. Never bribed. Never fooled. Never off duty.",
+          "say": [
+            {
+              "who": "huff",
+              "text": "Nobody touches my egg."
+            }
+          ]
+        },
+        {
+          "scene": "river",
+          "time": "day",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "loaf",
+              "x": 0.36,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "constance",
+              "x": 0.58,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "irma",
+              "x": 0.8,
+              "pose": "sit",
+              "expr": "shout",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.58,
+              "front": true,
+              "scale": 1.3,
+              "colour": "#9B6B3F"
+            }
+          ],
+          "caption": "Training, day one. Loaf's first stroke snapped his oar clean in half.",
+          "sfx": "KRAK!",
+          "fast": {
+            "fx": [
+              "speed"
+            ],
+            "sfx": "FWOOM",
+            "caption": "Training, day one. Loaf's first stroke lifted the bow clean out of the water."
+          },
+          "easy": {
+            "cast": [
+              {
+                "id": "loaf",
+                "x": 0.36,
+                "pose": "row",
+                "expr": "sleepy",
+                "face": "right",
+                "fx": [
+                  "zzz"
+                ]
+              },
+              {
+                "id": "constance",
+                "x": 0.58,
+                "pose": "row",
+                "expr": "determined",
+                "face": "right"
+              },
+              {
+                "id": "irma",
+                "x": 0.8,
+                "pose": "sit",
+                "expr": "angry",
+                "face": "left"
+              }
+            ],
+            "sfx": "SNRRK",
+            "caption": "Training, day one. Loaf fell asleep halfway through his first stroke."
+          }
+        },
+        {
+          "scene": "river",
+          "time": "day",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ticket",
+              "x": 0.24,
+              "pose": "fly",
+              "expr": "neutral",
+              "face": "right",
+              "lift": 0.2,
+              "holding": "book"
+            },
+            {
+              "id": "constance",
+              "x": 0.66,
+              "pose": "row",
+              "expr": "smug",
+              "face": "right"
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.66,
+              "front": true,
+              "colour": "#9B6B3F"
+            }
+          ],
+          "caption": "Constance rowed with eight oars, which was either cheating or genius.",
+          "say": [
+            {
+              "who": "ticket",
+              "text": "Rule four: one oar per rower."
+            },
+            {
+              "who": "constance",
+              "text": "Show me where it says 'arm'."
+            }
+          ]
+        },
+        {
+          "scene": "river",
+          "time": "day",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ticket",
+              "x": 0.1,
+              "pose": "fly",
+              "expr": "neutral",
+              "face": "right",
+              "lift": 0.2,
+              "holding": "phone"
+            },
+            {
+              "id": "loaf",
+              "x": 0.38,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "constance",
+              "x": 0.6,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "irma",
+              "x": 0.82,
+              "pose": "sit",
+              "expr": "determined",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.6,
+              "front": true,
+              "scale": 1.3,
+              "colour": "#9B6B3F"
+            }
+          ],
+          "say": [
+            {
+              "who": "ticket",
+              "text": "Two-oh-five a five hundred. The champions row one fifty-eight."
+            },
+            {
+              "who": "irma",
+              "text": "Then we row one fifty-seven."
+            }
+          ],
+          "fast": {
+            "fx": [
+              "speed"
+            ],
+            "cast": [
+              {
+                "id": "ticket",
+                "x": 0.1,
+                "pose": "fly",
+                "expr": "happy",
+                "face": "right",
+                "lift": 0.2,
+                "holding": "phone"
+              },
+              {
+                "id": "loaf",
+                "x": 0.38,
+                "pose": "row",
+                "expr": "determined",
+                "face": "right"
+              },
+              {
+                "id": "constance",
+                "x": 0.6,
+                "pose": "row",
+                "expr": "determined",
+                "face": "right"
+              },
+              {
+                "id": "irma",
+                "x": 0.82,
+                "pose": "sit",
+                "expr": "smug",
+                "face": "left"
+              }
+            ],
+            "say": [
+              {
+                "who": "ticket",
+                "text": "One fifty-six a five hundred. That beats the champions."
+              },
+              {
+                "who": "irma",
+                "text": "Naturally."
+              }
+            ]
+          },
+          "easy": {
+            "cast": [
+              {
+                "id": "ticket",
+                "x": 0.1,
+                "pose": "fly",
+                "expr": "neutral",
+                "face": "right",
+                "lift": 0.2,
+                "holding": "phone"
+              },
+              {
+                "id": "loaf",
+                "x": 0.38,
+                "pose": "row",
+                "expr": "sleepy",
+                "face": "right",
+                "fx": [
+                  "zzz"
+                ]
+              },
+              {
+                "id": "constance",
+                "x": 0.6,
+                "pose": "row",
+                "expr": "determined",
+                "face": "right"
+              },
+              {
+                "id": "irma",
+                "x": 0.82,
+                "pose": "sit",
+                "expr": "angry",
+                "face": "left"
+              }
+            ],
+            "say": [
+              {
+                "who": "ticket",
+                "text": "Two-twenty a five hundred. Also, Loaf is asleep."
+              },
+              {
+                "who": "irma",
+                "text": "Wake him. Gently. With an oar."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "title": "Race Night",
+      "panels": [
+        {
+          "scene": "river",
+          "time": "dusk",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "percival",
+              "x": 0.3,
+              "pose": "row",
+              "expr": "smug",
+              "face": "right"
+            },
+            {
+              "id": "irma",
+              "x": 0.76,
+              "pose": "sit",
+              "expr": "angry",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.3,
+              "front": true,
+              "colour": "#F4F1EA"
+            },
+            {
+              "id": "boat",
+              "x": 0.76,
+              "front": true,
+              "colour": "#9B6B3F"
+            }
+          ],
+          "caption": "The champions: the Riverside Cats. Unbeaten for thirty years.",
+          "say": [
+            {
+              "who": "percival",
+              "text": "Charming boat, duck. Does it come in 'floating'?"
+            },
+            {
+              "who": "irma",
+              "text": "See you at the finish, Percival. From the front."
+            }
+          ]
+        },
+        {
+          "scene": "stadium",
+          "time": "night",
+          "shot": "wide",
+          "fx": [
+            "confetti"
+          ],
+          "props": [
+            {
+              "id": "flag",
+              "x": 0.1
+            },
+            {
+              "id": "flag",
+              "x": 0.9
+            },
+            {
+              "id": "sign",
+              "x": 0.5,
+              "label": "REGATTA"
+            }
+          ],
+          "caption": "Midnight. Ten thousand people, two thousand lanterns, and one boat with a hole in it."
+        },
+        {
+          "scene": "castle",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ticket",
+              "x": 0.3,
+              "pose": "fly",
+              "expr": "neutral",
+              "face": "right",
+              "lift": 0.2,
+              "holding": "letter"
+            },
+            {
+              "id": "huff",
+              "x": 0.7,
+              "pose": "stand",
+              "expr": "surprised",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "table",
+              "x": 0.92
+            },
+            {
+              "id": "egg",
+              "x": 0.92,
+              "front": true,
+              "lift": 0.2,
+              "scale": 0.7,
+              "colour": "#E9B53A"
+            }
+          ],
+          "say": [
+            {
+              "who": "ticket",
+              "text": "Good evening, Sergeant. Your van is parked on a double yellow."
+            },
+            {
+              "who": "huff",
+              "text": "My WHAT?",
+              "style": "shout"
+            }
+          ]
+        },
+        {
+          "scene": "river",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "loaf",
+              "x": 0.36,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "constance",
+              "x": 0.58,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "irma",
+              "x": 0.8,
+              "pose": "sit",
+              "expr": "shout",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.58,
+              "front": true,
+              "scale": 1.3,
+              "colour": "#9B6B3F"
+            }
+          ],
+          "say": [
+            {
+              "who": "off",
+              "text": "Attention... GO!",
+              "style": "shout"
+            }
+          ],
+          "sfx": "BANG!"
+        }
+      ]
+    },
+    {
+      "title": "The Race",
+      "panels": [
+        {
+          "scene": "river",
+          "time": "night",
+          "shot": "wide",
+          "fx": [
+            "speed"
+          ],
+          "cast": [
+            {
+              "id": "loaf",
+              "x": 0.36,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "constance",
+              "x": 0.58,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "irma",
+              "x": 0.8,
+              "pose": "sit",
+              "expr": "shout",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.58,
+              "front": true,
+              "scale": 1.3,
+              "colour": "#9B6B3F"
+            }
+          ],
+          "caption": "Twelve crews. At the first bridge the Cats led by a length. The Kettle was fifth.",
+          "fast": {
+            "fx": [
+              "speed"
+            ],
+            "caption": "They flew off the line. At the first bridge, they led the Cats by a length."
+          },
+          "easy": {
+            "cast": [
+              {
+                "id": "loaf",
+                "x": 0.36,
+                "pose": "row",
+                "expr": "worried",
+                "face": "right"
+              },
+              {
+                "id": "constance",
+                "x": 0.58,
+                "pose": "row",
+                "expr": "worried",
+                "face": "right"
+              },
+              {
+                "id": "irma",
+                "x": 0.8,
+                "pose": "sit",
+                "expr": "angry",
+                "face": "left"
+              }
+            ],
+            "caption": "They wobbled off the line. Last at the first bridge. The Cats waved."
+          }
+        },
+        {
+          "scene": "river",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "loaf",
+              "x": 0.22,
+              "pose": "row",
+              "expr": "surprised",
+              "face": "right"
+            },
+            {
+              "id": "irma",
+              "x": 0.44,
+              "pose": "sit",
+              "expr": "shout",
+              "face": "right"
+            },
+            {
+              "id": "constance",
+              "x": 0.74,
+              "pose": "jump",
+              "expr": "determined",
+              "face": "right",
+              "lift": 0.3
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.3,
+              "front": true,
+              "colour": "#9B6B3F"
+            }
+          ],
+          "caption": "At the second bridge, the crew lost an octopus, and eight of its nine oars.",
+          "say": [
+            {
+              "who": "irma",
+              "text": "Go, Constance! Loaf, you're the engine now!",
+              "style": "shout"
+            }
+          ]
+        },
+        {
+          "scene": "rooftop",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "constance",
+              "x": 0.6,
+              "pose": "jump",
+              "expr": "smug",
+              "face": "right",
+              "lift": 0.12
+            }
+          ],
+          "caption": "Up the drainpipe. Constance liked drainpipes. Drainpipes never argued."
+        },
+        {
+          "scene": "castle",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "constance",
+              "x": 0.36,
+              "pose": "crouch",
+              "expr": "happy",
+              "face": "right"
+            },
+            {
+              "id": "huff",
+              "x": 0.84,
+              "pose": "stand",
+              "expr": "smug",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "table",
+              "x": 0.56
+            },
+            {
+              "id": "egg",
+              "x": 0.56,
+              "front": true,
+              "lift": 0.2,
+              "scale": 0.7,
+              "colour": "#E9B53A"
+            }
+          ],
+          "caption": "Four locks. Four seconds. Easy.",
+          "say": [
+            {
+              "who": "huff",
+              "text": "Evening."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "The Lift",
+      "panels": [
+        {
+          "scene": "castle",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "huff",
+              "x": 0.26,
+              "pose": "point",
+              "expr": "smug",
+              "face": "right"
+            },
+            {
+              "id": "constance",
+              "x": 0.7,
+              "pose": "stand",
+              "expr": "surprised",
+              "face": "left",
+              "fx": [
+                "exclaim"
+              ]
+            }
+          ],
+          "props": [
+            {
+              "id": "egg",
+              "x": 0.66,
+              "front": true,
+              "lift": 0.18,
+              "scale": 0.7,
+              "colour": "#E9B53A"
+            }
+          ],
+          "say": [
+            {
+              "who": "huff",
+              "text": "Your drone friend? I paid the fine. Put down the egg."
+            },
+            {
+              "who": "constance",
+              "text": "Which of my eight arms is it in?"
+            }
+          ]
+        },
+        {
+          "scene": "castle",
+          "time": "night",
+          "shot": "wide",
+          "fx": [
+            "confetti"
+          ],
+          "cast": [
+            {
+              "id": "constance",
+              "x": 0.14,
+              "pose": "run",
+              "expr": "happy",
+              "face": "left"
+            },
+            {
+              "id": "ticket",
+              "x": 0.5,
+              "pose": "fly",
+              "expr": "angry",
+              "face": "right",
+              "lift": 0.18
+            },
+            {
+              "id": "huff",
+              "x": 0.8,
+              "pose": "stand",
+              "expr": "surprised",
+              "face": "left"
+            }
+          ],
+          "sfx": "BZZT-BZZT",
+          "say": [
+            {
+              "who": "ticket",
+              "text": "Sergeant! Running indoors! Barking after hours! Untidy whiskers!",
+              "style": "shout"
+            }
+          ]
+        },
+        {
+          "scene": "castle",
+          "time": "night",
+          "shot": "wide",
+          "fx": [
+            "confetti"
+          ],
+          "cast": [
+            {
+              "id": "huff",
+              "x": 0.3,
+              "pose": "fall",
+              "expr": "angry",
+              "face": "right",
+              "fx": [
+                "anger"
+              ]
+            },
+            {
+              "id": "ticket",
+              "x": 0.72,
+              "pose": "fly",
+              "expr": "smug",
+              "face": "left",
+              "lift": 0.18,
+              "holding": "letter"
+            }
+          ],
+          "say": [
+            {
+              "who": "huff",
+              "text": "Stop writing me tick-"
+            },
+            {
+              "who": "ticket",
+              "text": "Obstructing a parking officer! Sixty credits!"
+            }
+          ]
+        },
+        {
+          "scene": "rooftop",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "constance",
+              "x": 0.7,
+              "pose": "crouch",
+              "expr": "worried",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "egg",
+              "x": 0.76,
+              "front": true,
+              "lift": 0.03,
+              "scale": 0.7,
+              "colour": "#E9B53A"
+            }
+          ],
+          "caption": "The balcony. Forty feet down, the river. And no sign of the Leaky Kettle.",
+          "say": [
+            {
+              "who": "constance",
+              "text": "Irma...?"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "The Drop",
+      "panels": [
+        {
+          "scene": "river",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "loaf",
+              "x": 0.36,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right",
+              "fx": [
+                "sweat"
+              ]
+            },
+            {
+              "id": "irma",
+              "x": 0.72,
+              "pose": "sit",
+              "expr": "shout",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.58,
+              "front": true,
+              "scale": 1.3,
+              "colour": "#9B6B3F"
+            }
+          ],
+          "caption": "Under the second bridge, the Leaky Kettle was down to one bear and one duck.",
+          "say": [
+            {
+              "who": "irma",
+              "text": "Pull, Loaf! You are the engine!",
+              "style": "shout"
+            }
+          ],
+          "fast": {
+            "fx": [
+              "speed"
+            ],
+            "cast": [
+              {
+                "id": "loaf",
+                "x": 0.36,
+                "pose": "row",
+                "expr": "determined",
+                "face": "right"
+              },
+              {
+                "id": "irma",
+                "x": 0.72,
+                "pose": "sit",
+                "expr": "shout",
+                "face": "left"
+              }
+            ],
+            "say": [
+              {
+                "who": "irma",
+                "text": "That's it, Loaf! Bear power!",
+                "style": "shout"
+              }
+            ]
+          },
+          "easy": {
+            "cast": [
+              {
+                "id": "loaf",
+                "x": 0.36,
+                "pose": "row",
+                "expr": "sleepy",
+                "face": "right",
+                "fx": [
+                  "zzz"
+                ]
+              },
+              {
+                "id": "irma",
+                "x": 0.72,
+                "pose": "sit",
+                "expr": "angry",
+                "face": "left"
+              }
+            ],
+            "say": [
+              {
+                "who": "irma",
+                "text": "Loaf! Wake UP or I will bite you!",
+                "style": "shout"
+              }
+            ]
+          }
+        },
+        {
+          "scene": "rooftop",
+          "time": "night",
+          "shot": "wide",
+          "fx": [
+            "speed"
+          ],
+          "cast": [
+            {
+              "id": "constance",
+              "x": 0.66,
+              "pose": "fall",
+              "expr": "shout",
+              "face": "left",
+              "lift": 0.3
+            }
+          ],
+          "props": [
+            {
+              "id": "egg",
+              "x": 0.5,
+              "front": true,
+              "lift": 0.5,
+              "scale": 0.7,
+              "colour": "#E9B53A"
+            }
+          ],
+          "caption": "She jumped. Somewhere below, a boat had better be arriving.",
+          "say": [
+            {
+              "who": "constance",
+              "text": "Incoming!",
+              "style": "shout"
+            }
+          ]
+        },
+        {
+          "scene": "river",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "loaf",
+              "x": 0.36,
+              "pose": "row",
+              "expr": "surprised",
+              "face": "right"
+            },
+            {
+              "id": "constance",
+              "x": 0.58,
+              "pose": "sit",
+              "expr": "laugh",
+              "face": "right"
+            },
+            {
+              "id": "irma",
+              "x": 0.8,
+              "pose": "sit",
+              "expr": "smug",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.58,
+              "front": true,
+              "scale": 1.3,
+              "colour": "#9B6B3F"
+            },
+            {
+              "id": "egg",
+              "x": 0.47,
+              "front": true,
+              "lift": 0.035,
+              "scale": 0.6,
+              "colour": "#E9B53A"
+            }
+          ],
+          "caption": "The egg dropped neatly into the egg-shaped hole.",
+          "say": [
+            {
+              "who": "irma",
+              "text": "A feature. Like I said."
+            }
+          ],
+          "sfx": "PLONK",
+          "fast": {
+            "fx": [
+              "sparkle"
+            ],
+            "caption": "Dead on time. The egg dropped neatly into the egg-shaped hole."
+          },
+          "easy": {
+            "cast": [
+              {
+                "id": "loaf",
+                "x": 0.36,
+                "pose": "row",
+                "expr": "surprised",
+                "face": "right",
+                "fx": [
+                  "dizzy"
+                ]
+              },
+              {
+                "id": "constance",
+                "x": 0.58,
+                "pose": "sit",
+                "expr": "laugh",
+                "face": "right"
+              },
+              {
+                "id": "irma",
+                "x": 0.8,
+                "pose": "sit",
+                "expr": "smug",
+                "face": "left"
+              }
+            ],
+            "sfx": "BONK",
+            "caption": "A bit late. The egg bounced off Loaf's head and into the egg-shaped hole.",
+            "say": [
+              {
+                "who": "irma",
+                "text": "Still counts."
+              }
+            ]
+          }
+        },
+        {
+          "scene": "river",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "huff",
+              "x": 0.7,
+              "pose": "point",
+              "expr": "angry",
+              "face": "left",
+              "lift": 0.16,
+              "fx": [
+                "anger"
+              ]
+            }
+          ],
+          "props": [
+            {
+              "id": "launch",
+              "x": 0.62,
+              "scale": 1,
+              "colour": "#2B3E6B"
+            }
+          ],
+          "caption": "Behind them came a police launch, and a dog covered in parking tickets.",
+          "say": [
+            {
+              "who": "huff",
+              "text": "STOP THAT BOAT!",
+              "style": "shout"
+            }
+          ],
+          "sfx": "VRRRM"
+        }
+      ]
+    },
+    {
+      "title": "The Finish",
+      "panels": [
+        {
+          "scene": "river",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "ticket",
+              "x": 0.3,
+              "pose": "fly",
+              "expr": "smug",
+              "face": "right",
+              "lift": 0.2,
+              "holding": "letter"
+            },
+            {
+              "id": "huff",
+              "x": 0.76,
+              "pose": "point",
+              "expr": "angry",
+              "face": "left",
+              "lift": 0.16
+            }
+          ],
+          "props": [
+            {
+              "id": "launch",
+              "x": 0.68,
+              "scale": 1,
+              "colour": "#2B3E6B"
+            }
+          ],
+          "say": [
+            {
+              "who": "ticket",
+              "text": "By-law nine. Stopping a crew mid-race. Five hundred credits."
+            },
+            {
+              "who": "huff",
+              "text": "You're a CRIMINAL!",
+              "style": "shout"
+            }
+          ]
+        },
+        {
+          "scene": "river",
+          "time": "night",
+          "shot": "wide",
+          "fx": [
+            "speed"
+          ],
+          "cast": [
+            {
+              "id": "loaf",
+              "x": 0.36,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "constance",
+              "x": 0.58,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "irma",
+              "x": 0.8,
+              "pose": "sit",
+              "expr": "shout",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.58,
+              "front": true,
+              "scale": 1.3,
+              "colour": "#9B6B3F"
+            },
+            {
+              "id": "egg",
+              "x": 0.47,
+              "front": true,
+              "lift": 0.035,
+              "scale": 0.6,
+              "colour": "#E9B53A"
+            }
+          ],
+          "caption": "Five hundred metres to go. The Cats ahead. The police behind.",
+          "say": [
+            {
+              "who": "irma",
+              "text": "All oars! Every arm! Row!",
+              "style": "shout"
+            }
+          ],
+          "fast": {
+            "fx": [
+              "speed"
+            ],
+            "caption": "Five hundred to go, and they were walking through the Cats, seat by seat."
+          },
+          "easy": {
+            "caption": "Five hundred to go. The Cats were pulling away. The police were not."
+          }
+        },
+        {
+          "scene": "river",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "loaf",
+              "x": 0.12,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "constance",
+              "x": 0.32,
+              "pose": "row",
+              "expr": "determined",
+              "face": "right"
+            },
+            {
+              "id": "irma",
+              "x": 0.52,
+              "pose": "cheer",
+              "expr": "laugh",
+              "face": "left"
+            },
+            {
+              "id": "percival",
+              "x": 0.84,
+              "pose": "row",
+              "expr": "surprised",
+              "face": "right"
+            }
+          ],
+          "props": [
+            {
+              "id": "boat",
+              "x": 0.32,
+              "front": true,
+              "scale": 1.2,
+              "colour": "#9B6B3F"
+            },
+            {
+              "id": "boat",
+              "x": 0.84,
+              "front": true,
+              "colour": "#F4F1EA"
+            },
+            {
+              "id": "flag",
+              "x": 0.64
+            }
+          ],
+          "caption": "At the line: bow ball to bow ball with the Cats. The judges needed a photo.",
+          "say": [
+            {
+              "who": "percival",
+              "text": "A photo finish? With a DUCK?"
+            }
+          ],
+          "fast": {
+            "fx": [
+              "confetti"
+            ],
+            "caption": "Half a length clear of the Cats at the line. Ten thousand people lost their minds.",
+            "say": [
+              {
+                "who": "percival",
+                "text": "Beaten. By a DUCK."
+              }
+            ]
+          },
+          "easy": {
+            "cast": [
+              {
+                "id": "percival",
+                "x": 0.16,
+                "pose": "row",
+                "expr": "smug",
+                "face": "right"
+              },
+              {
+                "id": "loaf",
+                "x": 0.46,
+                "pose": "row",
+                "expr": "determined",
+                "face": "right"
+              },
+              {
+                "id": "constance",
+                "x": 0.66,
+                "pose": "row",
+                "expr": "determined",
+                "face": "right"
+              },
+              {
+                "id": "irma",
+                "x": 0.86,
+                "pose": "sit",
+                "expr": "angry",
+                "face": "left"
+              }
+            ],
+            "props": [
+              {
+                "id": "boat",
+                "x": 0.16,
+                "front": true,
+                "colour": "#F4F1EA"
+              },
+              {
+                "id": "boat",
+                "x": 0.66,
+                "front": true,
+                "scale": 1.2,
+                "colour": "#9B6B3F"
+              },
+              {
+                "id": "flag",
+                "x": 0.36
+              }
+            ],
+            "caption": "A whisker behind the Cats at the line. Second. Also, they had the egg.",
+            "say": [
+              {
+                "who": "percival",
+                "text": "Second place, duck. Get used to it."
+              }
+            ]
+          }
+        },
+        {
+          "scene": "stadium",
+          "time": "night",
+          "shot": "wide",
+          "fx": [
+            "confetti"
+          ],
+          "cast": [
+            {
+              "id": "huff",
+              "x": 0.6,
+              "pose": "stand",
+              "expr": "angry",
+              "face": "left",
+              "fx": [
+                "anger",
+                "question"
+              ]
+            }
+          ],
+          "caption": "In all the fuss, nobody saw one small boat slip away under the third bridge.",
+          "say": [
+            {
+              "who": "huff",
+              "text": "Has anyone seen a duck?"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "The Egg",
+      "panels": [
+        {
+          "scene": "workshop",
+          "time": "night",
+          "shot": "wide",
+          "cast": [
+            {
+              "id": "constance",
+              "x": 0.2,
+              "pose": "point",
+              "expr": "worried",
+              "face": "right"
+            },
+            {
+              "id": "loaf",
+              "x": 0.56,
+              "pose": "sit",
+              "expr": "sleepy",
+              "face": "left"
+            },
+            {
+              "id": "irma",
+              "x": 0.84,
+              "pose": "stand",
+              "expr": "happy",
+              "face": "left"
+            }
+          ],
+          "props": [
+            {
+              "id": "bench",
+              "x": 0.56
+            }
+          ],
+          "caption": "Back at the boathouse: one egg, no arrests, forty-one parking tickets.",
+          "captionAt": "bottom",
+          "say": [
+            {
+              "who": "constance",
+              "text": "Loaf. Why are you sitting on the egg?"
+            },
+            {
+              "who": "loaf",
+              "text": "It looked cold."
+            }
+          ]
+        },
+        {
+          "scene": "workshop",
+          "time": "night",
+          "shot": "wide",
+          "fx": [
+            "shake"
+          ],
+          "cast": [
+            {
+              "id": "constance",
+              "x": 0.2,
+              "pose": "stand",
+              "expr": "surprised",
+              "face": "right",
+              "fx": [
+                "exclaim"
+              ]
+            },
+            {
+              "id": "loaf",
+              "x": 0.5,
+              "pose": "sit",
+              "expr": "surprised",
+              "face": "right",
+              "fx": [
+                "exclaim"
+              ]
+            },
+            {
+              "id": "irma",
+              "x": 0.8,
+              "pose": "stand",
+              "expr": "surprised",
+              "face": "left",
+              "fx": [
+                "exclaim"
+              ]
+            }
+          ],
+          "props": [
+            {
+              "id": "bench",
+              "x": 0.5
+            }
+          ],
+          "caption": "Then the egg went:",
+          "sfx": "KRAK!"
+        },
+        {
+          "scene": "workshop",
+          "time": "night",
+          "shot": "wide",
+          "fx": [
+            "sparkle"
+          ],
+          "cast": [
+            {
+              "id": "irma",
+              "x": 0.24,
+              "pose": "stand",
+              "expr": "happy",
+              "face": "right",
+              "fx": [
+                "hearts"
+              ]
+            },
+            {
+              "id": "duncan",
+              "x": 0.5,
+              "pose": "sit",
+              "expr": "happy",
+              "face": "left"
+            },
+            {
+              "id": "loaf",
+              "x": 0.78,
+              "pose": "sit",
+              "expr": "surprised",
+              "face": "left"
+            }
+          ],
+          "say": [
+            {
+              "who": "irma",
+              "text": "He has my eyes."
+            },
+            {
+              "who": "loaf",
+              "text": "Irma. He has wings."
+            }
+          ]
+        },
+        {
+          "scene": "rooftop",
+          "time": "night",
+          "shot": "wide",
+          "fx": [
+            "embers"
+          ],
+          "cast": [
+            {
+              "id": "owner",
+              "x": 0.62,
+              "pose": "fly",
+              "expr": "angry",
+              "face": "left",
+              "lift": 0.26
+            }
+          ],
+          "caption": "Far above the city, something much bigger noticed its egg was gone. Next: The Return Job.",
+          "sfx": "ROOOAAAR"
+        }
+      ]
+    }
+  ]
+}

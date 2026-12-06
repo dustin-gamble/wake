@@ -177,6 +177,8 @@ public class MainActivity extends Activity
     private TextView gameSessionChip;
     /** Automation only: --ei chapter N --ef progress P opens a story game mid-campaign. */
     private int pendingChapter = -1;
+    /** Emulator automation: a comic issue to open (--es comic ID, --ei chapter PAGE). */
+    private String pendingComic;
     private float pendingProgress;
     private View sessionBanner;
     private TextView sessionBannerText;
@@ -788,6 +790,7 @@ public class MainActivity extends Activity
             String game = intent.getStringExtra("game");
             pendingChapter = intent.getIntExtra("chapter", -1);
             pendingProgress = intent.getFloatExtra("progress", 0f);
+            pendingComic = intent.getStringExtra("comic");
             if (game != null) {
                 screenHost.postDelayed(() -> {
                     View.OnClickListener action = cardActions.get(game);
@@ -988,6 +991,7 @@ public class MainActivity extends Activity
         // 3.29: story campaigns, the rower's request - up front where they are seen first.
         cards.add(gridCard("STARSHIP", GameIconView.Kind.STARSHIP, 0xFF7FB2FF, "story.starship", "", v -> openStarship()));
         cards.add(gridCard("DUNGEON", GameIconView.Kind.DUNGEON, 0xFFFF9A4D, "story.dungeon", "", v -> openDungeon()));
+        cards.add(gridCard("COMICS", GameIconView.Kind.COMICS, 0xFFFFD23F, "comics.panels", "", v -> openComics()));
         cards.add(gridCard("ZONE ROW", GameIconView.Kind.ZONEROW, warn, "zonerow.10", "m", v -> openZoneRow()));
         cards.add(gridCard("RIVER", GameIconView.Kind.RIVER, 0xFF5AA7D6, "river.km", "km", v -> openGame(new RiverExplorerGame(this, personalBests), "RIVER EXPLORER")));
         cards.add(gridCard("COACH", GameIconView.Kind.COACH, accent, "coach.score", "score", v -> openGame(new StrokeCoachGame(this, personalBests), "STROKE COACH")));
@@ -1152,7 +1156,7 @@ public class MainActivity extends Activity
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         if (GameInfo.newLookVersion(title) != null) {
-            TextView badge = GameInfoSheet.pill(this, "NEW LOOK", color, 13);
+            TextView badge = GameInfoSheet.pill(this, GameInfo.brandNew(title) ? "NEW" : "NEW LOOK", color, 13);
             FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                     Gravity.TOP | Gravity.END);
@@ -1238,6 +1242,9 @@ public class MainActivity extends Activity
         }
         if (key.equals("story.dungeon")) {
             return DungeonGame.cardLine(personalBests);
+        }
+        if (key.equals("comics.panels")) {
+            return ComicGame.cardLine(personalBests);
         }
         if (!personalBests.has(key)) {
             return null;
@@ -1497,6 +1504,30 @@ public class MainActivity extends Activity
             game.debugJump(pendingChapter, pendingProgress);
             pendingChapter = -1;
         }
+    }
+
+    /** COMICS (3.31): the shelf pops up first; SHELF in the header goes back to it. */
+    private void openComics() {
+        ComicGame game = new ComicGame(this, personalBests, kind -> {
+            try {
+                JSONObject p = new JSONObject();
+                p.put("kind", kind);
+                if (demoRower != null) {
+                    p.put("sim", true); // the laptop keeps the rower's wish list, not the emulator's
+                }
+                publishEvent("comic-request", p, true);
+            } catch (JSONException ignored) {
+                // a request that cannot be built is simply not sent
+            }
+        });
+        if (pendingComic != null) {
+            game.debugOpen(pendingComic, pendingChapter);
+            pendingComic = null;
+            pendingChapter = -1;
+        }
+        TextView shelfChip = chip("SHELF");
+        shelfChip.setOnClickListener(v -> game.showShelf());
+        showGame(game, gameScreen("COMICS", game, shelfChip));
     }
 
     private void openCollector() {
@@ -3417,7 +3448,9 @@ public class MainActivity extends Activity
                     || (key.startsWith("starship.") && !key.equals("starship.best")
                             && !key.equals("starship.runs"))
                     || (key.startsWith("dungeon.") && !key.equals("dungeon.best")
-                            && !key.equals("dungeon.runs"))) {
+                            && !key.equals("dungeon.runs"))
+                    // 3.31: each comic's place, versions and wish-list taps.
+                    || key.startsWith("comic.")) {
                 continue;   // a recording or a calibration constant, not a record
             }
             Object raw = e.getValue();
@@ -3669,6 +3702,8 @@ public class MainActivity extends Activity
         if (key.equals("grid.percent")) return "Night Grid - best % lit";
         if (key.equals("grid.joules")) return "Night Grid - lifetime energy (J)";
         if (key.equals("regatta.best")) return "Regatta - highest division (1 club - 6 Olympic)";
+        if (key.equals("comics.panels")) return "Comics - boxes read";
+        if (key.equals("comics.issues")) return "Comics - issues finished";
         if (key.equals("daily.streak")) return "Daily Row - longest streak (days)";
         if (key.startsWith("daily.best.")) return "Daily Row - best " + key.substring(11).replace('_', ' ');
         if (key.startsWith("timelast.")) return key.substring(9) + " m - last race";
@@ -6570,6 +6605,17 @@ public class MainActivity extends Activity
         }
     }
 
+    /** Fetch new COMICS issues from the laptop; reports a forced comic-sync event. */
+    private void syncComics(String url) {
+        ComicLibrary.syncSoon(this, url, (type, payload) -> runOnUiThread(() -> {
+            try {
+                publishEvent(type, payload, true);
+            } catch (JSONException ignored) {
+                // reporting only
+            }
+        }));
+    }
+
     private void discoverLaptop() {
         if (!discovering.compareAndSet(false, true)) {
             return;
@@ -6619,11 +6665,15 @@ public class MainActivity extends Activity
                 runOnUiThread(this::publishCapabilities);
                 sendSnapshot("laptop-discovered", true);
                 runOnUiThread(() -> syncGist("laptop"));
+                syncComics(discoveredUrl);
             } catch (SocketTimeoutException e) {
                 if (TextUtils.isEmpty(serverUrl)) {
                     setUploadStatus("Laptop upload: laptop not found");
                 } else {
                     setUploadStatus("Laptop upload: using " + serverUrl);
+                    // No broadcast reply, but uploads still go to the saved address - so new
+                    // comics should come from it too (the emulator never hears a reply).
+                    syncComics(serverUrl);
                 }
             } catch (IOException e) {
                 setUploadStatus("Laptop discovery failed: " + e.getMessage());

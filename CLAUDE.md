@@ -220,7 +220,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.30.0-debug
+3.31.0-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1130,6 +1130,59 @@ What the review loop caught that the agents could not see:
   that was the run entering rapids, not the stronger surge. The strip showed it; the number did not.
 
 Still unverified: smoothness on the tablet. Each game's cut-first list is in the 3.26.0 commit.
+
+## COMICS: a comic you read by rowing (3.31.0)
+
+The rower's idea: "a comic book. Like a four square. Each row lights up the next box then goes to
+the next scene. Gauges and stats are still there", then "comic selection which pops up... various
+stories... and also news summary articles. Which you will generate." The full spec, issue format
+and vocabulary are in [COMICS.md](COMICS.md) - read it before writing an issue or touching the art.
+
+- **Play:** a shelf pops up (3 strokes open the glowing cover, or tap one), a cover, then a 2x2
+  page under the vitals strip. The current box lights as pencil; strokes 1-3 wipe the ink, 4-5
+  flood the colour, then caption, bubbles and SFX pop one per stroke (SFX size follows that
+  stroke's watts). The next box lights once the box is drawn, read time (0.45 s a word, 2.5-14 s)
+  has passed and ~22 s of the rower's typical speed has been rowed. Resting holds the story.
+- **Effort changes the story:** a panel may carry `fast` / `easy` versions, picked by the average
+  watts of the strokes rowed into the box before it (>= 1.1x typical, <= 0.85x). The strip warns
+  ("PULL HARD INTO THE NEXT BOX") and the drawn box is tagged POWER PANEL / EASY PANEL.
+- **Art is code, not images.** Issues are JSON; panels are drawn from a fixed vocabulary
+  (`ComicVocab`) by pure-Java renderers - `ComicScenes`, `ComicCast`, `ComicProps`, `ComicIcons`,
+  lettered by `ComicLetters` - through the `ComicPen` interface. Each panel is drawn three times
+  (PENCIL, INK, COLOUR) by `ComicInk`'s mode, so geometry randomness must come only from
+  `ink.rand()` (seeded per panel) or the passes stop lining up.
+- **Baked, never drawn per frame.** `AndroidComicPen` draws into Bitmaps on one background
+  thread; the frame only blits them and fades a wipe. This is the GPU-bound tablet's answer to
+  path-heavy art: the paths cost CPU once, off the UI thread. Finished boxes drop their pencil
+  and ink layers. Covers and pages are baked ahead (next box, next page's first box).
+- **Review art on the Mac, not the emulator:** `tools/comicart/run.sh` compiles the pure files
+  with a Java2D pen and writes PNG sheets (`validate`, `issue FILE OUT`, `scenes`, `cast`,
+  `props`, `icons`, `letters`). It prints `slow` for any pass over 120 ms - too slow for the
+  tablet's CPU. `COMICART_WORK=<dir>` swaps in private copies of Comic*.java.
+- **Delivery without a rebuild:** issues ship in `app/src/main/assets/comics/` and the laptop
+  serves `server/comics/*.json` (plus the assets) at `/api/comics`, by sha1. On laptop discovery
+  the tablet fetches anything new into `files/comics/` (a download wins over an asset with the
+  same id), validates it first, and sends a forced `comic-sync` event (`ok`, `fetched`,
+  `unchanged`, `rejected`). It also syncs from the saved address when the UDP broadcast gets no
+  reply (the emulator never hears one), and retries once after 20 s if the first connect fails.
+  **Drop a new issue into `server/comics/`, validate it with `run.sh validate`, and the tablet
+  has it next launch.** Verified on the emulator: `fetched 1, unchanged 3`, shelf showed it.
+- **The rower asks for more:** WANT MORE? chips on the shelf (SPACE, MYSTERY, COMEDY, MONSTERS,
+  SPORTS, NEWS) send a forced `comic-request` event, once per kind per day, logged by the
+  dashboard to `server/data/comic-requests.jsonl` - never from the demo rower (`sim`) or an
+  emulator device, so testing cannot fill the rower's wish list. `node server/comics.js` lists issues and
+  requests. Writing those issues is the agent's job - that is the point of the feature.
+- **Content rules:** stories original (genre homage only, check likeness not just names); news
+  written in our own words, neutral, every source listed, no real person drawn (the validator
+  rejects a `person` cast in a news issue). The shelf shows at most the two newest news issues.
+- **Keys:** `comic.<id>.page/.panel/.vars/.seen/.done` (hidden from RECORDS), `comic.req.<kind>`,
+  and the records `comics.panels` (boxes read, the home card's line) and `comics.issues`.
+- **Automation:** `--es game "'COMICS'" --es comic <id> [--ei chapter <page>]` opens an issue
+  straight from launch (page 0-based; omit it to resume the saved place).
+- **Cut first if the tablet stutters:** the selected cover's glow on the shelf, the page-turn
+  rotation (slide only), the unlit box's pencil tease, the ink-wipe edge line, prebaking the
+  next page (bake on demand instead). Bake time is CPU on a background thread and does not touch
+  the frame rate; if a box lights late, cut `dots` halftone and hatching in the scenes first.
 
 ## GAUGES rework (3.30.0)
 
