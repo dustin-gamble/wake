@@ -3,6 +3,8 @@ const dgram = require('dgram');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+// Row data for the rower's AI agent, kept in a secret gist; inert unless agent-share.local.json exists.
+const agentShare = require('./agent-share');
 
 const PORT = Number(process.env.PORT || 8787);
 const DISCOVERY_PORT = Number(process.env.DISCOVERY_PORT || 8788);
@@ -659,6 +661,7 @@ function handleApi(req, res, pathname, query) {
           }
         }
         console.log(`backup saved: ${path.basename(stampedPath)} (${bytes} bytes, ${dropped} dropped)`);
+        agentShare.schedule('backup');
         sendJson(res, 200, {
           ok: true,
           profile,
@@ -755,6 +758,25 @@ function handleApi(req, res, pathname, query) {
   }
 
   // One finished row, appended as a line. Small enough that the file stays readable by hand.
+  // The agent export, as the gist would carry it (local look), and whether the gist is live.
+  if (pathname === '/api/agent/status' && req.method === 'GET') {
+    sendJson(res, 200, agentShare.status());
+    return true;
+  }
+  const agentFile = { '/api/agent/sessions.json': ['sessions.json', 'application/json'],
+    '/api/agent/sessions.csv': ['sessions.csv', 'text/csv'],
+    '/api/agent/README.md': ['README.md', 'text/markdown'] }[pathname];
+  if (agentFile && req.method === 'GET') {
+    agentShare.buildFiles(agentShare.rawLinks(agentShare.readConfig())).then((built) => {
+      const text = built.files[agentFile[0]];
+      res.writeHead(200, { 'Content-Type': `${agentFile[1]}; charset=utf-8`, 'Cache-Control': 'no-store' });
+      res.end(text);
+    }).catch((error) => {
+      sendJson(res, 500, { ok: false, error: String(error && error.message ? error.message : error) });
+    });
+    return true;
+  }
+
   if (pathname === '/api/history' && req.method === 'POST') {
     readJsonBody(req, res, HISTORY_POST_MAX_BYTES, (body) => {
       const profile = profileId(body.profile
@@ -770,6 +792,7 @@ function handleApi(req, res, pathname, query) {
       }
       appendHistory(profile, record).then(() => {
         broadcast('history-session', record);
+        agentShare.schedule('history');
         sendJson(res, 200, { ok: true, profile, session: record });
       }).catch((error) => {
         sendJson(res, 500, { ok: false, error: String(error && error.message ? error.message : error) });
@@ -1030,6 +1053,7 @@ server.listen(PORT, HOST, () => {
   }
   console.log('');
   console.log('Open the non-localhost address on the rower tablet.');
+  agentShare.schedule('startup');
 });
 
 const discoveryServer = dgram.createSocket('udp4');

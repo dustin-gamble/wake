@@ -733,8 +733,39 @@ requestAnimationFrame(drawPaddle);
 
 // drawPaddle handles its own decay, so no separate staleness timer is needed here.
 
+/**
+ * The link to hand an AI agent: the secret gist server/agent-share.js keeps up to date. Shown with
+ * a copy button so it never has to be dug out of a config file.
+ */
+async function loadAgentLink() {
+  const box = document.getElementById('agentLink');
+  const note = document.getElementById('agentNote');
+  const copy = document.getElementById('agentCopy');
+  if (!box) return;
+  const status = await (await fetch('/api/agent/status', { cache: 'no-store' })).json();
+  if (!status.enabled || !status.links) {
+    box.value = 'Not set up - run: node server/agent-share.js --create';
+    copy.disabled = true;
+    return;
+  }
+  box.value = status.links.json;
+  copy.disabled = false;
+  copy.onclick = () => {
+    box.select();
+    (navigator.clipboard ? navigator.clipboard.writeText(box.value) : Promise.reject())
+      .catch(() => document.execCommand('copy'))
+      .finally(() => { copy.textContent = 'Copied'; setTimeout(() => { copy.textContent = 'Copy'; }, 1500); });
+  };
+  const pushed = status.lastPushAt ? new Date(status.lastPushAt).toLocaleString() : 'not yet';
+  note.textContent = `${status.rows === null ? '' : status.rows + ' rows. '}Last refreshed ${pushed}.`
+    + (status.lastError ? ` Last refresh failed: ${status.lastError}` : '')
+    + ' A secret gist - anyone with the link can read it. Also: sessions.csv and README.md beside it.';
+}
+
 browserCheckin().catch(() => {});
 loadState().catch(() => {});
+loadAgentLink().catch(() => {});
+setInterval(() => loadAgentLink().catch(() => {}), 60000);
 startStream();
 setInterval(() => browserCheckin().catch(() => {}), 5000);
 setInterval(refreshPills, 1000);

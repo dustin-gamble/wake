@@ -20,3 +20,6 @@ server/public/downloads/
 
 .DS_Store
 node_modules/
+
+# Secret-gist id for the agent row-data share (server/agent-share.js)
+server/agent-share.local.json

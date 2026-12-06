@@ -146,6 +146,15 @@
         </section>
 
         <section class="panel">
+          <h2>Agent link</h2>
+          <div class="actions">
+            <input id="agentLink" type="text" readonly value="Checking..." style="flex:1;min-width:0;font:inherit;font-size:12.5px;padding:8px 10px;border-radius:8px;border:1px solid var(--line, #333);background:transparent;color:inherit">
+            <button id="agentCopy" type="button">Copy</button>
+          </div>
+          <p class="small" id="agentNote">Your rows as JSON for an AI agent, in a secret GitHub gist that refreshes after every row. Anyone with the link can read it.</p>
+        </section>
+
+        <section class="panel">
           <h2>Capture</h2>
           <div class="actions">
             <a class="button primary" href="/api/export">Download capture</a>

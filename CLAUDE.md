@@ -128,6 +128,28 @@ it. (This is also why the old CesiumJS had to be pinned to 1.95 - history now, b
 3. **GitHub secret scanning and push protection are enabled** on the repository. Generic
    (non-provider) pattern scanning needs Advanced Security, so layer 2 is the one doing the work.
 
+## Row data for the rower's AI agent: a secret gist (2026-12-05)
+
+The rower asked for "a link for my agent to collect data", for a **cloud** agent. They chose a secret
+GitHub gist under their account, knowing anyone holding the link can read it. **This is the one
+deliberate exception to "keep network traffic local"** - do not widen it (no tablet ids, addresses,
+app settings or raw captures) without asking.
+
+- `server/agent-share.js` turns the session log from the newest tablet backup
+  (`data/backups/<profile>-latest.json`) plus any unmatched `data/history` rows into
+  `sessions.json` (every row and its 30 s watts/split series, a summary, field docs),
+  `sessions.csv` and `README.md`, and PATCHes them into the gist with `gh api` (keyring login).
+- `server.js` calls `agentShare.schedule()` after `/api/backup` and `/api/history` POSTs and at
+  startup, debounced 8 s; it pushes only when the content hash changes. Demo-rower rows (`sim`) never
+  go. Stroke counts above 45 spm are blanked (the pre-3.25 lifetime-counter bug).
+- Config is `server/agent-share.local.json` (gitignored). Without it everything is inert.
+  `node server/agent-share.js` prints status; `--print` shows the README without sending;
+  `--push` forces a push; `--off` stops pushing (the gist stays until deleted on GitHub).
+- The dashboard's **Agent link** panel shows the raw `sessions.json` URL with a Copy button, and
+  `GET /api/agent/sessions.json|.csv|README.md` serves the same files locally.
+- **Older rows are missing:** the tablet's session log only reaches back to 2026-09-20. Earlier
+  pieces (the 10 km on 3.7.3, the 6,693 m piece in the 3.24 era) exist only in raw captures.
+
 ## Streaming to the laptop is OFF by default (2.8.0)
 
 Serialising `rowing-status` at ~8Hz plus `raw-bytes` costs CPU the game graphics need on
