@@ -88,8 +88,11 @@ public class MainActivity extends Activity
     private static final String PREFS_NAME = "diagnostic-settings";
     private static final String PREF_SERVER_URL = "server-url";
     private static final String PREF_STREAM = "stream-to-laptop";
-    /** Cached from the laptop so the flight's maps survive the laptop being switched off. */
-    private static final String PREF_ION_TOKEN = "cesium-ion-token";
+    /**
+     * Up to 3.28 the Cesium Ion token was cached here for Coast Flight's satellite maps. 3.29 draws
+     * its own world and needs no token, so the cached one is deleted at startup and never fetched.
+     */
+    private static final String PREF_OLD_ION_TOKEN = "cesium-ion-token";
     private static final int DISCOVERY_PORT = 8788;
     private static final String DISCOVERY_REQUEST = "ERGATTA_ROW_DIAG_DISCOVER_V1";
     private static final String DISCOVERY_RESPONSE = "ERGATTA_ROW_DIAG_V1 ";
@@ -172,6 +175,12 @@ public class MainActivity extends Activity
     private TextView homeSessionChip;
     private TextView gaugesSessionChip;
     private TextView gameSessionChip;
+    /** Automation only: --ei chapter N --ef progress P opens a story game mid-campaign. */
+    private int pendingChapter = -1;
+    private float pendingProgress;
+    private View sessionBanner;
+    private TextView sessionBannerText;
+    private int sessionBannerSecond = Integer.MIN_VALUE;
     /** The whole second the session buttons last showed; -1 idle. Avoids a string per frame. */
     private int sessionChipSecond = -2;
     /** The title of the screen the recorder is collecting, set by {@link #gameScreen}. */
@@ -371,6 +380,8 @@ public class MainActivity extends Activity
     private final java.util.HashMap<String, View.OnClickListener> cardActions = new java.util.HashMap<>();
     /** The home grid's animated icons, idled while the game popup covers them. */
     private final java.util.List<GameIconView> homeIcons = new java.util.ArrayList<>();
+    /** Each card's looping picture of its game, in reading order (3.29). */
+    private final java.util.List<GameFlipbookView> homeFlipbooks = new java.util.ArrayList<>();
     /** NEW LOOK pills by card title, hidden once that card's popup has been opened. */
     private final java.util.HashMap<String, TextView> newLookBadges = new java.util.HashMap<>();
     /** What each card was built with, so its popup can show the same icon, colour and best. */
@@ -538,6 +549,10 @@ public class MainActivity extends Activity
                 pendingIntentFlags());
 
         setContentView(buildUi());
+        // The root frame paints the background itself, so the window's own fill was one wasted
+        // full-screen pass under every screen - real cost on the tablet's GPU (3.29).
+        getWindow().setBackgroundDrawable(null);
+        FrameStats.install(getWindow());
         applyAutomation(getIntent());
         if (personalBests.getString("tour.done") == null) {
             personalBests.putString("tour.done", "1");
@@ -642,6 +657,7 @@ public class MainActivity extends Activity
         sessionLog = SessionLog.forActiveProfile(this, profiles);
         profiles.addListener(this::onProfilesChanged);
         autoUpload = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(PREF_STREAM, false);
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().remove(PREF_OLD_ION_TOKEN).apply();
         journeyLifetime = personalBests.get("journey.total", 0f);
         loadCalibration();
         profile.decode(personalBests.getString("profile"));
@@ -758,6 +774,8 @@ public class MainActivity extends Activity
                 }, 1500);
             }
             String game = intent.getStringExtra("game");
+            pendingChapter = intent.getIntExtra("chapter", -1);
+            pendingProgress = intent.getFloatExtra("progress", 0f);
             if (game != null) {
                 screenHost.postDelayed(() -> {
                     View.OnClickListener action = cardActions.get(game);
@@ -832,6 +850,7 @@ public class MainActivity extends Activity
         game.setProfile(profile);
         game.setHeartRate(bleHeartRate);
         game.start();
+        FrameStats.arm();
     }
 
     /* ---------- home ---------- */
@@ -848,7 +867,7 @@ public class MainActivity extends Activity
         TextView title = new TextView(this);
         title.setText(APP_NAME);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextSize(24);
+        title.setTextSize(30);
         title.setLetterSpacing(0.2f);
         title.setTextColor(getColorCompat(R.color.primary));
         if (BuildConfig.SCREENSHOT_UPLOAD) {
@@ -860,9 +879,12 @@ public class MainActivity extends Activity
         header.addView(title);
         TextView sub = new TextView(this);
         sub.setText("  v" + BuildConfig.VERSION_NAME);
-        sub.setTextSize(10);
+        sub.setTextSize(11);
         sub.setTextColor(getColorCompat(R.color.text_faint));
-        header.addView(sub, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(sub);
+        TextView homeClock = pacificClock(24);
+        homeClock.setGravity(Gravity.CENTER);
+        header.addView(homeClock, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         // Who is rowing: a dot in the rower's colour and their name, tap to switch or add.
         profileChip = chip("");
         profileChip.setOnClickListener(v -> showProfilePicker());
@@ -884,8 +906,8 @@ public class MainActivity extends Activity
         header.addView(streamToggle);
         TextView exit = new TextView(this);
         exit.setText("✕");
-        exit.setTextSize(18);
-        exit.setPadding(dp(14), dp(6), dp(6), dp(6));
+        exit.setTextSize(24);
+        exit.setPadding(dp(18), dp(8), dp(8), dp(8));
         exit.setTextColor(getColorCompat(R.color.text_faint));
         exit.setOnClickListener(v -> confirmExit());
         header.addView(exit);
@@ -934,12 +956,9 @@ public class MainActivity extends Activity
         helpChip.setOnClickListener(v -> showHelpPage(0));
         progressRow.addView(helpChip);
         root.addView(progressRow, marginTop(dp(4)));
+        root.addView(buildSessionBanner(), marginTop(dp(6)));
 
         // Every game on one screen: a fixed grid sized from the display, no scrolling.
-        int widthDp = (int) (getResources().getDisplayMetrics().widthPixels
-                / getResources().getDisplayMetrics().density);
-        // Fewer columns than before so each card - and its icon - is bigger.
-        int cols = widthDp >= 1280 ? 6 : widthDp >= 980 ? 5 : widthDp >= 700 ? 4 : 3;
         java.util.List<View> cards = new java.util.ArrayList<>();
         int accent = getColorCompat(R.color.primary);
         int blue = getColorCompat(R.color.accent_blue);
@@ -947,6 +966,9 @@ public class MainActivity extends Activity
         int bad = getColorCompat(R.color.bad);
         cards.add(gridCard("GAUGES", GameIconView.Kind.GAUGES, accent, null, null, v -> showInstruments()));
         cards.add(gridCard("SHUFFLE", GameIconView.Kind.SHUFFLE, 0xFFB48CFF, "shuffle.minutes", "min", v -> startShuffle()));
+        // 3.29: story campaigns, the rower's request - up front where they are seen first.
+        cards.add(gridCard("STARSHIP", GameIconView.Kind.STARSHIP, 0xFF7FB2FF, "story.starship", "", v -> openStarship()));
+        cards.add(gridCard("DUNGEON", GameIconView.Kind.DUNGEON, 0xFFFF9A4D, "story.dungeon", "", v -> openDungeon()));
         cards.add(gridCard("ZONE ROW", GameIconView.Kind.ZONEROW, warn, "zonerow.10", "m", v -> openZoneRow()));
         cards.add(gridCard("RIVER", GameIconView.Kind.RIVER, 0xFF5AA7D6, "river.km", "km", v -> openGame(new RiverExplorerGame(this, personalBests), "RIVER EXPLORER")));
         cards.add(gridCard("COACH", GameIconView.Kind.COACH, accent, "coach.score", "score", v -> openGame(new StrokeCoachGame(this, personalBests), "STROKE COACH")));
@@ -961,12 +983,33 @@ public class MainActivity extends Activity
         cards.add(gridCard("RACE", GameIconView.Kind.GHOST, blue, "time.1000", "1k", v -> openRace()));
         cards.add(gridCard("CREW BOAT", GameIconView.Kind.CREW, 0xFF3A5BD9, "crew.sync", "% sync", v -> openGame(new CrewBoatGame(this, personalBests), "CREW BOAT")));
         cards.add(gridCard("REGATTA", GameIconView.Kind.REGATTA, warn, "regatta.best", "", v -> openGame(new RegattaGame(this, personalBests), "REGATTA")));
-        cards.add(gridCard("DAILY ROW", GameIconView.Kind.DAILY, bad, "daily.streak", "day streak", v -> openGame(new DailyRowGame(this, personalBests), "DAILY ROW")));
         cards.add(gridCard("NIGHT GRID", GameIconView.Kind.GRID, 0xFFF5C518, "grid.houses", "houses", v -> openGame(new NightGridGame(this, personalBests), "NIGHT GRID")));
         cards.add(gridCard("HEAD RACE", GameIconView.Kind.HEADRACE, warn, "time.2000", "2k", v -> openHeadRace()));
         cards.add(gridCard("TUG OF WAR", GameIconView.Kind.TUG, bad, "tug.2", "held", v -> openTugOfWar()));
-        cards.add(gridCard("COLLECTOR", GameIconView.Kind.COLLECTOR, accent, "collector.score", "pts", v -> openCollector()));
+        // COLLECTOR and DAILY ROW left the grid in 3.29 (the two least rowed, 22 and 28 rowing
+        // samples); Collector still deals in SHUFFLE. Their records stay in RECORDS.
 
+        // Columns from the screen AND the card count: whichever gives each card the biggest moving
+        // picture, where a card is the picture over one line of text and the picture is never
+        // taller than GameFlipbookView.MIN_ASPECT (nor counted wider than 2.3:1, which only crops).
+        // A near tie goes to fewer columns. At 1920x1080 that is 6 across for 19-24 cards and 7
+        // from 25 - adding games never needs this touched.
+        android.util.DisplayMetrics screen = getResources().getDisplayMetrics();
+        float gridW = screen.widthPixels - dp(24);
+        float gridH = screen.heightPixels - dp(175);  // header, progress, session banner, footer line
+        int cols = 3;
+        float bestPicture = 0f;
+        for (int c = 2; c <= 8; c++) {
+            int r = (cards.size() + c - 1) / c;
+            float pw = gridW / c - dp(6) - dp(10);            // cell margins, card padding
+            float ph = gridH / r - dp(6) - dp(9) - dp(24);    // ... and the title line
+            ph = Math.min(ph, pw / GameFlipbookView.MIN_ASPECT);
+            pw = Math.min(pw, ph * 2.3f);
+            if (ph > 0 && pw * ph > bestPicture * 1.04f) {
+                bestPicture = pw * ph;
+                cols = c;
+            }
+        }
         LinearLayout grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.VERTICAL);
         int rows = (cards.size() + cols - 1) / cols;
@@ -984,23 +1027,11 @@ public class MainActivity extends Activity
             grid.addView(row, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         }
-        // Grow every icon to fill the cell the grid actually produced. A fixed 58dp left the
-        // cards mostly empty, and the right size depends on the screen and the card count, not
-        // on a constant - removing four games alone made every cell taller.
-        int heightDp = (int) (getResources().getDisplayMetrics().heightPixels
-                / getResources().getDisplayMetrics().density);
-        int chromeDp = 160;  // header, progress row, last-session line and the paddings
-        int cellDp = Math.max(76, (heightDp - chromeDp) / Math.max(1, rows));
-        // What is left after the title and the personal-best line underneath.
-        int iconDp = Math.max(58, Math.min(132, cellDp - 46));
-        for (int i = 0; i < homeIcons.size(); i++) {
-            GameIconView icon = homeIcons.get(i);
-            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) icon.getLayoutParams();
-            lp.width = dp(iconDp);
-            lp.height = dp(iconDp);
-            icon.setLayoutParams(lp);
-            // Reading order, a little over a third of a second apart, so the grid ripples.
-            icon.setPhase(i * 0.41f);
+        // The pictures size themselves to the cell the grid produces. Their loops (and the drawn
+        // icons on cards without one) run on one clock, staggered in reading order a little over
+        // a third of a second apart, so the grid never turns over in unison.
+        for (int i = 0; i < homeFlipbooks.size(); i++) {
+            homeFlipbooks.get(i).setPhase(i * 0.41f);
         }
 
         LinearLayout.LayoutParams gridParams = new LinearLayout.LayoutParams(
@@ -1018,20 +1049,26 @@ public class MainActivity extends Activity
     }
 
     /**
-     * A grid card: animated icon, name, and the personal best underneath, with a NEW LOOK pill on
-     * cards whose game was redrawn. Tapping opens the game's popup (preview, what it measures,
-     * tasks, START); GAUGES still opens directly. {@code cardActions} keeps the bare action, so
-     * CONTINUE and the emulator automation still open the game with no popup in between.
+     * A grid card: a looping picture of the game filling the top ({@link GameFlipbookView}, the
+     * drawn icon where there is no clip), and the name and personal best on one line under it,
+     * with a NEW LOOK pill on cards whose game was redrawn. Tapping opens the game's popup
+     * (preview, what it measures, tasks, START); GAUGES still opens directly. {@code cardActions}
+     * keeps the bare action, so CONTINUE and the emulator automation still open the game with no
+     * popup in between.
      */
     private View gridCard(String title, GameIconView.Kind icon, int color, String pbKey,
                           String pbCaption, View.OnClickListener onTap) {
+        int surface = getColorCompat(R.color.surface);
         FrameLayout frame = new FrameLayout(this);
-        frame.setBackgroundColor(getColorCompat(R.color.surface));
+        GradientDrawable cardBack = new GradientDrawable();
+        cardBack.setColor(surface);
+        cardBack.setCornerRadius(dp(10));
+        frame.setBackground(cardBack);
         frame.setClickable(true);
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER);
-        card.setPadding(dp(6), dp(6), dp(6), dp(6));
+        card.setPadding(dp(5), dp(5), dp(5), dp(4));
         frame.addView(card, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         cardActions.put(title, onTap);
@@ -1047,39 +1084,61 @@ public class MainActivity extends Activity
                 launch.onClick(v);
             } else {
                 showGameInfo(title, launch);
+                // The pictures hold still under the popup, which plays its own clip.
+                GameFlipbookView.pauseUnder(gameInfoSheet);
             }
         });
 
-        GameIconView iconView = new GameIconView(this, icon, color);
-        card.addView(iconView, new LinearLayout.LayoutParams(dp(58), dp(58)));
-        homeIcons.add(iconView);
+        // The game itself, looping: as big as the card allows, the drawn icon where no clip exists.
+        GameFlipbookView picture = new GameFlipbookView(this, GameInfo.previewId(title), icon,
+                color, surface);
+        if ("SHUFFLE".equals(title)) {
+            picture.playMontage(SHUFFLE_TITLES);   // random games back to back, two loops each
+        }
+        card.addView(picture, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        homeIcons.add(picture.icon());
+        homeFlipbooks.add(picture);
 
+        // Name left, best right, on one line under the picture - read from the seat, so 15sp.
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setPadding(dp(3), dp(5), dp(3), 0);
         TextView t = new TextView(this);
         t.setText(title);
-        t.setTextSize(11f);
-        t.setLetterSpacing(0.06f);
+        t.setTextSize(15f);
+        t.setLetterSpacing(0.05f);
         t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setGravity(Gravity.CENTER);
         t.setTextColor(getColorCompat(R.color.text_primary));
-        t.setPadding(0, dp(5), 0, 0);
-        card.addView(t);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setIncludeFontPadding(false);
+        footer.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView pb = new TextView(this);
         pb.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        pb.setTextSize(11);
-        pb.setGravity(Gravity.CENTER);
+        pb.setTextSize(13);
+        pb.setGravity(Gravity.END);
         pb.setTextColor(color);
+        pb.setSingleLine(true);
+        pb.setIncludeFontPadding(false);
         pb.setTag(pbKey == null ? "" : pbKey + "|" + pbCaption);
-        card.addView(pb);
+        LinearLayout.LayoutParams pbParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pbParams.leftMargin = dp(6);
+        footer.addView(pb, pbParams);
         pbLabels.add(pb);
+        card.addView(footer, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         if (GameInfo.newLookVersion(title) != null) {
             TextView badge = GameInfoSheet.pill(this, "NEW LOOK", color, 13);
             FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                     Gravity.TOP | Gravity.END);
-            bp.topMargin = dp(8);
-            bp.rightMargin = dp(8);
+            bp.topMargin = dp(10);
+            bp.rightMargin = dp(10);
             frame.addView(badge, bp);
             newLookBadges.put(title, badge);
         }
@@ -1155,6 +1214,12 @@ public class MainActivity extends Activity
 
     /** A record as the card shows it ("482 m", "4 gates"), or null when there is none yet. */
     private String cardBestText(String key, String caption) {
+        if (key.equals("story.starship")) {
+            return StarshipGame.cardLine(personalBests);
+        }
+        if (key.equals("story.dungeon")) {
+            return DungeonGame.cardLine(personalBests);
+        }
         if (!personalBests.has(key)) {
             return null;
         }
@@ -1395,6 +1460,24 @@ public class MainActivity extends Activity
         });
         row.addView(dist);
         showGame(game, gameScreen("HEAD RACE", game, row));
+    }
+
+    private void openStarship() {
+        StarshipGame game = new StarshipGame(this, personalBests);
+        showGame(game, gameScreen("STARSHIP", game, null));
+        if (pendingChapter >= 0) {
+            game.debugJump(pendingChapter, pendingProgress);
+            pendingChapter = -1;
+        }
+    }
+
+    private void openDungeon() {
+        DungeonGame game = new DungeonGame(this, personalBests);
+        showGame(game, gameScreen("DUNGEON", game, null));
+        if (pendingChapter >= 0) {
+            game.debugJump(pendingChapter, pendingProgress);
+            pendingChapter = -1;
+        }
     }
 
     private void openCollector() {
@@ -2485,11 +2568,16 @@ public class MainActivity extends Activity
         }
         float metres = recorder == null ? 0f : recorder.metres();
         float seconds = recorder == null ? 0f : recorder.seconds();
+        // 3.29: the rower ended two sessions 15 s after starting them and then asked what END
+        // SESSION and HOME each do. Say it here, where the question comes up.
         new AlertDialog.Builder(this)
-                .setTitle("End this session?")
-                .setMessage(Math.round(metres) + " m  ·  " + PersonalBests.formatTime(seconds)
-                        + " rowing")
-                .setPositiveButton("End session", (d, w) -> endSession(true))
+                .setTitle("Finished rowing for now?")
+                .setMessage(String.format(Locale.US, "This session: %,d m in %s.\n\n"
+                                + "Ending it saves the whole session to HISTORY and resets the "
+                                + "clock.\n\nWant a different game instead? Tap KEEP ROWING, then "
+                                + "HOME - the session keeps running across every game you pick.",
+                        Math.round(metres), PersonalBests.formatTime(seconds)))
+                .setPositiveButton("End & save", (d, w) -> endSession(true))
                 .setNegativeButton("Keep rowing", (d, w) -> d.dismiss())
                 .show();
     }
@@ -2531,6 +2619,55 @@ public class MainActivity extends Activity
                 .show();
     }
 
+    /**
+     * The home screen's live session bar (3.29). Shown only while a session runs, so the home
+     * itself says that going home did not end anything - the question the rower actually asked.
+     */
+    private View buildSessionBanner() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(14), dp(6), dp(6), dp(6));
+        bar.setBackgroundColor(0xFF12302B);
+        TextView text = new TextView(this);
+        text.setTextSize(15);
+        text.setTypeface(Typeface.DEFAULT_BOLD);
+        text.setTextColor(getColorCompat(R.color.primary));
+        bar.addView(text, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView end = chip("■  END & SAVE");
+        end.setTextSize(14);
+        end.setTextColor(getColorCompat(R.color.warn));
+        end.setOnClickListener(v -> confirmEndSession());
+        bar.addView(end);
+        sessionBanner = bar;
+        sessionBannerText = text;
+        sessionBannerSecond = Integer.MIN_VALUE;
+        refreshSessionBanner();
+        return bar;
+    }
+
+    private void refreshSessionBanner() {
+        if (sessionBanner == null) {
+            return;
+        }
+        if (!sessionActive || recorder == null) {
+            sessionBanner.setVisibility(View.GONE);
+            sessionBannerSecond = Integer.MIN_VALUE;
+            return;
+        }
+        int second = (int) recorder.seconds();
+        if (second == sessionBannerSecond && sessionBanner.getVisibility() == View.VISIBLE) {
+            return;
+        }
+        sessionBannerSecond = second;
+        sessionBanner.setVisibility(View.VISIBLE);
+        int games = recorder.games().size();
+        sessionBannerText.setText(String.format(Locale.US,
+                "●  SESSION RUNNING   %s  ·  %,d m  ·  %d %s   —   pick any game, it keeps counting",
+                PersonalBests.formatTime(recorder.seconds()), Math.round(recorder.metres()),
+                games, games == 1 ? "game" : "games"));
+    }
+
     /** One session button, styled for the state it shows. */
     private TextView sessionChip() {
         TextView c = chip("");
@@ -2550,7 +2687,8 @@ public class MainActivity extends Activity
             return "▶  START SESSION";
         }
         float secs = recorder == null ? 0f : recorder.seconds();
-        return "■  END SESSION  " + PersonalBests.formatTime(secs);
+        // A status, not a command: "■ END SESSION" was being pressed to leave a game.
+        return "●  SESSION " + PersonalBests.formatTime(secs) + "  ·  END";
     }
 
     private void styleSessionChip(TextView c, String label) {
@@ -2571,6 +2709,8 @@ public class MainActivity extends Activity
         String label = sessionLabel();
         if (homeSessionChip != null) {
             styleSessionChip(homeSessionChip, label);
+            // While a session runs the home's session bar says it (and carries END & SAVE).
+            homeSessionChip.setVisibility(sessionActive ? View.GONE : View.VISIBLE);
         }
         if (gaugesSessionChip != null) {
             styleSessionChip(gaugesSessionChip, label);
@@ -2578,6 +2718,7 @@ public class MainActivity extends Activity
         if (gameSessionChip != null) {
             styleSessionChip(gameSessionChip, label);
         }
+        refreshSessionBanner();
     }
 
     /**
@@ -2902,8 +3043,10 @@ public class MainActivity extends Activity
                         "A session starts on your first stroke, or when you tap START SESSION, and it "
                                 + "runs across every game you play: one clock, one distance, one row in "
                                 + "HISTORY.\n\n"
-                                + "Tap END SESSION when you are done to see what you rowed. Leaving WAKE "
-                                + "ends it too, and so do ten minutes without a stroke."},
+                                + "HOME does not end it: go home, pick another game, and the clock and "
+                                + "distance carry on. The green bar on the home screen shows it running.\n\n"
+                                + "END & SAVE when you are done for the day. Leaving WAKE ends it too, and "
+                                + "so do ten minutes without a stroke."},
                 {"What your numbers mean",
                         String.format(Locale.US, "Split: time per 500 m - lower is faster. Yours is typically %s.\n"
                                         + "Stroke rate: strokes per minute - yours is about %d.\n"
@@ -3214,7 +3357,12 @@ public class MainActivity extends Activity
                     || key.equals("river.exp")
                     || key.equals("runner.bank") || key.equals("rocket.credits")
                     // 3.27: which NEW LOOK pills the rower has already opened.
-                    || key.startsWith("seen.")) {
+                    || key.startsWith("seen.")
+                    // 3.29: story campaigns keep their place; only best and runs are records.
+                    || (key.startsWith("starship.") && !key.equals("starship.best")
+                            && !key.equals("starship.runs"))
+                    || (key.startsWith("dungeon.") && !key.equals("dungeon.best")
+                            && !key.equals("dungeon.runs"))) {
                 continue;   // a recording or a calibration constant, not a record
             }
             Object raw = e.getValue();
@@ -3486,20 +3634,14 @@ public class MainActivity extends Activity
     }
 
     /**
-     * Coast Flight: a Cesium globe flown down the California coast, in this app.
-     *
-     * <p>It used to hand off to Chrome and read the laptop's event stream, which meant the data
-     * went tablet -> laptop -> browser to draw something the tablet already knew, and left the
-     * user stranded in a browser on a device with no app switcher. Now the globe is a WebView
-     * inside a normal game screen, fed straight from the coasted boat speed, and the laptop is
-     * only ever needed to hand over the Ion token once.
+     * Coast Flight: a bird flown down an invented coastline, drawn by its own WebGL world in a
+     * WebView inside a normal game screen (3.29). Fed straight from the coasted boat speed; nothing
+     * is fetched from the network and the laptop is not needed.
      */
     private void openCoastFlight() {
         if (coastFlight == null) {
             coastFlight = new CoastFlightGame(this, personalBests, this);
         }
-        // Cheap if it is already cached; the page reloads itself if a token lands late.
-        fetchIonToken();
         showGame(coastFlight, gameScreen("COAST FLIGHT", coastFlight, null, coastFlight.webView()));
         publishSimpleEvent("coast-flight-opened", true);
     }
@@ -3647,11 +3789,6 @@ public class MainActivity extends Activity
     }
 
     /* ---------- CoastFlightGame.Host ---------- */
-
-    @Override
-    public String ionToken() {
-        return getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(PREF_ION_TOKEN, "");
-    }
 
     @Override
     public void onFlightHome() {
@@ -3844,6 +3981,49 @@ public class MainActivity extends Activity
      * answered from the capture rather than by buying hardware first. Reading the adapter needs
      * only the normal BLUETOOTH permission; nothing is scanned, paired or connected.
      */
+    /**
+     * Every camera the tablet reports: facing, hardware level, sensor size, frame-rate ranges and
+     * whether it can find faces in hardware. Characteristics only - the camera is never opened.
+     */
+    private org.json.JSONArray describeCameras() {
+        org.json.JSONArray out = new org.json.JSONArray();
+        try {
+            android.hardware.camera2.CameraManager cm = (android.hardware.camera2.CameraManager)
+                    getSystemService(CAMERA_SERVICE);
+            if (cm == null) {
+                return out;
+            }
+            for (String id : cm.getCameraIdList()) {
+                android.hardware.camera2.CameraCharacteristics ch = cm.getCameraCharacteristics(id);
+                JSONObject cam = new JSONObject();
+                cam.put("id", id);
+                Integer facing = ch.get(android.hardware.camera2.CameraCharacteristics.LENS_FACING);
+                cam.put("facing", facing == null ? "?" : facing == 0 ? "front" : facing == 1 ? "back" : "external");
+                Integer level = ch.get(android.hardware.camera2.CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+                cam.put("hwLevel", level == null ? -1 : level);
+                android.util.Size px = ch.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
+                cam.put("sensor", px == null ? "?" : px.getWidth() + "x" + px.getHeight());
+                int[] faceModes = ch.get(android.hardware.camera2.CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES);
+                cam.put("faceModes", faceModes == null ? "" : java.util.Arrays.toString(faceModes));
+                Integer maxFaces = ch.get(android.hardware.camera2.CameraCharacteristics.STATISTICS_INFO_MAX_FACE_COUNT);
+                cam.put("maxFaces", maxFaces == null ? 0 : maxFaces);
+                android.util.Range<Integer>[] fps = ch.get(android.hardware.camera2.CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+                cam.put("fps", fps == null ? "" : java.util.Arrays.toString(fps));
+                out.put(cam);
+            }
+        } catch (Exception e) {
+            // A refusal (no camera service, a locked-down build) is itself the answer.
+            JSONObject err = new JSONObject();
+            try {
+                err.put("error", String.valueOf(e.getMessage()));
+            } catch (JSONException ignored) {
+                // nothing more to say
+            }
+            out.put(err);
+        }
+        return out;
+    }
+
     private void publishCapabilities() {
         try {
             JSONObject payload = new JSONObject();
@@ -3866,6 +4046,11 @@ public class MainActivity extends Activity
             payload.put("screenWidthPx", getResources().getDisplayMetrics().widthPixels);
             payload.put("screenHeightPx", getResources().getDisplayMetrics().heightPixels);
             payload.put("density", getResources().getDisplayMetrics().density);
+            // 3.29: is head-steering with the front camera possible at all? Reading a camera's
+            // characteristics needs no permission and opens nothing - no frame is captured.
+            payload.put("cameraFront", getPackageManager().hasSystemFeature(
+                    android.content.pm.PackageManager.FEATURE_CAMERA_FRONT));
+            payload.put("cameras", describeCameras());
             publishEvent("device-capabilities", payload, true);
             log("Bluetooth LE " + (le ? "supported" : "NOT supported")
                     + ", adapter " + (adapter != null ? (enabled ? "on" : "off") : "absent"));
@@ -3884,64 +4069,6 @@ public class MainActivity extends Activity
             return "gauges";
         }
         return "home";
-    }
-
-    /**
-     * Fetch the Cesium Ion token from the laptop and cache it.
-     *
-     * <p>The token is never compiled into the app: the laptop holds it in CESIUM_ION_TOKEN or
-     * server/cesium.local.json, and this caches it in app prefs so the maps keep working with the
-     * laptop off afterwards. Only its length is ever logged.
-     */
-    private void fetchIonToken() {
-        if (TextUtils.isEmpty(serverUrl)) {
-            return;
-        }
-        final String base = serverUrl;
-        new Thread(() -> {
-            HttpURLConnection connection = null;
-            try {
-                connection = (HttpURLConnection) new URL(base + "/api/cesium-token").openConnection();
-                connection.setConnectTimeout(2500);
-                connection.setReadTimeout(2500);
-                connection.setRequestProperty("Accept", "application/json");
-                if (connection.getResponseCode() != 200) {
-                    return;
-                }
-                BufferedReader reader = new BufferedReader(
-                        new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8));
-                StringBuilder body = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    body.append(line);
-                }
-                reader.close();
-                final String token = new JSONObject(body.toString()).optString("ionToken", "");
-                if (token.length() < 20) {
-                    return;
-                }
-                final String had = ionToken();
-                if (token.equals(had)) {
-                    return;
-                }
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                        .putString(PREF_ION_TOKEN, token).apply();
-                runOnUiThread(() -> {
-                    log("Cesium Ion token cached from the laptop (" + token.length() + " chars)");
-                    // Arrived while looking at the globe with no token: the map tiers are decided
-                    // at page load, so start it over to pick up satellite.
-                    if (coastFlight != null && currentGame == coastFlight && TextUtils.isEmpty(had)) {
-                        coastFlight.reloadPage();
-                    }
-                });
-            } catch (IOException | JSONException | RuntimeException e) {
-                // No token to be had; the flight falls back to OpenStreetMap and says so.
-            } finally {
-                if (connection != null) {
-                    connection.disconnect();
-                }
-            }
-        }, "ion-token").start();
     }
 
     private void openSkyline() {
@@ -4025,20 +4152,22 @@ public class MainActivity extends Activity
         header.setGravity(Gravity.CENTER_VERTICAL);
         TextView back = new TextView(this);
         back.setText("‹  HOME");
-        back.setTextSize(13);
+        back.setTextSize(19);
         back.setLetterSpacing(0.08f);
         back.setTypeface(Typeface.DEFAULT_BOLD);
-        back.setPadding(dp(4), dp(8), dp(14), dp(8));
+        back.setPadding(dp(6), dp(10), dp(20), dp(10));
         back.setTextColor(getColorCompat(R.color.text_secondary));
         back.setOnClickListener(v -> showHome());
         header.addView(back);
         TextView t = new TextView(this);
         t.setText(title);
-        t.setTextSize(15);
+        t.setTextSize(21);
+        t.setSingleLine(true);
         t.setLetterSpacing(0.14f);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setTextColor(getColorCompat(R.color.primary));
         header.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(pacificClock(22));
         gameClock = null;   // the stopwatch lives in the vitals strip now
         if (controls != null) {
             header.addView(controls);
@@ -4101,15 +4230,35 @@ public class MainActivity extends Activity
     private TextView chip(String text) {
         TextView c = new TextView(this);
         c.setText(text);
-        c.setTextSize(12);
+        // 12sp -> 16sp (3.29): every header button is read and hit from the seat, mid-row.
+        c.setTextSize(16);
         c.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        c.setPadding(dp(12), dp(6), dp(12), dp(6));
+        c.setPadding(dp(16), dp(11), dp(16), dp(11));
         c.setTextColor(getColorCompat(R.color.text_primary));
         c.setBackgroundColor(getColorCompat(R.color.surface_alt));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.leftMargin = dp(6);
+        params.leftMargin = dp(8);
         c.setLayoutParams(params);
+        return c;
+    }
+
+    /**
+     * The time in California at the top of every screen (3.29, the rower's ask: "a clock at the
+     * top, PST"). Pinned to America/Los_Angeles whatever the tablet's own zone is; 'zz' prints PST
+     * or PDT as the season says. TextClock ticks once a minute when the format has no seconds.
+     */
+    private TextView pacificClock(float sp) {
+        android.widget.TextClock c = new android.widget.TextClock(this);
+        c.setTimeZone("America/Los_Angeles");
+        c.setFormat12Hour("h:mm a zz");
+        c.setFormat24Hour("h:mm a zz");
+        c.setTextSize(sp);
+        c.setTypeface(Typeface.DEFAULT_BOLD);
+        c.setLetterSpacing(0.04f);
+        c.setTextColor(getColorCompat(R.color.text_primary));
+        c.setPadding(dp(16), dp(4), dp(16), dp(4));
+        c.setSingleLine(true);
         return c;
     }
 
@@ -4590,6 +4739,7 @@ public class MainActivity extends Activity
 
         header.addView(titles, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(pacificClock(22));
 
         gaugesSessionChip = sessionChip();
         header.addView(gaugesSessionChip);
@@ -4605,9 +4755,9 @@ public class MainActivity extends Activity
         stateChip = new TextView(this);
         stateChip.setText("WAITING");
         stateChip.setTypeface(Typeface.DEFAULT_BOLD);
-        stateChip.setTextSize(13);
+        stateChip.setTextSize(16);
         stateChip.setLetterSpacing(0.08f);
-        stateChip.setPadding(dp(14), dp(7), dp(14), dp(7));
+        stateChip.setPadding(dp(16), dp(11), dp(16), dp(11));
         stateChip.setTextColor(getColorCompat(R.color.text_faint));
         stateChip.setBackgroundColor(getColorCompat(R.color.surface));
         header.addView(stateChip);
@@ -4619,10 +4769,10 @@ public class MainActivity extends Activity
         exitIcon.setTextColor(getColorCompat(R.color.text_faint));
         exitIcon.setBackgroundColor(getColorCompat(R.color.surface));
         // Small target, but still big enough to hit with a sweaty hand mid-row.
-        exitIcon.setPadding(dp(12), dp(8), dp(12), dp(8));
+        exitIcon.setPadding(dp(16), dp(11), dp(16), dp(11));
         exitIcon.setContentDescription("Exit");
         exitIcon.setText("\u2039  HOME");
-        exitIcon.setTextSize(12);
+        exitIcon.setTextSize(17);
         exitIcon.setLetterSpacing(0.08f);
         exitIcon.setTypeface(Typeface.DEFAULT_BOLD);
         exitIcon.setOnClickListener(v -> showHome());
@@ -6117,8 +6267,10 @@ public class MainActivity extends Activity
         try {
             JSONObject payload = game.perfReport();
             if (payload != null) {
+                FrameStats.addTo(payload);
                 publishEvent("game-perf", payload, true);
             }
+            FrameStats.disarm();
         } catch (Exception e) {
             log("Frame timing not sent: " + e.getMessage());
         }
@@ -6259,7 +6411,6 @@ public class MainActivity extends Activity
                 runOnUiThread(() -> serverUrlInput.setText(discoveredUrl));
                 log("Found laptop dashboard at " + discoveredUrl);
                 publishSimpleEvent("laptop-discovered", true);
-                fetchIonToken();
                 runOnUiThread(this::publishCapabilities);
                 sendSnapshot("laptop-discovered", true);
             } catch (SocketTimeoutException e) {

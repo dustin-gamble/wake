@@ -20,8 +20,11 @@ OUT=app/src/main/assets/previews
 TMP=$(mktemp -d)
 mkdir -p "$OUT"
 
-# id | card title | seconds of demo rowing before recording
-CARDS="zone-row|ZONE ROW|28
+# id | card title | seconds of demo rowing before recording | extra am-start args (optional)
+# The story games open at a chosen chapter, or a fresh campaign would film its prologue card.
+CARDS="starship|STARSHIP|14|--ei chapter 0 --ef progress 0.35
+dungeon|DUNGEON|14|--ei chapter 0 --ef progress 0.35
+zone-row|ZONE ROW|28
 river|RIVER|30
 coach|COACH|30
 zombie-run|ZOMBIE RUN|30
@@ -35,18 +38,16 @@ mega-pull|MEGA PULL|30
 race|RACE|30
 crew-boat|CREW BOAT|30
 regatta|REGATTA|30
-daily-row|DAILY ROW|28
 night-grid|NIGHT GRID|30
 head-race|HEAD RACE|30
-tug-of-war|TUG OF WAR|30
-collector|COLLECTOR|30"
+tug-of-war|TUG OF WAR|30"
 
-echo "$CARDS" | while IFS='|' read -r ID TITLE DELAY; do
+echo "$CARDS" | while IFS='|' read -r ID TITLE DELAY EXTRA; do
   if [ $# -gt 0 ]; then
     case " $* " in *" $ID "*) ;; *) continue ;; esac
   fi
   $ADB shell am start -S -n $P/com.codex.waterrowerdiagnostic.MainActivity \
-    --ez demo true --es game "'$TITLE'" </dev/null >/dev/null 2>&1
+    --ez demo true --es game "'$TITLE'" $EXTRA </dev/null >/dev/null 2>&1
   sleep "$DELAY"
   $ADB shell screenrecord --time-limit 7 --bit-rate 12000000 /sdcard/preview.mp4 </dev/null >/dev/null 2>&1
   $ADB pull /sdcard/preview.mp4 "$TMP/$ID.mp4" </dev/null >/dev/null 2>&1
@@ -54,8 +55,9 @@ echo "$CARDS" | while IFS='|' read -r ID TITLE DELAY; do
   # connection banner there (the banner can show a LAN address). Every crop stops short of the
   # camera button on the right edge.
   case "$ID" in
-    gauges|zone-row) CROP="crop=1840:880:12:130" ;;
-    *)               CROP="crop=1840:830:12:192" ;;
+    # 3.29: the header grew 13 px (bigger buttons and the clock), so everything moved down.
+    gauges|zone-row) CROP="crop=1840:870:12:143" ;;
+    *)               CROP="crop=1840:810:12:206" ;;
   esac
   ffmpeg -nostdin -loglevel error -y -ss 0.6 -t 6 -i "$TMP/$ID.mp4" \
     -vf "$CROP,scale=720:-2:flags=lanczos,fps=30,format=yuv420p" \

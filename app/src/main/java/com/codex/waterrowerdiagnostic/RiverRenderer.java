@@ -1,10 +1,12 @@
 package com.codex.waterrowerdiagnostic;
 
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 
@@ -16,24 +18,41 @@ import android.graphics.Shader;
  *   <li><b>Water streams at the boat's true speed.</b> Every surface feature - swell, ripple dashes,
  *   glints, cat's-paw gusts, fish rings - is anchored to the water and scrolls by exactly
  *   {@code metresPerSecond x pixelsPerMetre}, the same rate as the buoys and boards, so the river and
- *   the course agree. The old ripple rows used a depth "parallax" (0.35-1.2x) the course did not
- *   share, which is part of why the water never read as water going past. Ripples grow and shrink
- *   in place (a living surface) and stretch into streaks the harder you row.</li>
- *   <li><b>Wakes are foam, not lines.</b> Each wake arm is a chain of foam blobs anchored to the
- *   water, so they stream back at the boat's speed, widen and break up into clumps with distance,
- *   and fade. Stern turbulence churns behind the transom and boils harder on the drive.</li>
+ *   the course agree.</li>
+ *   <li><b>Wakes are foam, not lines.</b> A soft fan, two tapered arms, a sparse scatter of flecks
+ *   anchored to the water, and churn behind the transom that boils harder on the drive.</li>
  *   <li><b>Boats remember their own stroke.</b> drawBoat is called for several boats a frame with no
  *   id, so each is matched to a small slot by colour, length and position. A slot knows whether its
- *   stroke phase is rising (drive) or falling (recovery) - which the phase alone cannot say - so
- *   blades bite only on the drive (they used to be squared and puddling on the recovery too, i.e.
- *   backing down), feather and lift clear of the water on the recovery, splash at the catch, and
- *   leave a pair of spinning puddles behind at every finish that drift astern with the water and
- *   decay.</li>
- *   <li><b>The sculler rows.</b> Drawn in a three-quarter view rising out of the hull: knees come up
- *   at the catch and flatten through the drive, the seat slides, the back swings from forward lean
- *   to layback, elbows flare at the finish - legs, then back, then arms on the drive and the reverse
- *   on the recovery, all from {@code strokePhase}. The bow lifts and the bow wave kicks on the drive.</li>
+ *   stroke phase is rising (drive) or falling (recovery), so blades bite only on the drive, feather
+ *   and lift clear on the recovery, splash at the catch, and leave spinning puddles at the finish.</li>
+ *   <li><b>The sculler rows.</b> Legs, then back, then arms on the drive and the reverse on the
+ *   recovery, all from {@code strokePhase}. The bow lifts and the bow wave kicks on the drive.</li>
  * </ul>
+ *
+ * <p><b>3.29.0 performance pass - same picture, a fraction of the GPU work.</b> Head Race measured
+ * 13 fps on the tablet with render() itself at 4 ms: the cost was the RenderThread and the GPU, and
+ * almost all of it was here. Skia turns every antialiased {@code drawLines} segment wider than a pixel
+ * into its own path, and a sloped round-capped stroke into a CPU-tessellated convex path, so the water
+ * alone was ~1,500 ops (~700 of them tessellated swell segments) and each boat ~25 more paths.
+ * <ul>
+ *   <li><b>Water is baked.</b> Each swell row is one strip texture several waves long; the ripple field
+ *   is one seamless texture {@link #ripplePeriod} wide, baked at three stretches (rest, paddling,
+ *   rowing) with a short cross-fade between them. Both are blitted at the water's scroll offset, so
+ *   they still move at exactly the boat's speed. Cat's paws and glints go out as non-antialiased
+ *   hairlines, one GL line batch per pass. About 17 ops instead of ~1,500.</li>
+ *   <li><b>Boats are sprites.</b> Per (colour, ghost) one atlas holds the contact shadow, the hull
+ *   (fill, shade, deck, splash box, gunwale, outline), the cockpit and riggers, the blade in five
+ *   squarings plus its shadow, and the sculler in {@code poses} stroke positions (body, and the near
+ *   arm that goes over the near oar). Ghosts are baked with every part at the ghost alpha into a
+ *   transparent atlas and drawn opaque, which is exactly the same result as drawing the parts
+ *   translucent one by one. Shafts and the blade's bite are drawn from tiny shared masks, so a boat
+ *   stays cheap under Race's tilted, squashed camera too. About 15 bitmap draws per boat, no paths.</li>
+ *   <li><b>Wakes and puddles</b> come from shared baked sprites (the fan and both arms in one; each
+ *   puddle side - hollow, turning arm and lit rim - in one cell of a 24-angle sheet).</li>
+ * </ul>
+ * Everything is baked on first use (one boat atlas per frame at most, the rest drawn live meanwhile)
+ * and re-baked only when a boat's size moves well outside its atlas. If a bitmap cannot be allocated
+ * the original live drawing is used, so nothing can go missing.
  *
  * <p>Contract kept: method signatures, the hull's length and beam for a given {@code length}, the oar
  * geometry (PaceBoatGame replicates it in tipX/tipY for its label no-write zones and splashes), blade
@@ -41,8 +60,8 @@ import android.graphics.Shader;
  * rises at most ~0.23 length above the waterline, inside the oar sweep's own span.
  *
  * <p>Nothing here allocates per frame: gradients are cached, paths are built once in unit space and
- * placed with canvas transforms, and every batch of dashes or foam goes out through preallocated
- * {@code drawLines} / {@code drawPoints} buffers.
+ * placed with canvas transforms, batches go out through preallocated buffers, and bitmaps are made
+ * only when something is baked.
  */
 final class RiverRenderer {
 
@@ -62,9 +81,17 @@ final class RiverRenderer {
     private final Paint bladePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint wakePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rowerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** Baked ARGB sprites: bilinear, colour from the texture, strength from the paint's alpha. */
+    private final Paint spritePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    /** Baked ALPHA_8 masks: bilinear, colour and alpha from the paint. */
+    private final Paint maskPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    /** Width-0, non-antialiased: a whole drawLines batch goes to the GPU as one line list. */
+    private final Paint hairPaint = new Paint();
     private final Path hull = new Path();
     private final Path gunwale = new Path();
     private final RectF rect = new RectF();
+    private final Rect src = new Rect();
+    private final RectF dst = new RectF();
     /**
      * Fills drawn in unit space under a canvas translate+scale, so the paths and the shade are
      * built once and never touched again: x is in half-lengths (bow at +1), y in beams.
@@ -91,6 +118,8 @@ final class RiverRenderer {
     private float waterShaderBottom = Float.NaN;
     /** Reused for every batch of dashes; grown only when the view gets wider. */
     private float[] lines = new float[0];
+    /** Hairline batches: the dashes repeated one pixel apart, as many rows as the stroke was wide. */
+    private float[] hairBuf = new float[0];
     /** Glints in three brightness buckets, so they go out in three calls. */
     private static final int GLINTS = 64;
     private final float[][] glintLines = new float[3][GLINTS * 4];
@@ -163,6 +192,116 @@ final class RiverRenderer {
     private final int[] foamN = new int[4];
     private final float[] dropPts = new float[64];
 
+    // ---- Baked water (3.29.0).
+    /** Baked water is half resolution along x: the features are horizontal and soft-ended. */
+    private static final float TEX_X = 0.5f;
+    private static final int SWELL_ROWS = 5;
+    /** Ripple stretch levels: at rest, paddling, rowing (the live field ran 1.0 to 1.9). */
+    private static final float[] RIPPLE_STRETCH = {1f, 1.4f, 1.8f};
+    private static final float RIPPLE_FADE_S = 0.6f;
+    private final Bitmap[] swellTex = new Bitmap[SWELL_ROWS];
+    private final float[] swellWave = new float[SWELL_ROWS];
+    /** Row line below the water's top, px. */
+    private final float[] swellRowY = new float[SWELL_ROWS];
+    /** Strip top relative to the row line, px. */
+    private final float[] swellTop = new float[SWELL_ROWS];
+    /** Strip width on screen, px. */
+    private final float[] swellW = new float[SWELL_ROWS];
+    private final Bitmap[] rippleTex = new Bitmap[RIPPLE_STRETCH.length];
+    /** The ripple texture repeats every this many px of water; a multiple of every row's spacing. */
+    private float ripplePeriod;
+    private float bakedSpan = -1f;
+    private float bakedWidth = -1f;
+    private boolean waterBakeFailed;
+    private int rippleLevel = -1;
+    private int rippleFrom = -1;
+    private float rippleFade = 1f;
+    private float rippleFadeClock;
+
+    // ---- Shared boat sprites (3.29.0): masks for oar shafts and the blade's bite, the wake, puddles.
+    private static final int BAR_W = 64;
+    private static final int BAR_H = 8;
+    private static final float BAR_CORE_X = 62f;
+    private static final float BAR_CORE_Y = 4f;
+    private static final int CAP_W = 44;
+    private static final int CAP_H = 20;
+    private static final float CAP_CORE_X = 40f;
+    private static final float CAP_CORE_Y = 16f;
+    private static final int WAKE_TW = 256;
+    private static final int WAKE_TH = 136;
+    private static final float WAKE_Y = 3.2f;
+    private static final float[] PUD_Q = {0.5f, 0.9f, 1.5f};
+    private static final int PUD_ANGLES = 24;
+    private boolean sharedTried;
+    private Bitmap barTex;
+    private Bitmap capTex;
+    private Bitmap wakeTex;
+    private Bitmap pudTex;
+    private float pudBeam;
+    private final int[] pudCellY = new int[PUD_Q.length];
+    private final int[] pudCellW = new int[PUD_Q.length];
+    private final int[] pudCellH = new int[PUD_Q.length];
+    private final float[] pudLx = new float[PUD_Q.length];
+    private final float[] pudLy = new float[PUD_Q.length];
+
+    // ---- Per-boat atlases (3.29.0).
+    private static final int SETS = 10;
+    private static final int C_SHADOW = 0;
+    private static final int C_HULL = 1;
+    private static final int C_DECK = 2;
+    private static final int C_BLADE = 3;
+    private static final int BLADE_VARIANTS = 5;
+    private static final int C_BSHADOW = C_BLADE + BLADE_VARIANTS;
+    private static final int C_POSE = C_BSHADOW + 1;
+    private static final int POSES = 28;
+
+    /** One boat's sprites at one size: every cell is drawn at its anchor, scaled by length / ref. */
+    private static final class BoatSet {
+        int color;
+        boolean ghost;
+        float ref;
+        int poses;
+        int lastFrame;
+        Bitmap atlas;
+        /** x, y, w, h per cell, atlas px. */
+        int[] cell;
+        /** The cell's top-left relative to its anchor, ref px. */
+        float[] local;
+    }
+
+    private final BoatSet[] sets = new BoatSet[SETS];
+    private int bakesThisFrame;
+    private boolean spritesFailed;
+    private final RectF bodyB = new RectF();
+    private final RectF armB = new RectF();
+
+    // ---- The pose at one stroke phase, relative to the rigger (x) and the waterline (y). Set by pose().
+    private float pUx;
+    private float pUy;
+    private float pShaft;
+    private float pInboard;
+    private float pArms;
+    private float pFeetX;
+    private float pHipX;
+    private float pHipZ;
+    private float pKneeX;
+    private float pKneeZ;
+    private float pSinL;
+    private float pCosL;
+    private float pLeanDeg;
+    private float pShX;
+    private float pShZ;
+    private float pHeadR;
+    private float pHeadX;
+    private float pHeadZ;
+    // ---- One arm's joints, set by armJoints().
+    private float aSx;
+    private float aSy;
+    private float aEx;
+    private float aEy;
+    private float aHx;
+    private float aHy;
+
     RiverRenderer(float density) {
         this.density = density;
         this.ppm = 20f * density;
@@ -171,6 +310,8 @@ final class RiverRenderer {
         ripplePaint.setColor(Color.parseColor("#2A4A6B"));
         glintPaint.setStyle(Paint.Style.STROKE);
         glintPaint.setStrokeCap(Paint.Cap.ROUND);
+        hairPaint.setStyle(Paint.Style.STROKE);
+        hairPaint.setStrokeWidth(0f);
         hullPaint.setStyle(Paint.Style.FILL);
         shadePaint.setStyle(Paint.Style.FILL);
         hullEdge.setStyle(Paint.Style.STROKE);
@@ -259,6 +400,12 @@ final class RiverRenderer {
         return v * v * (3f - 2f * v);
     }
 
+    /** {@code v} modulo {@code p} into [0, p), for negative values too. */
+    private static double wrap(double v, double p) {
+        double m = v % p;
+        return m < 0 ? m + p : m;
+    }
+
     /** Linear blend of two opaque colours; {@code t} 0 gives {@code a}. Keeps a's alpha. */
     private static int mix(int a, int b, float t) {
         int ar = (a >> 16) & 0xFF, ag = (a >> 8) & 0xFF, ab = a & 0xFF;
@@ -292,6 +439,7 @@ final class RiverRenderer {
     void advance(float metresPerSecond, float dt, float pixelsPerMetre) {
         scroll += metresPerSecond * dt * pixelsPerMetre;
         frame++;
+        bakesThisFrame = 0;
         if (pixelsPerMetre > 0f) {
             ppm = pixelsPerMetre;
         }
@@ -359,19 +507,240 @@ final class RiverRenderer {
         waterPaint.setShader(null);
 
         float effort = clamp01(speedSmoothed / 4f);
-        drawSwell(c, top, span, width);
-        drawRippleField(c, top, span, width, effort);
+        if (!drawBakedWater(c, top, span, width, effort)) {
+            drawSwell(c, top, span, width);
+            drawRippleField(c, top, span, width, effort);
+        }
         drawCatsPaws(c, top, span, width);
         drawRings(c, top, span, width);
         drawGlints(c, top, span, width, effort);
     }
 
     /**
+     * Swell strips and the ripple texture, blitted at the water's scroll. Returns false (and the
+     * caller draws them live) if the textures could not be made.
+     */
+    private boolean drawBakedWater(Canvas c, float top, float span, float width, float effort) {
+        if (waterBakeFailed) {
+            return false;
+        }
+        try {
+            if (span != bakedSpan || width != bakedWidth) {
+                bakedSpan = span;
+                bakedWidth = width;
+                for (int i = 0; i < rippleTex.length; i++) {
+                    rippleTex[i] = null;
+                }
+                rippleLevel = -1;
+                rippleFrom = -1;
+                // An even number of px so the half-resolution texture maps exactly.
+                ripplePeriod = Math.round(dp(1024f)) / TEX_X;
+                bakeSwell(span, width);
+            }
+            int want = rippleLevelFor(effort, rippleLevel);
+            if (rippleTex[want] == null) {
+                rippleTex[want] = bakeRipples(span, RIPPLE_STRETCH[want]);
+            }
+            if (rippleLevel < 0) {
+                rippleLevel = want;
+                rippleFade = 1f;
+            } else if (want != rippleLevel) {
+                // Fade out whichever was more visible, so a change mid-fade does not jump.
+                rippleFrom = rippleFade >= 0.5f || rippleFrom < 0 ? rippleLevel : rippleFrom;
+                rippleLevel = want;
+                rippleFade = 0f;
+            }
+            float step = clock - rippleFadeClock;
+            rippleFadeClock = clock;
+            if (rippleFade < 1f && step > 0f && step < 1f) {
+                rippleFade = Math.min(1f, rippleFade + step / RIPPLE_FADE_S);
+            }
+        } catch (OutOfMemoryError | RuntimeException e) {
+            waterBakeFailed = true;
+            for (int i = 0; i < SWELL_ROWS; i++) {
+                swellTex[i] = null;
+            }
+            for (int i = 0; i < rippleTex.length; i++) {
+                rippleTex[i] = null;
+            }
+            return false;
+        }
+
+        // Swell, under the ripples as before.
+        for (int row = 0; row < SWELL_ROWS; row++) {
+            Bitmap bm = swellTex[row];
+            float wave = swellWave[row];
+            float x0 = (float) -wrap(scroll - clock * 0.55 * wave / TWO_PI, wave);
+            float y = top + swellRowY[row] + swellTop[row];
+            dst.set(x0, y, x0 + swellW[row], y + bm.getHeight());
+            c.drawBitmap(bm, null, dst, spritePaint);
+        }
+        float x0 = (float) -wrap(scroll, ripplePeriod);
+        Bitmap from = rippleFrom >= 0 ? rippleTex[rippleFrom] : null;
+        if (rippleFade < 1f && from != null) {
+            tile(c, from, x0, top, width, Math.round(255 * (1f - rippleFade)));
+            tile(c, rippleTex[rippleLevel], x0, top, width, Math.round(255 * rippleFade));
+        } else {
+            tile(c, rippleTex[rippleLevel], x0, top, width, 255);
+        }
+        return true;
+    }
+
+    /** Which ripple stretch to show, with a little hysteresis so it does not flicker at a boundary. */
+    private static int rippleLevelFor(float effort, int current) {
+        float st = 1f + 0.9f * effort;
+        int want = st < 1.2f ? 0 : st < 1.6f ? 1 : 2;
+        if (current >= 0 && want != current) {
+            float lo = current == 0 ? -9f : current == 1 ? 1.2f : 1.6f;
+            float hi = current == 0 ? 1.2f : current == 1 ? 1.6f : 9f;
+            if (st > lo - 0.04f && st < hi + 0.04f) {
+                return current;
+            }
+        }
+        return want;
+    }
+
+    private void tile(Canvas c, Bitmap tex, float x0, float top, float width, int alpha) {
+        if (alpha <= 0) {
+            return;
+        }
+        spritePaint.setAlpha(alpha);
+        float h = tex.getHeight();
+        for (float x = x0; x < width; x += ripplePeriod) {
+            dst.set(x, top, x + ripplePeriod, top + h);
+            c.drawBitmap(tex, null, dst, spritePaint);
+        }
+        spritePaint.setAlpha(255);
+    }
+
+    /**
+     * Each swell row as a strip several waves long: the same segments and two passes as the live
+     * swell, laid out in water space so the strip only has to be slid along.
+     */
+    private void bakeSwell(float span, float width) {
+        Canvas bc = new Canvas();
+        for (int row = 0; row < SWELL_ROWS; row++) {
+            float depth = (row + 0.5f) / SWELL_ROWS;
+            float wave = dp(150f) + depth * dp(280f);
+            float amp = dp(2f) + depth * dp(5f);
+            float step = dp(18f) + depth * dp(10f);
+            float thick = dp(5f) + depth * dp(10f);
+            float drop = thick * 0.75f + amp * 0.5f;
+            int k = (int) Math.ceil((width + wave) / wave);
+            int m = Math.max(4, Math.round(wave / step));
+            float seg = wave / m;
+            float yTop = -amp - thick * 0.5f - 2f;
+            float yBot = amp + thick * 0.5f + drop + 2f;
+            int tw = (int) Math.ceil(k * wave * TEX_X) + 2;
+            int th = (int) Math.ceil(yBot - yTop);
+            Bitmap bm = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
+            bc.setBitmap(bm);
+            bc.save();
+            bc.scale(TEX_X, 1f);
+            bc.translate(0f, -yTop);
+            int segs = k * m + 1;
+            ensureLines(segs * 4);
+            int n = 0;
+            for (int i = 0; i < segs; i++) {
+                float xa = i * seg;
+                float xb = (i + 1) * seg;
+                lines[n++] = xa;
+                lines[n++] = (float) Math.sin(xa / wave * TWO_PI) * amp;
+                lines[n++] = xb;
+                lines[n++] = (float) Math.sin(xb / wave * TWO_PI) * amp;
+            }
+            ripplePaint.setStrokeWidth(thick);
+            ripplePaint.setColor(0xFF3E6F98);
+            ripplePaint.setAlpha(Math.round(16 + 22 * depth));
+            bc.drawLines(lines, 0, n, ripplePaint);
+            bc.translate(0f, drop);
+            ripplePaint.setColor(0xFF020B15);
+            ripplePaint.setAlpha(Math.round(26 + 34 * depth));
+            bc.drawLines(lines, 0, n, ripplePaint);
+            bc.restore();
+            swellTex[row] = bm;
+            swellWave[row] = wave;
+            swellRowY[row] = span * (float) Math.pow(depth, 1.25);
+            swellTop[row] = yTop;
+            swellW[row] = tw / TEX_X;
+        }
+        bc.setBitmap(null);
+    }
+
+    /**
+     * The ripple field as one seamless texture {@link #ripplePeriod} wide: the live field's rows,
+     * buckets, tones and trough offset, with each row's spacing rounded so a whole number of dashes
+     * fits the period and the dash hashes wrapping with it. Breathing is frozen at one moment.
+     */
+    private Bitmap bakeRipples(float span, float stretch) {
+        float period = ripplePeriod;
+        int tw = Math.round(period * TEX_X);
+        int th = Math.max(1, (int) Math.ceil(span));
+        Bitmap bm = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
+        Canvas bc = new Canvas(bm);
+        bc.scale(TEX_X, 1f);
+        final int rows = 14;
+        final int buckets = 4;
+        int perRow = (int) (period / dp(44f)) + 4;
+        ensureLines(((rows + buckets - 1) / buckets) * perRow * 4);
+        for (int b = 0; b < buckets; b++) {
+            int r0 = b * rows / buckets;
+            int r1 = (b + 1) * rows / buckets;
+            float dMid = ((r0 + r1) * 0.5f) / rows;
+            int n = 0;
+            for (int r = r0; r < r1; r++) {
+                float depth = (r + 0.5f) / rows;
+                float y = span * (0.02f + 0.96f * (float) Math.pow(depth, 1.25));
+                int count = Math.max(1, Math.round(period / (dp(44f) + depth * dp(118f))));
+                float sp = period / count;
+                float baseLen = dp(9f) + depth * dp(42f);
+                // idx -1 is the last dash again, so one crossing the seam shows on both sides.
+                for (int idx = -1; idx < count; idx++) {
+                    int wi = idx < 0 ? count - 1 : idx;
+                    int key = wi * 92821 + r * 7919;
+                    float h1 = hash01(key);
+                    float h2 = hash01(key + 1);
+                    float h3 = hash01(key + 2);
+                    float life = (float) Math.sin(h3 * TWO_PI);
+                    if (life < -0.3f) {
+                        continue;
+                    }
+                    float grow = (life + 0.3f) / 1.3f;
+                    float len = baseLen * (0.45f + 0.55f * h2) * (0.25f + 0.75f * grow) * stretch;
+                    float x = idx * sp + h1 * sp * 0.7f;
+                    float yy = y + (h3 - 0.5f) * sp * 0.1f
+                            + (float) Math.sin(wi * 0.7f) * dp(0.6f + 1.4f * depth);
+                    lines[n++] = x;
+                    lines[n++] = yy;
+                    lines[n++] = x + len;
+                    lines[n++] = yy;
+                }
+            }
+            if (n == 0) {
+                continue;
+            }
+            float sw = dp(1.3f) + dMid * dp(1.9f);
+            bc.save();
+            bc.translate(dp(1f), dp(1.5f) + dMid * dp(2.5f));
+            ripplePaint.setStrokeWidth(sw * 1.15f);
+            ripplePaint.setColor(0xFF020C18);
+            ripplePaint.setAlpha(Math.round(70 + 70 * dMid));
+            bc.drawLines(lines, 0, n, ripplePaint);
+            bc.restore();
+            ripplePaint.setStrokeWidth(sw);
+            ripplePaint.setColor(0xFF86B9DE);
+            ripplePaint.setAlpha(Math.round(55 + 85 * dMid));
+            bc.drawLines(lines, 0, n, ripplePaint);
+        }
+        return bm;
+    }
+
+    /**
      * Long, soft swell: broad translucent rolls in perspective, lit on the sky side and shadowed
-     * under, anchored to the water so they stream past at the boat's speed.
+     * under, anchored to the water so they stream past at the boat's speed. Live fallback.
      */
     private void drawSwell(Canvas c, float top, float span, float width) {
-        int rows = 5;
+        int rows = SWELL_ROWS;
         for (int row = 0; row < rows; row++) {
             float depth = (row + 0.5f) / rows;
             float y0 = top + span * (float) Math.pow(depth, 1.25);
@@ -410,9 +779,8 @@ final class RiverRenderer {
 
     /**
      * The main texture: ripple facets in perspective - a bright crest dash over a dark trough -
-     * each anchored to the water. Each one swells and shrinks on its own slow beat, so the surface
-     * looks alive at rest, and they stretch into streaks with speed. Four depth buckets, two tones:
-     * eight drawLines calls for ~400 dashes.
+     * each anchored to the water, swelling and shrinking on its own slow beat and stretching into
+     * streaks with speed. Live fallback for when the baked texture could not be made.
      */
     private void drawRippleField(Canvas c, float top, float span, float width, float effort) {
         final int rows = 14;
@@ -456,7 +824,6 @@ final class RiverRenderer {
                 continue;
             }
             float sw = dp(1.3f) + dMid * dp(1.9f);
-            // Trough first, under and a little below the crest: the side turned from the sky.
             c.save();
             c.translate(dp(1f), dp(1.5f) + dMid * dp(2.5f));
             ripplePaint.setStrokeWidth(sw * 1.15f);
@@ -469,6 +836,36 @@ final class RiverRenderer {
             ripplePaint.setAlpha(Math.round(55 + 85 * dMid));
             c.drawLines(lines, 0, n, ripplePaint);
         }
+    }
+
+    /**
+     * Draws {@code n} floats of horizontal dashes as non-antialiased hairlines, repeated one pixel
+     * apart for as many rows as {@code widthPx} was wide, with the alpha carrying the remainder so
+     * the coverage matches the antialiased stroke it replaces. One GL line batch for the lot.
+     */
+    private void hairLines(Canvas c, float[] pts, int n, float yShift, float widthPx, int colour, int alpha) {
+        if (n == 0) {
+            return;
+        }
+        int rows = Math.max(1, Math.round(widthPx));
+        int a = Math.min(255, Math.round(alpha * widthPx / rows));
+        int need = n * rows;
+        if (hairBuf.length < need) {
+            hairBuf = new float[need + 64];   // only when a batch grows, never per frame
+        }
+        int o = 0;
+        for (int j = 0; j < rows; j++) {
+            float dy = yShift + j - (rows - 1) * 0.5f;
+            for (int i = 0; i + 3 < n; i += 4) {
+                hairBuf[o++] = pts[i];
+                hairBuf[o++] = pts[i + 1] + dy;
+                hairBuf[o++] = pts[i + 2];
+                hairBuf[o++] = pts[i + 3] + dy;
+            }
+        }
+        hairPaint.setColor(colour);
+        hairPaint.setAlpha(a);
+        c.drawLines(hairBuf, 0, o, hairPaint);
     }
 
     /** Gusts: a patch of fine dark ripples that blooms, drifts with the wind and dies away. */
@@ -508,17 +905,8 @@ final class RiverRenderer {
         if (n == 0) {
             return;
         }
-        ripplePaint.setStrokeWidth(dp(1.6f));
-        ripplePaint.setColor(0xFF04121F);
-        ripplePaint.setAlpha(130);
-        c.drawLines(lines, 0, n, ripplePaint);
-        c.save();
-        c.translate(0f, -dp(1.4f));
-        ripplePaint.setStrokeWidth(dp(1.1f));
-        ripplePaint.setColor(0xFFA9D3F2);
-        ripplePaint.setAlpha(70);
-        c.drawLines(lines, 0, n, ripplePaint);
-        c.restore();
+        hairLines(c, lines, n, 0f, dp(1.6f), 0xFF04121F, 130);
+        hairLines(c, lines, n, -dp(1.4f), dp(1.1f), 0xFFA9D3F2, 70);
     }
 
     /** Rings where a fish rose, carried downstream with the water. */
@@ -582,16 +970,11 @@ final class RiverRenderer {
                 flarePts[flares++] = y;
             }
         }
-        glintPaint.setColor(0xFFF2FAFF);
         for (int b = 0; b < 3; b++) {
-            if (glintN[b] == 0) {
-                continue;
-            }
-            glintPaint.setStrokeWidth(dp(1.4f) + b * dp(0.5f));
-            glintPaint.setAlpha(90 + 70 * b);
-            c.drawLines(glintLines[b], 0, glintN[b], glintPaint);
+            hairLines(c, glintLines[b], glintN[b], 0f, dp(1.4f) + b * dp(0.5f), 0xFFF2FAFF, 90 + 70 * b);
         }
         if (flares > 0) {
+            glintPaint.setColor(0xFFF2FAFF);
             glintPaint.setStrokeWidth(dp(3.6f));
             glintPaint.setAlpha(220);
             c.drawPoints(flarePts, 0, flares, glintPaint);
@@ -770,17 +1153,19 @@ final class RiverRenderer {
         float drivePulse = drive ? (float) Math.sin(Math.PI * s) : 0f;
         double dist = slotDist[slot];
 
-        buildHull(cx, cy, half, beam);
+        ensureShared();
+        BoatSet set = setFor(color, length, ghost);
+        float k = set != null ? length / set.ref : 1f;
 
         // ---- Water level: shadow, wake, puddles, bow wave.
         // Contact shadow on the water, cast away from the sky; it opens up as the bow lifts.
-        hullPaint.setColor(0xFF020A12);
-        hullPaint.setAlpha(ghost ? 38 : 85);
-        c.save();
-        c.translate(cx + beam * 0.3f, cy + beam * (0.7f + 0.35f * drivePulse));
-        c.scale(half, beam);
-        c.drawPath(unitHull, hullPaint);
-        c.restore();
+        float shX = cx + beam * 0.3f;
+        float shY = cy + beam * (0.7f + 0.35f * drivePulse);
+        if (set != null) {
+            drawCell(c, set, C_SHADOW, shX, shY, k);
+        } else {
+            paintShadow(c, shX, shY, half, beam, ghost ? 38 : 85);
+        }
 
         if (!gameDrawsWakes) {
             drawWake(c, slot, cx, cy, length, half, beam, speed, alpha, drivePulse, dist);
@@ -791,12 +1176,136 @@ final class RiverRenderer {
         // ---- Hull, pitched a touch bow-up on the drive about the stern.
         c.save();
         c.rotate(-1.4f * drivePulse, cx - half * 0.8f, cy);
+        if (set != null) {
+            drawCell(c, set, C_HULL, cx, cy, k);
+        } else {
+            paintHull(c, cx, cy, half, beam, opaque, alpha);
+        }
+        c.restore();
+
+        // ---- Oar geometry (unchanged: PaceBoatGame.tipX/tipY replicate it). +x toward the bow,
+        // blade bow-side at the catch and swept to the stern through the drive.
+        float riggerX = cx - half * 0.05f;
+        pose(s, length);
+
+        // Blade state from the slot: buried and square on the drive; on the recovery it feathers
+        // straight after the finish, lifts clear, and squares again just before the catch.
+        boolean inWater = drive && s > 0.02f && s < 0.985f;
+        float square;
+        float lift;
+        if (inWater) {
+            square = 1f;
+            lift = 0f;
+        } else if (rest) {
+            square = 0f;
+            lift = 0f;
+        } else {
+            square = Math.max(clamp01((0.26f - s) / 0.16f), clamp01((s - 0.94f) / 0.05f));
+            lift = clamp01((0.985f - s) / 0.1f) * clamp01((s - 0.03f) / 0.12f);
+        }
+        float liftPx = lift * length * 0.024f;
+
+        // Cockpit opening under the sculler, and both riggers (nothing drawn between them and the
+        // near oar reaches their pixels, so drawing the near one here is identical).
+        if (set != null) {
+            drawCell(c, set, C_DECK, riggerX, cy, k);
+        } else {
+            paintDeck(c, riggerX, cy, beam, opaque, alpha);
+        }
+
+        // The far oar (top of the screen) goes under the sculler, the near one over.
+        drawOar(c, set, k, -1, cy, riggerX, beam, s, inWater, square, liftPx, opaque, alpha);
+        int pi = set != null ? Math.round(s * (set.poses - 1)) : 0;
+        if (set != null) {
+            drawCell(c, set, C_POSE + pi, riggerX, cy, k);
+        } else {
+            paintBody(c, riggerX, cy, length, beam, opaque, alpha);
+        }
+        drawOar(c, set, k, 1, cy, riggerX, beam, s, inWater, square, liftPx, opaque, alpha);
+        if (set != null) {
+            drawCell(c, set, C_POSE + set.poses + pi, riggerX, cy, k);
+        } else {
+            paintArm(c, 1, riggerX, cy, beam, length, alpha);
+        }
+
+        if (!gameDrawsWakes) {
+            drawCatchSplash(c, slot, cx, cy, length, beam, alpha, dist);
+        }
+    }
+
+    /**
+     * The sculler at stroke {@code s}, in a three-quarter view: x along the boat from the rigger, z up
+     * the screen. Drive: legs, then back, then arms; the recovery reverses it, which these windows do
+     * automatically as s runs back down from 1. Also the oar direction the arms reach along.
+     */
+    private void pose(float s, float length) {
+        double angle = Math.toRadians(55 - 95 * s);
+        float ux = (float) Math.sin(angle);
+        float uy = (float) Math.cos(angle);
+        float ulen = (float) Math.hypot(ux, uy);
+        ux /= ulen;
+        uy /= ulen;
+        // The 0.55 is foreshortening across the boat, applied after normalising (3.25.0 history).
+        pUx = ux;
+        pUy = uy * 0.55f;
+        pShaft = length * 0.46f;
+        pInboard = pShaft * 0.32f;
+        float legs = smooth(s / 0.62f);
+        float swing = smooth((s - 0.2f) / 0.65f);
+        pArms = smooth((s - 0.6f) / 0.4f);
+        pFeetX = -length * 0.17f;
+        pHipX = length * (0.005f + 0.10f * legs);
+        pHipZ = length * 0.012f;
+        float legLen = length * 0.145f;
+        float halfD = (pHipX - pFeetX) * 0.5f;
+        pKneeZ = pHipZ + (float) Math.sqrt(Math.max(0f, legLen * legLen - halfD * halfD));
+        pKneeX = (pHipX + pFeetX) * 0.5f;
+        double lean = Math.toRadians(-25 + 49 * swing);   // + toward the bow: layback
+        pLeanDeg = (float) Math.toDegrees(lean);
+        float torso = length * 0.125f;
+        pSinL = (float) Math.sin(lean);
+        pCosL = (float) Math.cos(lean);
+        pShX = pHipX + torso * pSinL;
+        pShZ = pHipZ + torso * pCosL;
+        pHeadR = length * 0.042f;
+        pHeadX = pHipX + (torso + pHeadR * 1.15f) * pSinL;
+        pHeadZ = pHipZ + (torso + pHeadR * 1.15f) * pCosL;
+    }
+
+    /** Shoulder, elbow and hand of one arm for the current pose; the elbow flares at the finish. */
+    private void armJoints(int side, float rx, float cy, float beam, float length) {
+        float handX = rx - pUx * pInboard;
+        float handY = cy + side * beam * 1.1f - side * pUy * pInboard;
+        aSx = rx + pShX;
+        aSy = cy - pShZ + side * beam * 0.32f;
+        aEx = (aSx + handX) * 0.5f + length * 0.025f * pArms;
+        aEy = (aSy + handY) * 0.5f + side * beam * (0.15f + 0.65f * pArms) - length * 0.02f * pArms;
+        aHx = handX;
+        aHy = handY;
+    }
+
+    // ---- The parts, drawn live (fallback) or into an atlas (bake). Each sets every paint it uses.
+
+    private void paintShadow(Canvas c, float x, float y, float half, float beam, int a) {
+        hullPaint.setColor(0xFF020A12);
+        hullPaint.setAlpha(a);
+        c.save();
+        c.translate(x, y);
+        c.scale(half, beam);
+        c.drawPath(unitHull, hullPaint);
+        c.restore();
+    }
+
+    /** Hull, shade, bow deck, splash box, lit gunwale and outline, unpitched. */
+    private void paintHull(Canvas c, float cx, float cy, float half, float beam, int opaque, int alpha) {
+        buildHull(cx, cy, half, beam);
         c.save();
         c.translate(cx, cy);
         c.scale(half, beam);
         hullPaint.setColor(opaque);
         hullPaint.setAlpha(alpha);
         c.drawPath(unitHull, hullPaint);
+        shadePaint.setShader(hullShade);
         shadePaint.setColor(0xFFFFFFFF);   // a shader draws at the paint's alpha
         shadePaint.setAlpha(alpha);
         c.drawPath(unitHull, shadePaint);
@@ -805,6 +1314,7 @@ final class RiverRenderer {
         hullPaint.setAlpha(alpha * 200 / 255);
         c.drawPath(unitDeck, hullPaint);
         c.restore();
+        wakePaint.setStyle(Paint.Style.STROKE);
         wakePaint.setColor(mix(opaque, 0xFF000000, 0.55f));
         wakePaint.setAlpha(alpha);
         wakePaint.setStrokeWidth(Math.max(dp(1f), beam * 0.12f));
@@ -824,98 +1334,96 @@ final class RiverRenderer {
         hullEdge.setAlpha(alpha);
         hullEdge.setStrokeWidth(dp(1.3f));
         c.drawPath(hull, hullEdge);
-        c.restore();
+    }
 
-        // ---- Oar geometry (unchanged: PaceBoatGame.tipX/tipY replicate it). +x toward the bow,
-        // blade bow-side at the catch and swept to the stern through the drive. The 0.55 is
-        // foreshortening across the boat, applied after normalising (see 3.25.0 history).
-        float riggerX = cx - half * 0.05f;
-        double angle = Math.toRadians(55 - 95 * s);
-        float shaft = length * 0.46f;
-        float ux = (float) Math.sin(angle);
-        float uy = (float) Math.cos(angle);
-        float ulen = (float) Math.hypot(ux, uy);
-        ux /= ulen;
-        uy /= ulen;
-        uy *= 0.55f;
-        float inboard = shaft * 0.32f;
-
-        // Blade state from the slot: buried and square on the drive; on the recovery it feathers
-        // straight after the finish, lifts clear, and squares again just before the catch.
-        boolean inWater = drive && s > 0.02f && s < 0.985f;
-        float square;
-        float lift;
-        if (inWater) {
-            square = 1f;
-            lift = 0f;
-        } else if (rest) {
-            square = 0f;
-            lift = 0f;
-        } else {
-            square = Math.max(clamp01((0.26f - s) / 0.16f), clamp01((s - 0.94f) / 0.05f));
-            lift = clamp01((0.985f - s) / 0.1f) * clamp01((s - 0.03f) / 0.12f);
-        }
-        float liftPx = lift * length * 0.024f;
-
-        // Cockpit opening under the sculler.
+    /** Cockpit opening and both riggers (a wishbone from the hull out to each pin). */
+    private void paintDeck(Canvas c, float rx, float cy, float beam, int opaque, int alpha) {
         hullPaint.setColor(mix(opaque, 0xFF05080D, 0.62f));
         hullPaint.setAlpha(alpha);
-        rect.set(riggerX - beam * 1.75f, cy - beam * 0.5f, riggerX + beam * 1.9f, cy + beam * 0.5f);
+        rect.set(rx - beam * 1.75f, cy - beam * 0.5f, rx + beam * 1.9f, cy + beam * 0.5f);
         c.drawRoundRect(rect, beam * 0.5f, beam * 0.5f, hullPaint);
+        oarPaint.setColor(0xFFB8C2CC);
+        oarPaint.setAlpha(alpha);
+        oarPaint.setStrokeWidth(Math.max(dp(1f), beam * 0.13f));
+        for (int side = -1; side <= 1; side += 2) {
+            float pivotY = cy + side * beam * 1.1f;
+            c.drawLine(rx - beam * 0.55f, cy + side * beam * 0.5f, rx, pivotY, oarPaint);
+            c.drawLine(rx + beam * 0.55f, cy + side * beam * 0.5f, rx, pivotY, oarPaint);
+        }
+    }
 
-        // The far oar (top of the screen) goes under the sculler, the near one over.
-        float handleFarX = drawOar(c, -1, cx, cy, riggerX, beam, shaft, inboard, ux, uy, s, inWater,
-                square, liftPx, opaque, alpha);
-        float handleFarY = oarHandleY;
+    /**
+     * The blade in its own frame (already translated to the neck and turned along the shaft): a
+     * spoon in the crew colour with a dark rim, a white club band near the tip and a soft sheen.
+     */
+    private void paintBlade(Canvas c, float bladeLen, float bw, float rim, int opaque, int alpha) {
+        bladePaint.setStyle(Paint.Style.FILL);
+        c.save();
+        c.translate(-rim * 0.5f, 0f);
+        c.scale(bladeLen + rim * 1.5f, bw + rim * 2f);
+        bladePaint.setColor(mix(opaque, 0xFF05080D, 0.6f));
+        bladePaint.setAlpha(alpha);
+        c.drawPath(unitBlade, bladePaint);
+        c.restore();
+        c.save();
+        c.scale(bladeLen, bw);
+        bladePaint.setColor(opaque);
+        bladePaint.setAlpha(alpha);
+        c.drawPath(unitBlade, bladePaint);
+        bladePaint.setColor(0xFFF4F7FB);
+        bladePaint.setAlpha(alpha * 220 / 255);
+        c.drawRect(0.68f, -0.45f, 0.8f, 0.45f, bladePaint);
+        bladePaint.setColor(0xFFFFFFFF);
+        bladePaint.setAlpha(alpha * 70 / 255);
+        c.drawRect(0.1f, -0.36f, 0.66f, -0.14f, bladePaint);
+        c.restore();
+    }
 
-        // ---- The sculler, in a three-quarter view: x along the boat, z up the screen.
-        // Drive: legs, then back, then arms; the recovery reverses it, which these windows do
-        // automatically as s runs back down from 1.
-        float legs = smooth(s / 0.62f);
-        float swing = smooth((s - 0.2f) / 0.65f);
-        float arms = smooth((s - 0.6f) / 0.4f);
-        float feetX = riggerX - length * 0.17f;
-        float hipX = riggerX + length * (0.005f + 0.10f * legs);
-        float hipZ = length * 0.012f;
-        float legLen = length * 0.145f;
-        float halfD = (hipX - feetX) * 0.5f;
-        float kneeZ = hipZ + (float) Math.sqrt(Math.max(0f, legLen * legLen - halfD * halfD));
-        float kneeX = (hipX + feetX) * 0.5f;
-        double lean = Math.toRadians(-25 + 49 * swing);   // + toward the bow: layback
+    /** A lifted blade's shadow on the water, in the blade's frame. */
+    private void paintBladeShadow(Canvas c, float bladeLen, float bws, int alpha) {
+        bladePaint.setStyle(Paint.Style.FILL);
+        c.save();
+        c.scale(bladeLen, bws);
+        bladePaint.setColor(0xFF020A12);
+        bladePaint.setAlpha(alpha * 70 / 255);
+        c.drawPath(unitBlade, bladePaint);
+        c.restore();
+    }
+
+    /** Far leg, far arm, torso, head and near leg for the current pose; rx is the rigger. */
+    private void paintBody(Canvas c, float rx, float cy, float length, float beam, int opaque, int alpha) {
+        float hipX = rx + pHipX;
+        float kneeX = rx + pKneeX;
+        float feetX = rx + pFeetX;
+        float shX = rx + pShX;
         float torso = length * 0.125f;
-        float sinL = (float) Math.sin(lean);
-        float cosL = (float) Math.cos(lean);
-        float shX = hipX + torso * sinL;
-        float shZ = hipZ + torso * cosL;
-        float headR = length * 0.042f;
-        float headX = hipX + (torso + headR * 1.15f) * sinL;
-        float headZ = hipZ + (torso + headR * 1.15f) * cosL;
         int kit = mix(opaque, 0xFFFFFFFF, 0.58f);
         int kitDark = mix(opaque, 0xFF05080D, 0.55f);
-
         // Legs: knees rising at the catch and flattening through the drive. The far leg goes
         // behind the body, the near one over it, so at the catch the knees sit in front of the chest.
-        drawLeg(c, -1, cy, beam, length, hipX, hipZ, kneeX, kneeZ, feetX, alpha);
+        drawLeg(c, -1, cy, beam, length, hipX, pHipZ, kneeX, pKneeZ, feetX, alpha);
         // Far arm, behind the torso.
-        drawArm(c, -1, shX, cy - shZ, beam, length, handleFarX, handleFarY, arms, alpha);
+        paintArm(c, -1, rx, cy, beam, length, alpha);
         // Torso: a dark outline under the singlet so it reads against any hull colour.
+        rowerPaint.setStyle(Paint.Style.STROKE);
         rowerPaint.setColor(kitDark);
         rowerPaint.setAlpha(alpha);
         rowerPaint.setStrokeWidth(length * 0.082f);
-        c.drawLine(hipX, cy - hipZ, shX, cy - shZ, rowerPaint);
+        c.drawLine(hipX, cy - pHipZ, shX, cy - pShZ, rowerPaint);
         rowerPaint.setColor(kit);
         rowerPaint.setAlpha(alpha);
         rowerPaint.setStrokeWidth(length * 0.066f);
-        c.drawLine(hipX, cy - hipZ, shX, cy - shZ, rowerPaint);
+        c.drawLine(hipX, cy - pHipZ, shX, cy - pShZ, rowerPaint);
         // Crew-colour band across the singlet.
         rowerPaint.setColor(opaque);
         rowerPaint.setAlpha(alpha);
         rowerPaint.setStrokeWidth(length * 0.03f);
-        c.drawLine(hipX + torso * 0.35f * sinL, cy - hipZ - torso * 0.35f * cosL,
-                hipX + torso * 0.62f * sinL, cy - hipZ - torso * 0.62f * cosL, rowerPaint);
+        c.drawLine(hipX + torso * 0.35f * pSinL, cy - pHipZ - torso * 0.35f * pCosL,
+                hipX + torso * 0.62f * pSinL, cy - pHipZ - torso * 0.62f * pCosL, rowerPaint);
         // Head: face, then a cap in the crew colour turned with the lean.
-        float hx = headX;
-        float hy = cy - headZ;
+        float hx = rx + pHeadX;
+        float hy = cy - pHeadZ;
+        float headR = pHeadR;
         rowerPaint.setStyle(Paint.Style.FILL);
         rowerPaint.setColor(kitDark);
         rowerPaint.setAlpha(alpha);
@@ -926,112 +1434,15 @@ final class RiverRenderer {
         rowerPaint.setColor(mix(opaque, 0xFFFFFFFF, 0.25f));
         rowerPaint.setAlpha(alpha);
         rect.set(hx - headR, hy - headR, hx + headR, hy + headR);
-        float leanDeg = (float) Math.toDegrees(lean);
-        c.drawArc(rect, 180f + leanDeg, 180f, true, rowerPaint);
+        c.drawArc(rect, 180f + pLeanDeg, 180f, true, rowerPaint);
         // Peak of the cap, pointing to the stern (the way the sculler faces).
         rowerPaint.setStyle(Paint.Style.STROKE);
         rowerPaint.setStrokeWidth(headR * 0.45f);
-        float fx = -cosL;          // facing the stern, turned with the lean
-        float fy = -sinL;
-        c.drawLine(hx + (fx * 0.5f + sinL * 0.4f) * headR, hy + (fy * 0.5f - cosL * 0.4f) * headR,
-                hx + (fx * 1.5f + sinL * 0.25f) * headR, hy + (fy * 1.5f - cosL * 0.25f) * headR, rowerPaint);
-
-        drawLeg(c, 1, cy, beam, length, hipX, hipZ, kneeX, kneeZ, feetX, alpha);
-        // The near oar and arm over the body.
-        float handleNearX = drawOar(c, 1, cx, cy, riggerX, beam, shaft, inboard, ux, uy, s, inWater,
-                square, liftPx, opaque, alpha);
-        float handleNearY = oarHandleY;
-        drawArm(c, 1, shX, cy - shZ, beam, length, handleNearX, handleNearY, arms, alpha);
-
-        if (!gameDrawsWakes) {
-            drawCatchSplash(c, slot, cx, cy, length, beam, alpha, dist);
-        }
-    }
-
-    /** Set by drawOar: the handle's y, so the arm can reach it. */
-    private float oarHandleY;
-
-    /** One oar with its rigger and blade; returns the handle x (y in {@link #oarHandleY}). */
-    private float drawOar(Canvas c, int side, float cx, float cy, float riggerX, float beam, float shaft,
-                          float inboard, float ux, float uy, float s, boolean inWater, float square,
-                          float liftPx, int opaque, int alpha) {
-        float pivotY = cy + side * beam * 1.1f;
-        float tipX = riggerX + ux * shaft;
-        float tipY = pivotY + side * uy * shaft;
-        float neckX = riggerX + ux * shaft * 0.72f;
-        float neckY = pivotY + side * uy * shaft * 0.72f;
-        float handleX = riggerX - ux * inboard;
-        float handleY = pivotY - side * uy * inboard;
-        oarHandleY = handleY;
-        // Rigger: a wishbone from the hull out to the pin.
-        oarPaint.setColor(0xFFB8C2CC);
-        oarPaint.setAlpha(alpha);
-        oarPaint.setStrokeWidth(Math.max(dp(1f), beam * 0.13f));
-        c.drawLine(riggerX - beam * 0.55f, cy + side * beam * 0.5f, riggerX, pivotY, oarPaint);
-        c.drawLine(riggerX + beam * 0.55f, cy + side * beam * 0.5f, riggerX, pivotY, oarPaint);
-
-        // Blade: a spoon in the crew colour, squared in the water, feathered (edge-on) out of it,
-        // and on the recovery lifted clear with its shadow left on the water below.
-        float bladeLen = shaft * 0.3f;
-        float bw = beam * (0.34f + 0.61f * square);
-        float deg = (float) Math.toDegrees(Math.atan2(tipY - neckY, tipX - neckX));
-        float rim = Math.max(dp(1f), beam * 0.08f);
-        bladePaint.setStyle(Paint.Style.FILL);
-        if (liftPx > dp(0.6f)) {
-            c.save();
-            c.translate(neckX + liftPx * 0.4f, neckY + liftPx * 0.5f);
-            c.rotate(deg);
-            c.scale(bladeLen, Math.max(bw, beam * 0.5f));
-            bladePaint.setColor(0xFF020A12);
-            bladePaint.setAlpha(alpha * 70 / 255);
-            c.drawPath(unitBlade, bladePaint);
-            c.restore();
-        }
-        // Shaft, handle through the pin out to the (lifted) blade neck.
-        oarPaint.setColor(0xFFE8E3D3);
-        oarPaint.setAlpha(alpha);
-        oarPaint.setStrokeWidth(Math.max(dp(1.5f), beam * 0.2f));
-        c.drawLine(handleX, handleY, neckX, neckY - liftPx, oarPaint);
-        oarPaint.setColor(0xFF2A333F);
-        oarPaint.setAlpha(alpha);
-        c.drawPoint(riggerX, pivotY, oarPaint);
-
-        c.save();
-        c.translate(neckX, neckY - liftPx);
-        c.rotate(deg);
-        c.save();
-        c.translate(-rim * 0.5f, 0f);
-        c.scale(bladeLen + rim * 1.5f, bw + rim * 2f);
-        bladePaint.setColor(mix(opaque, 0xFF05080D, 0.6f));
-        bladePaint.setAlpha(alpha);
-        c.drawPath(unitBlade, bladePaint);
-        c.restore();
-        c.scale(bladeLen, bw);
-        bladePaint.setColor(opaque);
-        bladePaint.setAlpha(alpha);
-        c.drawPath(unitBlade, bladePaint);
-        // A white club band near the tip, and a soft sheen on the sky side.
-        bladePaint.setColor(0xFFF4F7FB);
-        bladePaint.setAlpha(alpha * 220 / 255);
-        c.drawRect(0.68f, -0.45f, 0.8f, 0.45f, bladePaint);
-        bladePaint.setColor(0xFFFFFFFF);
-        bladePaint.setAlpha(alpha * 70 / 255);
-        c.drawRect(0.1f, -0.36f, 0.66f, -0.14f, bladePaint);
-        c.restore();
-
-        if (inWater) {
-            // The blade buried and pulling: white water heaped round it and a ring spreading.
-            float bite = 1f - Math.abs(0.5f - s) * 1.4f;
-            wakePaint.setColor(0xFFE6F1FA);
-            wakePaint.setAlpha((int) (170 * bite) * alpha / 255);
-            wakePaint.setStrokeWidth(beam * 0.6f);
-            c.drawLine(tipX - beam * 0.55f, tipY, tipX + beam * 0.35f, tipY, wakePaint);
-            float pr = beam * (0.8f + 1.0f * s);
-            wakePaint.setStrokeWidth(Math.max(dp(1.2f), beam * 0.13f));
-            wakePaint.setAlpha((int) (60 * bite) * alpha / 255);
-            c.drawOval(tipX - pr, tipY - pr * 0.4f, tipX + pr, tipY + pr * 0.4f, wakePaint);
-        }
-        return handleX;
+        float fx = -pCosL;          // facing the stern, turned with the lean
+        float fy = -pSinL;
+        c.drawLine(hx + (fx * 0.5f + pSinL * 0.4f) * headR, hy + (fy * 0.5f - pCosL * 0.4f) * headR,
+                hx + (fx * 1.5f + pSinL * 0.25f) * headR, hy + (fy * 1.5f - pCosL * 0.25f) * headR, rowerPaint);
+        drawLeg(c, 1, cy, beam, length, hipX, pHipZ, kneeX, pKneeZ, feetX, alpha);
     }
 
     private void drawLeg(Canvas c, int side, float cy, float beam, float length, float hipX, float hipZ,
@@ -1048,19 +1459,103 @@ final class RiverRenderer {
         c.drawLine(kneeX, ky, feetX, fy, rowerPaint);
     }
 
-    /** Upper arm and forearm from the shoulder to the handle; the elbow flares out at the finish. */
-    private void drawArm(Canvas c, int side, float shX, float shY, float beam, float length,
-                         float handX, float handY, float arms, int alpha) {
-        float sx = shX;
-        float sy = shY + side * beam * 0.32f;
-        float ex = (sx + handX) * 0.5f + length * 0.025f * arms;
-        float ey = (sy + handY) * 0.5f + side * beam * (0.15f + 0.65f * arms) - length * 0.02f * arms;
+    /** Upper arm and forearm from the shoulder to the oar handle, for the current pose. */
+    private void paintArm(Canvas c, int side, float rx, float cy, float beam, float length, int alpha) {
+        armJoints(side, rx, cy, beam, length);
         rowerPaint.setStyle(Paint.Style.STROKE);
         rowerPaint.setStrokeWidth(length * 0.03f);
         rowerPaint.setColor(side < 0 ? 0xFFB98B5E : 0xFFE2B27E);
         rowerPaint.setAlpha(alpha);
-        c.drawLine(sx, sy, ex, ey, rowerPaint);
-        c.drawLine(ex, ey, handX, handY, rowerPaint);
+        c.drawLine(aSx, aSy, aEx, aEy, rowerPaint);
+        c.drawLine(aEx, aEy, aHx, aHy, rowerPaint);
+    }
+
+    /**
+     * One oar (its rigger is in the deck): blade shadow when lifted, shaft from the handle through the
+     * pin, pin, blade, and the bite in the water on the drive. From the atlas when {@code set} is
+     * given, else live.
+     */
+    private void drawOar(Canvas c, BoatSet set, float k, int side, float cy, float riggerX, float beam,
+                         float s, boolean inWater, float square, float liftPx, int opaque, int alpha) {
+        float ux = pUx;
+        float uy = pUy;
+        float shaft = pShaft;
+        float inboard = pInboard;
+        float pivotY = cy + side * beam * 1.1f;
+        float tipX = riggerX + ux * shaft;
+        float tipY = pivotY + side * uy * shaft;
+        float neckX = riggerX + ux * shaft * 0.72f;
+        float neckY = pivotY + side * uy * shaft * 0.72f;
+        float handleX = riggerX - ux * inboard;
+        float handleY = pivotY - side * uy * inboard;
+
+        // Blade: a spoon in the crew colour, squared in the water, feathered (edge-on) out of it,
+        // and on the recovery lifted clear with its shadow left on the water below.
+        float bladeLen = shaft * 0.3f;
+        float bw = beam * (0.34f + 0.61f * square);
+        float deg = (float) Math.toDegrees(Math.atan2(tipY - neckY, tipX - neckX));
+        float rim = Math.max(dp(1f), beam * 0.08f);
+        if (liftPx > dp(0.6f)) {
+            c.save();
+            c.translate(neckX + liftPx * 0.4f, neckY + liftPx * 0.5f);
+            c.rotate(deg);
+            if (set != null) {
+                c.scale(k, k * Math.max(bw, beam * 0.5f) / (beam * 0.5f));
+                drawCell(c, set, C_BSHADOW, 0f, 0f, 1f);
+            } else {
+                paintBladeShadow(c, bladeLen, Math.max(bw, beam * 0.5f), alpha);
+            }
+            c.restore();
+        }
+        // Shaft, handle through the pin out to the (lifted) blade neck.
+        float shaftW = Math.max(dp(1.5f), beam * 0.2f);
+        if (set != null && barTex != null) {
+            drawBar(c, handleX, handleY, neckX, neckY - liftPx, shaftW, 0xFFE8E3D3, alpha);
+        } else {
+            oarPaint.setColor(0xFFE8E3D3);
+            oarPaint.setAlpha(alpha);
+            oarPaint.setStrokeWidth(shaftW);
+            c.drawLine(handleX, handleY, neckX, neckY - liftPx, oarPaint);
+        }
+        oarPaint.setColor(0xFF2A333F);
+        oarPaint.setAlpha(alpha);
+        oarPaint.setStrokeWidth(shaftW);
+        c.drawPoint(riggerX, pivotY, oarPaint);
+
+        c.save();
+        c.translate(neckX, neckY - liftPx);
+        c.rotate(deg);
+        if (set != null) {
+            int v = Math.round(square * (BLADE_VARIANTS - 1));
+            float sqV = v / (float) (BLADE_VARIANTS - 1);
+            c.scale(k, k * (0.34f + 0.61f * square) / (0.34f + 0.61f * sqV));
+            drawCell(c, set, C_BLADE + v, 0f, 0f, 1f);
+        } else {
+            paintBlade(c, bladeLen, bw, rim, opaque, alpha);
+        }
+        c.restore();
+
+        if (inWater) {
+            // The blade buried and pulling: white water heaped round it and a ring spreading.
+            float bite = 1f - Math.abs(0.5f - s) * 1.4f;
+            wakePaint.setStyle(Paint.Style.STROKE);
+            wakePaint.setColor(0xFFE6F1FA);
+            wakePaint.setAlpha((int) (170 * bite) * alpha / 255);
+            if (set != null && capTex != null) {
+                // The same round-ended band as the stroked line, from a mask: cheap under any camera.
+                float hw = beam * 0.3f;
+                maskPaint.setColor(0xFFE6F1FA);
+                maskPaint.setAlpha((int) (170 * bite) * alpha / 255);
+                drawCapsule(c, tipX - beam * 0.55f - hw, tipY - hw, tipX + beam * 0.35f + hw, tipY + hw);
+            } else {
+                wakePaint.setStrokeWidth(beam * 0.6f);
+                c.drawLine(tipX - beam * 0.55f, tipY, tipX + beam * 0.35f, tipY, wakePaint);
+            }
+            float pr = beam * (0.8f + 1.0f * s);
+            wakePaint.setStrokeWidth(Math.max(dp(1.2f), beam * 0.13f));
+            wakePaint.setAlpha((int) (60 * bite) * alpha / 255);
+            c.drawOval(tipX - pr, tipY - pr * 0.4f, tipX + pr, tipY + pr * 0.4f, wakePaint);
+        }
     }
 
     /**
@@ -1082,22 +1577,34 @@ final class RiverRenderer {
         }
         float strength = Math.min(1f, speed / 4f);
         float sternX = cx - half * 0.7f;
-        c.save();
-        c.translate(sternX, cy);
-        c.scale(wakeLen, beam);
-        shadePaint.setShader(fanShade);
-        shadePaint.setColor(0xFFFFFFFF);   // a shader draws at the paint's alpha
-        shadePaint.setAlpha((int) (strength * 140) * alpha / 255);
-        c.drawPath(unitFan, shadePaint);
-        // The two arms: the same band, mirrored by the sign of the y scale.
-        shadePaint.setShader(armShade);
-        shadePaint.setColor(0xFFFFFFFF);
-        shadePaint.setAlpha((int) (strength * 210) * alpha / 255);
-        c.drawPath(unitArm, shadePaint);
-        c.scale(1f, -1f);
-        c.drawPath(unitArm, shadePaint);
-        shadePaint.setShader(hullShade);
-        c.restore();
+        if (wakeTex != null) {
+            // Fan and both arms baked together in unit space; one stretched blit.
+            float sx = (WAKE_TW - 4) / 1f;
+            float sy = (WAKE_TH - 4) / (2f * WAKE_Y);
+            float uy = WAKE_Y + 2f / sy;
+            dst.set(sternX + (-1f - 2f / sx) * wakeLen, cy - uy * beam,
+                    sternX + (2f / sx) * wakeLen, cy + uy * beam);
+            spritePaint.setAlpha(Math.round(strength * alpha));
+            c.drawBitmap(wakeTex, null, dst, spritePaint);
+            spritePaint.setAlpha(255);
+        } else {
+            c.save();
+            c.translate(sternX, cy);
+            c.scale(wakeLen, beam);
+            shadePaint.setShader(fanShade);
+            shadePaint.setColor(0xFFFFFFFF);   // a shader draws at the paint's alpha
+            shadePaint.setAlpha((int) (strength * 140) * alpha / 255);
+            c.drawPath(unitFan, shadePaint);
+            // The two arms: the same band, mirrored by the sign of the y scale.
+            shadePaint.setShader(armShade);
+            shadePaint.setColor(0xFFFFFFFF);
+            shadePaint.setAlpha((int) (strength * 210) * alpha / 255);
+            c.drawPath(unitArm, shadePaint);
+            c.scale(1f, -1f);
+            c.drawPath(unitArm, shadePaint);
+            shadePaint.setShader(hullShade);
+            c.restore();
+        }
 
         // Flecks: candidate slots along each arm, anchored to the water; a hash decides whether
         // a slot has foam at all, how big, how far off the line, and whether it is a clump.
@@ -1197,6 +1704,22 @@ final class RiverRenderer {
             float fade = 1f - life;
             for (int side = -1; side <= 1; side += 2) {
                 float y = cy + (side < 0 ? pudYL[k] : pudYR[k]);
+                float turn = side * clock * 160f + p * 70f;
+                if (pudTex != null) {
+                    // Hollow, turning arm and lit rim from the sheet: nearest size and angle.
+                    float q = r / beam;
+                    int v = q < 0.67f ? 0 : q < 1.16f ? 1 : 2;
+                    int j = (int) Math.round(wrap(turn, 360.0) / (360.0 / PUD_ANGLES)) % PUD_ANGLES;
+                    float sc = r / (PUD_Q[v] * pudBeam);
+                    int w = pudCellW[v];
+                    int h = pudCellH[v];
+                    src.set(j * w, pudCellY[v], j * w + w, pudCellY[v] + h);
+                    dst.set(x + pudLx[v] * sc, y + pudLy[v] * sc, x + (pudLx[v] + w) * sc, y + (pudLy[v] + h) * sc);
+                    spritePaint.setAlpha(Math.round(fade * alpha));
+                    c.drawBitmap(pudTex, src, dst, spritePaint);
+                    spritePaint.setAlpha(255);
+                    continue;
+                }
                 // A dark hollow where the blade turned the water over...
                 wakePaint.setStyle(Paint.Style.FILL);
                 wakePaint.setColor(0xFF04111E);
@@ -1208,7 +1731,7 @@ final class RiverRenderer {
                 wakePaint.setColor(0xFF010810);
                 wakePaint.setAlpha((int) (150 * fade) * alpha / 255);
                 rect.set(x - r * 0.55f, y - r * 0.24f, x + r * 0.55f, y + r * 0.24f);
-                c.drawArc(rect, side * clock * 160f + p * 70f, 230f, false, wakePaint);
+                c.drawArc(rect, turn, 230f, false, wakePaint);
                 // ...and one faint lit edge where it meets the surface.
                 wakePaint.setStrokeWidth(Math.max(dp(1f), beam * 0.1f));
                 wakePaint.setColor(0xFFDCEBF7);
@@ -1228,9 +1751,13 @@ final class RiverRenderer {
         }
         float kick = 0.7f + 0.7f * drivePulse;
         float bowX = cx + half * 0.97f;
+        wakePaint.setStyle(Paint.Style.STROKE);
         wakePaint.setColor(0xFFEAF4FB);
         wakePaint.setStrokeWidth(Math.max(dp(1.5f), beam * 0.2f * sp));
         wakePaint.setAlpha((int) (210 * sp) * alpha / 255);
+        // Butt caps: the inner end is under the hull and the outer under the drop, and a butt-capped
+        // line is a cheap rect where a round cap is a tessellated path.
+        wakePaint.setStrokeCap(Paint.Cap.BUTT);
         int n = 0;
         for (int side = -1; side <= 1; side += 2) {
             float ex = bowX - length * (0.09f + 0.08f * sp * kick);
@@ -1239,6 +1766,7 @@ final class RiverRenderer {
             dropPts[n++] = ex;
             dropPts[n++] = ey;
         }
+        wakePaint.setStrokeCap(Paint.Cap.ROUND);
         wakePaint.setStrokeWidth(beam * (0.35f + 0.25f * sp * kick));
         wakePaint.setAlpha((int) (150 * sp) * alpha / 255);
         c.drawPoints(dropPts, 0, n, wakePaint);
@@ -1278,5 +1806,377 @@ final class RiverRenderer {
             float y0 = cy + (side < 0 ? splashYL[slot] : splashYR[slot]);
             c.drawOval(x0 - r, y0 - r * 0.4f, x0 + r, y0 + r * 0.4f, wakePaint);
         }
+    }
+
+    // =============================================================================================
+    // Sprites (3.29.0)
+    // =============================================================================================
+
+    /** One atlas cell at its anchor, scaled by {@code k}. */
+    private void drawCell(Canvas c, BoatSet set, int cell, float ax, float ay, float k) {
+        int o = cell * 4;
+        int cx = set.cell[o];
+        int cy = set.cell[o + 1];
+        int w = set.cell[o + 2];
+        int h = set.cell[o + 3];
+        float lx = set.local[cell * 2];
+        float ly = set.local[cell * 2 + 1];
+        src.set(cx, cy, cx + w, cy + h);
+        dst.set(ax + lx * k, ay + ly * k, ax + (lx + w) * k, ay + (ly + h) * k);
+        c.drawBitmap(set.atlas, src, dst, spritePaint);
+    }
+
+    /** A straight bar of {@code width} from one point to another, from the shared mask. */
+    private void drawBar(Canvas c, float x0, float y0, float x1, float y1, float width, int colour, int alpha) {
+        float dx = x1 - x0;
+        float dy = y1 - y0;
+        float len = (float) Math.hypot(dx, dy);
+        if (len < 0.5f) {
+            return;
+        }
+        maskPaint.setColor(colour);
+        maskPaint.setAlpha(alpha);
+        c.save();
+        c.translate(x0, y0);
+        c.rotate((float) Math.toDegrees(Math.atan2(dy, dx)));
+        float ex = len / BAR_CORE_X;
+        float hh = width * 0.5f * (BAR_H / BAR_CORE_Y);
+        dst.set(-ex, -hh, len + ex, hh);
+        c.drawBitmap(barTex, null, dst, maskPaint);
+        c.restore();
+    }
+
+    /** The round-ended band from the shared mask, its core filling the given box; colour from maskPaint. */
+    private void drawCapsule(Canvas c, float x0, float y0, float x1, float y1) {
+        float ex = (x1 - x0) * ((CAP_W - CAP_CORE_X) * 0.5f) / CAP_CORE_X;
+        float ey = (y1 - y0) * ((CAP_H - CAP_CORE_Y) * 0.5f) / CAP_CORE_Y;
+        dst.set(x0 - ex, y0 - ey, x1 + ex, y1 + ey);
+        c.drawBitmap(capTex, null, dst, maskPaint);
+    }
+
+    /** Bakes the small shared sprites once. On failure each part falls back to live drawing. */
+    private void ensureShared() {
+        if (sharedTried) {
+            return;
+        }
+        sharedTried = true;
+        try {
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            // Shaft mask: a hard-edged core, so bilinear filtering gives exactly a one-texel AA ramp.
+            Bitmap bar = Bitmap.createBitmap(BAR_W, BAR_H, Bitmap.Config.ALPHA_8);
+            Canvas bc = new Canvas(bar);
+            Paint solid = new Paint();
+            solid.setColor(0xFFFFFFFF);
+            bc.drawRect(1f, 2f, BAR_W - 1f, BAR_H - 2f, solid);
+            barTex = bar;
+
+            Bitmap cap = Bitmap.createBitmap(CAP_W, CAP_H, Bitmap.Config.ALPHA_8);
+            bc.setBitmap(cap);
+            p.setColor(0xFFFFFFFF);
+            float cpx = (CAP_W - CAP_CORE_X) * 0.5f;
+            float cpy = (CAP_H - CAP_CORE_Y) * 0.5f;
+            bc.drawRoundRect(cpx, cpy, CAP_W - cpx, CAP_H - cpy, CAP_CORE_Y * 0.5f, CAP_CORE_Y * 0.5f, p);
+            capTex = cap;
+
+            // Wake: the fan at 140 and both arms at 210, as drawWake laid them, in unit space.
+            Bitmap wake = Bitmap.createBitmap(WAKE_TW, WAKE_TH, Bitmap.Config.ARGB_8888);
+            bc.setBitmap(wake);
+            float sx = (WAKE_TW - 4) / 1f;
+            float sy = (WAKE_TH - 4) / (2f * WAKE_Y);
+            bc.save();
+            bc.translate(2f + sx, 2f + WAKE_Y * sy);
+            bc.scale(sx, sy);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFFFFFFFF);   // a shader draws at the paint's alpha
+            p.setShader(fanShade);
+            p.setAlpha(140);
+            bc.drawPath(unitFan, p);
+            p.setShader(armShade);
+            p.setColor(0xFFFFFFFF);
+            p.setAlpha(210);
+            bc.drawPath(unitArm, p);
+            bc.scale(1f, -1f);
+            bc.drawPath(unitArm, p);
+            bc.restore();
+            p.setShader(null);
+            wakeTex = wake;
+
+            pudTex = bakePuddles(bc, p);
+            bc.setBitmap(null);
+        } catch (OutOfMemoryError | RuntimeException e) {
+            barTex = null;
+            capTex = null;
+            wakeTex = null;
+            pudTex = null;
+        }
+    }
+
+    /**
+     * The puddle sheet: three sizes (the arm and rim widths are fixed against the beam, so they read
+     * thicker on a small puddle) by 24 turns of the arm, each cell the hollow, the turning arm and the
+     * lit rim exactly as drawPuddles drew them at full strength.
+     */
+    private Bitmap bakePuddles(Canvas bc, Paint p) {
+        pudBeam = dp(17f);
+        float wa = Math.max(dp(1.6f), pudBeam * 0.2f);
+        float wr = Math.max(dp(1f), pudBeam * 0.1f);
+        int width = 0;
+        int y = 0;
+        for (int v = 0; v < PUD_Q.length; v++) {
+            float r = PUD_Q[v] * pudBeam;
+            pudLx[v] = -(r + wr * 0.5f + 3f);
+            pudLy[v] = -(r * 0.42f + wr * 0.5f + 3f);
+            pudCellW[v] = (int) Math.ceil(-2f * pudLx[v]);
+            pudCellH[v] = (int) Math.ceil(-2f * pudLy[v]);
+            pudCellY[v] = y;
+            y += pudCellH[v];
+            width = Math.max(width, pudCellW[v] * PUD_ANGLES);
+        }
+        Bitmap bm = Bitmap.createBitmap(width, y, Bitmap.Config.ARGB_8888);
+        bc.setBitmap(bm);
+        p.setShader(null);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        for (int v = 0; v < PUD_Q.length; v++) {
+            float r = PUD_Q[v] * pudBeam;
+            for (int j = 0; j < PUD_ANGLES; j++) {
+                float x = j * pudCellW[v] - pudLx[v];
+                float yc = pudCellY[v] - pudLy[v];
+                bc.save();
+                bc.clipRect(j * pudCellW[v], pudCellY[v], (j + 1) * pudCellW[v], pudCellY[v] + pudCellH[v]);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(0xFF04111E);
+                p.setAlpha(135);
+                bc.drawOval(x - r * 0.9f, yc - r * 0.38f, x + r * 0.9f, yc + r * 0.38f, p);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(wa);
+                p.setColor(0xFF010810);
+                p.setAlpha(150);
+                rect.set(x - r * 0.55f, yc - r * 0.24f, x + r * 0.55f, yc + r * 0.24f);
+                bc.drawArc(rect, j * (360f / PUD_ANGLES), 230f, false, p);
+                p.setStrokeWidth(wr);
+                p.setColor(0xFFDCEBF7);
+                p.setAlpha(55);
+                bc.drawOval(x - r, yc - r * 0.42f, x + r, yc + r * 0.42f, p);
+                bc.restore();
+            }
+        }
+        return bm;
+    }
+
+    /**
+     * This boat's atlas, baked now if it has none or its size has moved well outside the one it has.
+     * At most one bake a frame; a boat that has to wait is drawn from its old atlas, scaled, or live.
+     */
+    private BoatSet setFor(int color, float length, boolean ghost) {
+        if (spritesFailed || length < dp(24f)) {
+            return null;
+        }
+        int found = -1;
+        int free = -1;
+        int lru = -1;
+        for (int i = 0; i < SETS; i++) {
+            BoatSet s = sets[i];
+            if (s == null) {
+                if (free < 0) {
+                    free = i;
+                }
+                continue;
+            }
+            if (s.color == color && s.ghost == ghost) {
+                found = i;
+                break;
+            }
+            if (s.lastFrame != frame && (lru < 0 || s.lastFrame < sets[lru].lastFrame)) {
+                lru = i;
+            }
+        }
+        float cap = dp(300f);
+        BoatSet have = found >= 0 ? sets[found] : null;
+        if (have != null) {
+            boolean fits = (length >= have.ref * 0.72f && length <= have.ref * 1.1f)
+                    || (have.ref >= cap && length > have.ref);
+            if (fits || bakesThisFrame > 0) {
+                have.lastFrame = frame;
+                return have;
+            }
+        } else if (bakesThisFrame > 0) {
+            return null;
+        }
+        int at = found >= 0 ? found : free >= 0 ? free : lru;
+        if (at < 0) {
+            return null;   // every atlas is in use this frame: draw live
+        }
+        float ref = have == null || length < have.ref ? Math.min(cap, length) : Math.min(cap, length * 1.08f);
+        bakesThisFrame++;
+        try {
+            BoatSet s = bakeSet(color, ghost, ref);
+            s.lastFrame = frame;
+            sets[at] = s;
+            return s;
+        } catch (OutOfMemoryError | RuntimeException e) {
+            spritesFailed = true;
+            for (int i = 0; i < SETS; i++) {
+                sets[i] = null;
+            }
+            return null;
+        }
+    }
+
+    private static void setLocal(BoatSet s, int cell, float x0, float y0, float x1, float y1) {
+        s.local[cell * 2] = x0;
+        s.local[cell * 2 + 1] = y0;
+        s.cell[cell * 4 + 2] = Math.max(1, (int) Math.ceil(x1 - x0));
+        s.cell[cell * 4 + 3] = Math.max(1, (int) Math.ceil(y1 - y0));
+    }
+
+    private static void grow(RectF b, float x, float y, float r) {
+        b.left = Math.min(b.left, x - r);
+        b.top = Math.min(b.top, y - r);
+        b.right = Math.max(b.right, x + r);
+        b.bottom = Math.max(b.bottom, y + r);
+    }
+
+    /** Bounds of the body cell and the near-arm cell over every baked pose, rigger-relative. */
+    private void poseBounds(float length, float beam, int poses) {
+        bodyB.set(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE);
+        armB.set(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE);
+        float lw = length * 0.042f * 0.5f;
+        float tw = length * 0.082f * 0.5f;
+        float aw = length * 0.03f * 0.5f;
+        for (int i = 0; i < poses; i++) {
+            pose(i / (poses - 1f), length);
+            for (int side = -1; side <= 1; side += 2) {
+                float yo = side * beam * 0.22f;
+                grow(bodyB, pHipX, yo - pHipZ, lw);
+                grow(bodyB, pKneeX, yo - pKneeZ, lw);
+                grow(bodyB, pFeetX, yo - length * 0.01f, lw);
+            }
+            grow(bodyB, pHipX, -pHipZ, tw);
+            grow(bodyB, pShX, -pShZ, tw);
+            float hx = pHeadX;
+            float hy = -pHeadZ;
+            float hr = pHeadR;
+            grow(bodyB, hx, hy, hr * 1.14f);
+            grow(bodyB, hx + (-pCosL * 1.5f + pSinL * 0.25f) * hr, hy + (-pSinL * 1.5f - pCosL * 0.25f) * hr,
+                    hr * 0.225f);
+            armJoints(-1, 0f, 0f, beam, length);
+            grow(bodyB, aSx, aSy, aw);
+            grow(bodyB, aEx, aEy, aw);
+            grow(bodyB, aHx, aHy, aw);
+            armJoints(1, 0f, 0f, beam, length);
+            grow(armB, aSx, aSy, aw);
+            grow(armB, aEx, aEy, aw);
+            grow(armB, aHx, aHy, aw);
+        }
+    }
+
+    /**
+     * Bakes one boat's atlas at length {@code ref}: every part drawn by the same code as the live
+     * path, at the ghost alpha if a ghost, into its own padded, clipped cell.
+     */
+    private BoatSet bakeSet(int color, boolean ghost, float ref) {
+        BoatSet s = new BoatSet();
+        s.color = color;
+        s.ghost = ghost;
+        s.ref = ref;
+        s.poses = POSES;
+        int cells = C_POSE + 2 * POSES;
+        s.cell = new int[cells * 4];
+        s.local = new float[cells * 2];
+        float half = ref / 2f;
+        float beam = ref * 0.11f;
+        int alpha = ghost ? 120 : 255;
+        int opaque = color | 0xFF000000;
+        float pad = 3f;
+
+        setLocal(s, C_SHADOW, -half - pad, -beam - pad, half + pad, beam + pad);
+        float edge = Math.max(dp(1.3f), Math.max(dp(1.2f), beam * 0.11f)) + pad;
+        setLocal(s, C_HULL, -half - edge, -beam - edge, half + edge, beam + edge);
+        float rw = Math.max(dp(1f), beam * 0.13f);
+        setLocal(s, C_DECK, -beam * 1.75f - rw - pad, -beam * 1.1f - rw - pad,
+                beam * 1.9f + rw + pad, beam * 1.1f + rw + pad);
+        float bladeLen = ref * 0.46f * 0.3f;
+        float rim = Math.max(dp(1f), beam * 0.08f);
+        for (int v = 0; v < BLADE_VARIANTS; v++) {
+            float bw = beam * (0.34f + 0.61f * v / (BLADE_VARIANTS - 1f));
+            float l2 = bladeLen + rim * 1.5f;
+            float w2 = bw + rim * 2f;
+            setLocal(s, C_BLADE + v, -rim * 0.5f - 0.05f * l2 - pad, -0.48f * w2 - pad,
+                    -rim * 0.5f + 1.07f * l2 + pad, 0.48f * w2 + pad);
+        }
+        setLocal(s, C_BSHADOW, -0.05f * bladeLen - pad, -0.24f * beam - pad, 1.07f * bladeLen + pad, 0.24f * beam + pad);
+        poseBounds(ref, beam, POSES);
+        for (int i = 0; i < POSES; i++) {
+            setLocal(s, C_POSE + i, bodyB.left - pad, bodyB.top - pad, bodyB.right + pad, bodyB.bottom + pad);
+            setLocal(s, C_POSE + POSES + i, armB.left - pad, armB.top - pad, armB.right + pad, armB.bottom + pad);
+        }
+
+        // Shelf-pack into a roughly square atlas.
+        long area = 0;
+        int widest = 0;
+        for (int i = 0; i < cells; i++) {
+            area += (long) s.cell[i * 4 + 2] * s.cell[i * 4 + 3];
+            widest = Math.max(widest, s.cell[i * 4 + 2]);
+        }
+        int maxW = Math.max(widest, (int) Math.ceil(Math.sqrt(area) * 1.15));
+        int x = 0;
+        int y = 0;
+        int shelf = 0;
+        int atlasW = 0;
+        for (int i = 0; i < cells; i++) {
+            int w = s.cell[i * 4 + 2];
+            int h = s.cell[i * 4 + 3];
+            if (x > 0 && x + w > maxW) {
+                y += shelf;
+                x = 0;
+                shelf = 0;
+            }
+            s.cell[i * 4] = x;
+            s.cell[i * 4 + 1] = y;
+            x += w;
+            shelf = Math.max(shelf, h);
+            atlasW = Math.max(atlasW, x);
+        }
+        int atlasH = y + shelf;
+        Bitmap atlas = Bitmap.createBitmap(atlasW, atlasH, Bitmap.Config.ARGB_8888);
+        Canvas bc = new Canvas(atlas);
+
+        beginCell(bc, s, C_SHADOW);
+        paintShadow(bc, 0f, 0f, half, beam, ghost ? 38 : 85);
+        bc.restore();
+        beginCell(bc, s, C_HULL);
+        paintHull(bc, 0f, 0f, half, beam, opaque, alpha);
+        bc.restore();
+        beginCell(bc, s, C_DECK);
+        paintDeck(bc, 0f, 0f, beam, opaque, alpha);
+        bc.restore();
+        for (int v = 0; v < BLADE_VARIANTS; v++) {
+            beginCell(bc, s, C_BLADE + v);
+            paintBlade(bc, bladeLen, beam * (0.34f + 0.61f * v / (BLADE_VARIANTS - 1f)), rim, opaque, alpha);
+            bc.restore();
+        }
+        beginCell(bc, s, C_BSHADOW);
+        paintBladeShadow(bc, bladeLen, beam * 0.5f, alpha);
+        bc.restore();
+        for (int i = 0; i < POSES; i++) {
+            pose(i / (POSES - 1f), ref);
+            beginCell(bc, s, C_POSE + i);
+            paintBody(bc, 0f, 0f, ref, beam, opaque, alpha);
+            bc.restore();
+            beginCell(bc, s, C_POSE + POSES + i);
+            paintArm(bc, 1, 0f, 0f, beam, ref, alpha);
+            bc.restore();
+        }
+        bc.setBitmap(null);
+        s.atlas = atlas;
+        return s;
+    }
+
+    /** Clips the bake canvas to a cell and puts that cell's anchor at the origin. */
+    private static void beginCell(Canvas bc, BoatSet s, int cell) {
+        int o = cell * 4;
+        bc.save();
+        bc.clipRect(s.cell[o], s.cell[o + 1], s.cell[o] + s.cell[o + 2], s.cell[o + 1] + s.cell[o + 3]);
+        bc.translate(s.cell[o] - s.local[cell * 2], s.cell[o + 1] - s.local[cell * 2 + 1]);
     }
 }

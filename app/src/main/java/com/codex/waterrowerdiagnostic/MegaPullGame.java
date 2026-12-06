@@ -1,11 +1,13 @@
 package com.codex.waterrowerdiagnostic;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.view.MotionEvent;
@@ -285,6 +287,9 @@ final class MegaPullGame extends GameView {
     MegaPullGame(Context context, PersonalBests bests) {
         super(context);
         this.bests = bests;
+        // render() paints every pixel (the sky overhangs the view), so a view background would
+        // only be one more full-screen fill for the GPU.
+        setBackground(null);
         for (int i = 0; i < CROWD; i++) {
             crowdShirt[i] = SHIRTS[(int) (hash01(i * 11 + 1) * SHIRTS.length) % SHIRTS.length];
             crowdSkin[i] = SKINS[(int) (hash01(i * 11 + 2) * SKINS.length) % SKINS.length];
@@ -446,6 +451,15 @@ final class MegaPullGame extends GameView {
                 wirePath.quadTo((px + bx) * 0.5f, (py + by) * 0.5f + dp(7f), bx, by);
             }
         }
+        // 3.29: the spotlight beam, built once in its own frame (the canvas turns it), and the far
+        // skyline's extent for its baked layer.
+        beamPath.rewind();
+        beamPath.moveTo(-dp(6f), 0);
+        beamPath.lineTo(dp(6f), 0);
+        beamPath.lineTo(dp(70f), -len);
+        beamPath.lineTo(-dp(70f), -len);
+        beamPath.close();
+        farPath.computeBounds(farBounds, false);
     }
 
     @Override
@@ -486,6 +500,7 @@ final class MegaPullGame extends GameView {
         // A go that is abandoned half way still happened: bank its best pull, or a record stroke
         // taken on the fourth of five would be thrown away by walking out of the screen.
         finishGo();
+        dropLayers();
     }
 
     /** A fresh go in the current mode. Leaves the rowing clock alone, unlike {@link #start()}. */
@@ -1199,20 +1214,23 @@ final class MegaPullGame extends GameView {
      */
     private void drawFairground(Canvas c, float w, float h, float dt) {
         double t = sessionSeconds;
-        // Stars.
-        paint.setColor(0x88FFFFFF);
+        long scene = sceneKey();
+        // Stars. 3.29: sorted into four sizes and drawn as four batched dot draws, not 40 circles;
+        // a quarter-pixel step in a twinkle is invisible.
         for (int i = 0; i < 40; i++) {
             float sx = (i * 197 % 1000) / 1000f * w;
             float sy = (i * 331 % 1000) / 1000f * h * 0.45f;
             float tw = 0.5f + 0.5f * (float) Math.sin(t * 2 + i);
-            c.drawCircle(sx, sy, dp(1f) + tw * dp(1f), paint);
+            dot(Math.min(STAR_SIZES - 1, (int) (tw * STAR_SIZES)), sx, sy);
+        }
+        for (int k = 0; k < STAR_SIZES; k++) {
+            dots(c, k, dp(1f) + (k + 0.5f) / STAR_SIZES * dp(1f), 0x88FFFFFF);
         }
         drawMoon(c, w * 0.355f, h * 0.075f);
         drawFireworks(c);
         // Spotlights from the bottom corners: they sweep the sky when nothing is happening and
         // swing in onto the tower as the crowd builds. Each beam fades out along its length.
         int beam = celebrate ? 2 : crowd > 0.6f ? 1 : 0;
-        float len = h * 1.1f;
         for (int side = 0; side < 2; side++) {
             float ox = side == 0 ? w * 0.08f : w * 0.92f;
             double sweep = -Math.PI / 2 + Math.sin(t * 0.6 + side * 2) * 0.55;
@@ -1221,35 +1239,55 @@ final class MegaPullGame extends GameView {
             c.save();
             c.translate(ox, h);
             c.rotate((float) Math.toDegrees(a) + 90f);
-            tent.rewind();
-            tent.moveTo(-dp(6f), 0);
-            tent.lineTo(dp(6f), 0);
-            tent.lineTo(dp(70f), -len);
-            tent.lineTo(-dp(70f), -len);
-            tent.close();
             shaderPaint.setColor(0xFFFFFFFF);
             shaderPaint.setShader(beamShader[beam]);
-            c.drawPath(tent, shaderPaint);
+            c.drawPath(beamPath, shaderPaint);
             shaderPaint.setShader(null);
             c.restore();
         }
-        // The far side of the fair, pale in the haze, with a few lit windows.
-        paint.setColor(0xFF2E1E4A);
-        c.drawPath(farPath, paint);
-        for (int i = 0; i < farLights; i++) {
-            float tw = 0.6f + 0.4f * (float) Math.sin(t * 1.3 + i * 2.1);
-            paint.setColor(((int) (0x70 + 0x80 * tw) << 24) | (i % 3 == 0 ? 0xFF9EC4 : 0xFFC870));
-            c.drawCircle(farLightX[i], farLightY[i], dp(1.8f), paint);
+        // The far side of the fair and the ground (baked: the skyline path is concave and big).
+        if (!farLayer.ready(scene)) {
+            Canvas bc = farLayer.begin(-dp(30f), farBounds.top - dp(2f), w + dp(30f), h + dp(30f));
+            if (bc != null) {
+                drawFarAndGround(bc, w, h, false);
+                farLayer.end(scene);
+            }
         }
-        // Ground: the fair's floor, darkening toward the viewer.
-        shaderPaint.setColor(0xFFFFFFFF);
-        shaderPaint.setShader(groundShader);
-        c.drawRect(-dp(30f), h * HORIZON, w + dp(30f), h + dp(30f), shaderPaint);
-        shaderPaint.setShader(null);
+        if (farLayer.bmp != null) {
+            blit(c, farLayer);
+            drawFarLights(c, t);
+        } else {
+            drawFarAndGround(c, w, h, true);
+        }
         // The middle distance: a big wheel that turns faster as the crowd builds, and a helter-skelter.
         wheelAngle += dt * (0.12 + crowd * 0.35 + (celebrate ? 0.4 : 0));
-        drawWheel(c, w * 0.38f, h * 0.64f, h * 0.14f, h * 0.86f, t);
-        drawHelterSkelter(c, w * 0.655f, h * 0.59f, h * 0.87f, w * 0.02f, t);
+        float wx = w * 0.38f;
+        float wy = h * 0.64f;
+        float wr = h * 0.14f;
+        float sx = w * 0.655f;
+        float sTop = h * 0.59f;
+        float sGround = h * 0.87f;
+        float sHalf = w * 0.02f;
+        if (!rideLayer.ready(scene)) {
+            float peak = sTop - (sGround - sTop) * 0.2f;
+            Canvas bc = rideLayer.begin(wx - wr - dp(8f), Math.min(wy - wr, peak - dp(16f)) - dp(8f),
+                    sx + sHalf * 2.2f + dp(8f), Math.max(h * 0.86f, sGround) + dp(10f));
+            if (bc != null) {
+                drawWheelStatic(bc, wx, wy, wr, h * 0.86f);
+                drawSkelterStatic(bc, sx, sTop, sGround, sHalf);
+                rideLayer.end(scene);
+            }
+        }
+        if (rideLayer.bmp != null) {
+            blit(c, rideLayer);
+            drawWheelLive(c, wx, wy, wr, t);
+            drawSkelterLive(c, sx, sTop, sGround, sHalf, t);
+        } else {
+            drawWheelStatic(c, wx, wy, wr, h * 0.86f);
+            drawWheelLive(c, wx, wy, wr, t);
+            drawSkelterStatic(c, sx, sTop, sGround, sHalf);
+            drawSkelterLive(c, sx, sTop, sGround, sHalf, t);
+        }
         if (mode == Mode.STRIKE) {
             // The prize booth stands on two posts behind the right-hand tent.
             float bx0 = w * 0.60f;
@@ -1263,11 +1301,19 @@ final class MegaPullGame extends GameView {
         drawTent(c, 0, w, h, t);
         drawTent(c, 1, w, h, t);
         // A string of bulbs swinging across the top; they flicker faster as the crowd builds.
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(1.5f));
-        paint.setColor(0x50C8B8E0);
-        c.drawPath(wirePath, paint);
-        paint.setStyle(Paint.Style.FILL);
+        // The wire and the bulb holders are baked; the bulbs blink live.
+        if (!wireLayer.ready(scene)) {
+            Canvas bc = wireLayer.begin(-dp(6f), h * 0.08f - dp(12f), w + dp(6f), h * 0.18f + dp(8f));
+            if (bc != null) {
+                drawWire(bc, w, h);
+                wireLayer.end(scene);
+            }
+        }
+        if (wireLayer.bmp != null) {
+            blit(c, wireLayer);
+        } else {
+            drawWire(c, w, h);
+        }
         int n = 26;
         for (int i = 0; i < n; i++) {
             float f = i / (n - 1f);
@@ -1275,18 +1321,81 @@ final class MegaPullGame extends GameView {
             float y = h * 0.08f + (float) Math.sin(f * Math.PI) * h * 0.1f;
             boolean on = celebrate ? ((int) (t * 10) + i) % 2 == 0
                     : ((int) (t * (3 + crowd * 5)) + i) % 5 != 0;
-            int col = i % 3 == 0 ? 0xFFFF5A7A : i % 3 == 1 ? 0xFFF5C518 : 0xFF6BD8FF;
-            paint.setColor(0xFF1A1226);
-            c.drawRect(x - dp(2.5f), y - dp(8f), x + dp(2.5f), y - dp(3.5f), paint);
-            paint.setColor(on ? col : 0xFF3A2A48);
-            c.drawCircle(x, y, dp(5f), paint);
+            dot(on ? i % 3 : 3, x, y);
+        }
+        dots(c, 0, dp(5f), 0xFFFF5A7A);
+        dots(c, 1, dp(5f), 0xFFF5C518);
+        dots(c, 2, dp(5f), 0xFF6BD8FF);
+        dots(c, 3, dp(5f), 0xFF3A2A48);
+        // Glows and highlights after every bulb: the bulbs are far enough apart that nothing a
+        // glow touches is drawn after it, so the order change is invisible.
+        for (int i = 0; i < n; i++) {
+            float f = i / (n - 1f);
+            float x = w * f;
+            float y = h * 0.08f + (float) Math.sin(f * Math.PI) * h * 0.1f;
+            boolean on = celebrate ? ((int) (t * 10) + i) % 2 == 0
+                    : ((int) (t * (3 + crowd * 5)) + i) % 5 != 0;
             if (on) {
+                int col = i % 3 == 0 ? 0xFFFF5A7A : i % 3 == 1 ? 0xFFF5C518 : 0xFF6BD8FF;
                 Fx.glow(c, x, y, dp(16f), (col & 0x00FFFFFF) | 0x55000000);
-                paint.setColor(0xCCFFFFFF);
-                c.drawCircle(x - dp(1.5f), y - dp(1.5f), dp(1.6f), paint);
+                dot(4, x - dp(1.5f), y - dp(1.5f));
             }
         }
+        dots(c, 4, dp(1.6f), 0xCCFFFFFF);
         drawCrowd(c, w, h, dt);
+    }
+
+    private static final int STAR_SIZES = 4;
+    /** Far-window twinkle, in steps: an eighth of the swing each, too fine to see. */
+    private static final int TWINKLE_STEPS = 6;
+
+    /** The far side of the fair, pale in the haze, then the ground. Lights go between when live. */
+    private void drawFarAndGround(Canvas c, float w, float h, boolean withLights) {
+        paint.setColor(0xFF2E1E4A);
+        c.drawPath(farPath, paint);
+        if (withLights) {
+            drawFarLights(c, sessionSeconds);
+        }
+        // Ground: the fair's floor, darkening toward the viewer.
+        shaderPaint.setColor(0xFFFFFFFF);
+        shaderPaint.setShader(groundShader);
+        c.drawRect(-dp(30f), h * HORIZON, w + dp(30f), h + dp(30f), shaderPaint);
+        shaderPaint.setShader(null);
+    }
+
+    /**
+     * The far windows. Every one sits above the horizon, so drawing them after the ground (as the
+     * baked path does) changes nothing. Batched by colour and twinkle step.
+     */
+    private void drawFarLights(Canvas c, double t) {
+        for (int i = 0; i < farLights; i++) {
+            float tw = 0.6f + 0.4f * (float) Math.sin(t * 1.3 + i * 2.1);
+            int step = Math.max(0, Math.min(TWINKLE_STEPS - 1, (int) ((tw - 0.2f) / 0.8f * TWINKLE_STEPS)));
+            dot(step * 2 + (i % 3 == 0 ? 0 : 1), farLightX[i], farLightY[i]);
+        }
+        for (int step = 0; step < TWINKLE_STEPS; step++) {
+            float tw = 0.2f + (step + 0.5f) / TWINKLE_STEPS * 0.8f;
+            int a = (int) (0x70 + 0x80 * tw) << 24;
+            dots(c, step * 2, dp(1.8f), a | 0xFF9EC4);
+            dots(c, step * 2 + 1, dp(1.8f), a | 0xFFC870);
+        }
+    }
+
+    /** The wire the bulb string hangs from, and each bulb's holder. */
+    private void drawWire(Canvas c, float w, float h) {
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(1.5f));
+        paint.setColor(0x50C8B8E0);
+        c.drawPath(wirePath, paint);
+        paint.setStyle(Paint.Style.FILL);
+        int n = 26;
+        paint.setColor(0xFF1A1226);
+        for (int i = 0; i < n; i++) {
+            float f = i / (n - 1f);
+            float x = w * f;
+            float y = h * 0.08f + (float) Math.sin(f * Math.PI) * h * 0.1f;
+            c.drawRect(x - dp(2.5f), y - dp(8f), x + dp(2.5f), y - dp(3.5f), paint);
+        }
     }
 
     private void drawMoon(Canvas c, float x, float y) {
@@ -1312,8 +1421,11 @@ final class MegaPullGame extends GameView {
         c.drawRect(x1 - dp(2f), top, x1, bottom, paint);
     }
 
-    /** The big wheel: A-frame legs, two rims, spokes, chasing rim bulbs and swinging gondolas. */
-    private void drawWheel(Canvas c, float wx, float wy, float r, float ground, double t) {
+    /**
+     * The big wheel's fixed parts: shadow, A-frame legs and both rims. The rims used to be drawn
+     * over the spokes; the spokes are the rims' own colour at 60%, so over or under reads the same.
+     */
+    private void drawWheelStatic(Canvas c, float wx, float wy, float r, float ground) {
         paint.setColor(0x60000000);
         oval.set(wx - r * 0.8f, ground - dp(5f), wx + r * 0.8f, ground + dp(6f));
         c.drawOval(oval, paint);
@@ -1326,17 +1438,30 @@ final class MegaPullGame extends GameView {
         paint.setStrokeWidth(dp(3f));
         c.drawLine(wx - r * 0.42f, ground - (ground - wy) * 0.32f, wx + r * 0.42f, ground - (ground - wy) * 0.32f,
                 paint);
-        paint.setStrokeWidth(dp(1.5f));
-        paint.setColor(0x995E4590);
-        for (int i = 0; i < 12; i++) {
-            double a = wheelAngle + i * Math.PI / 6;
-            c.drawLine(wx, wy, wx + (float) Math.cos(a) * r, wy + (float) Math.sin(a) * r, paint);
-        }
         paint.setStrokeWidth(dp(3.5f));
         paint.setColor(0xFF5E4590);
         c.drawCircle(wx, wy, r, paint);
         paint.setStrokeWidth(dp(1.5f));
         c.drawCircle(wx, wy, r * 0.86f, paint);
+        paint.setStyle(Paint.Style.FILL);
+    }
+
+    private final float[] spokePts = new float[12 * 4];
+
+    /** The big wheel's moving parts: spokes, swinging gondolas, chasing rim bulbs and the hub. */
+    private void drawWheelLive(Canvas c, float wx, float wy, float r, double t) {
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(dp(1.5f));
+        paint.setColor(0x995E4590);
+        for (int i = 0; i < 12; i++) {
+            double a = wheelAngle + i * Math.PI / 6;
+            spokePts[i * 4] = wx;
+            spokePts[i * 4 + 1] = wy;
+            spokePts[i * 4 + 2] = wx + (float) Math.cos(a) * r;
+            spokePts[i * 4 + 3] = wy + (float) Math.sin(a) * r;
+        }
+        c.drawLines(spokePts, paint);
         paint.setStyle(Paint.Style.FILL);
         // Gondolas hang straight down whatever the wheel's angle, and swing a little.
         for (int i = 0; i < 12; i++) {
@@ -1351,13 +1476,16 @@ final class MegaPullGame extends GameView {
             paint.setColor(0x90FFD890);
             c.drawRect(gx - dp(6f) + sway, gy + dp(6f), gx + dp(6f) + sway, gy + dp(9.5f), paint);
         }
+        // Rim bulbs, batched by colour. They sit on the rim between the gondola hangers.
         int bulbs = 24;
         for (int i = 0; i < bulbs; i++) {
             double a = wheelAngle + i * Math.PI * 2 / bulbs;
             boolean lit = celebrate ? ((int) (t * 8) + i) % 2 == 0 : ((int) (t * 4) + i) % 3 != 0;
-            paint.setColor(lit ? (i % 2 == 0 ? 0xB8FFD070 : 0xB8FF7AA0) : 0xFF3A2A50);
-            c.drawCircle(wx + (float) Math.cos(a) * r, wy + (float) Math.sin(a) * r, dp(2.4f), paint);
+            dot(lit ? (i % 2 == 0 ? 0 : 1) : 2, wx + (float) Math.cos(a) * r, wy + (float) Math.sin(a) * r);
         }
+        dots(c, 0, dp(2.4f), 0xB8FFD070);
+        dots(c, 1, dp(2.4f), 0xB8FF7AA0);
+        dots(c, 2, dp(2.4f), 0xFF3A2A50);
         Fx.glow(c, wx, wy, dp(28f), 0x40FFD890);
         paint.setColor(0xFF7A5CA8);
         c.drawCircle(wx, wy, dp(7f), paint);
@@ -1365,8 +1493,11 @@ final class MegaPullGame extends GameView {
         c.drawCircle(wx, wy, dp(3f), paint);
     }
 
-    /** A striped helter-skelter: tapered tower, a spiral slide, a cone roof and a flag. */
-    private void drawHelterSkelter(Canvas c, float x, float top, float ground, float half, double t) {
+    /**
+     * A striped helter-skelter's fixed parts: tapered tower, a spiral slide, a cone roof and the
+     * gold finial. Baked, so the clipPath that cuts the slide's bands runs once, not every frame.
+     */
+    private void drawSkelterStatic(Canvas c, float x, float top, float ground, float half) {
         float topHalf = half * 0.62f;
         paint.setColor(0x60000000);
         oval.set(x - half * 2.2f, ground - dp(4f), x + half * 2.2f, ground + dp(5f));
@@ -1421,14 +1552,23 @@ final class MegaPullGame extends GameView {
         tent.close();
         paint.setColor(0xFF5E1A26);
         c.drawPath(tent, paint);
-        for (int i = 0; i < 5; i++) {
-            boolean lit = ((int) (t * 3) + i) % 2 == 0;
-            paint.setColor(lit ? 0xE0FFD070 : 0xFF3A2A50);
-            c.drawCircle(x - topHalf * 1.5f + i * topHalf * 0.75f, top + dp(3f), dp(2.2f), paint);
-        }
+        // (The roof bulbs are drawn live, before this in the original order; they sit on the
+        // roof's rim, clear of the finial, so drawing them after it changes nothing.)
         paint.setColor(GOLD);
         c.drawRect(x - dp(1f), peak - dp(16f), x + dp(1f), peak, paint);
         c.drawCircle(x, peak, dp(3f), paint);
+    }
+
+    /** The helter-skelter's moving parts: the blinking roof bulbs and the flag. */
+    private void drawSkelterLive(Canvas c, float x, float top, float ground, float half, double t) {
+        float topHalf = half * 0.62f;
+        for (int i = 0; i < 5; i++) {
+            boolean lit = ((int) (t * 3) + i) % 2 == 0;
+            dot(lit ? 0 : 1, x - topHalf * 1.5f + i * topHalf * 0.75f, top + dp(3f));
+        }
+        dots(c, 0, dp(2.2f), 0xE0FFD070);
+        dots(c, 1, dp(2.2f), 0xFF3A2A50);
+        float peak = top - (ground - top) * 0.2f;
         float flap = (float) Math.sin(t * 5 + 1.7) * dp(3f);
         tent.rewind();
         tent.moveTo(x + dp(1f), peak - dp(16f));
@@ -1451,6 +1591,67 @@ final class MegaPullGame extends GameView {
      * a doorway lit from inside with its curtains tied back.
      */
     private void drawTent(Canvas c, int k, float w, float h, double t) {
+        float tcx = k == 0 ? w * 0.17f : w * 0.83f;
+        float tw = w * 0.13f;
+        float roofTop = h * 0.50f;
+        float eave = h * 0.66f;
+        float floor = h * 0.9f;
+        float sag = dp(16f);
+        int stripes = tentX.length - 1;
+        for (int i = 0; i <= stripes; i++) {
+            tentX[i] = tcx + tw * (float) Math.sin(-Math.PI / 2 + Math.PI * i / stripes);
+        }
+        // 3.29: the whole tent is baked except its blinking valance bulbs and the pennant. The
+        // bulbs sit on the valance rail, clear of everything drawn after them in the original
+        // order (doorway, curtains, flagpole), so drawing them after the bake changes nothing.
+        Layer layer = tentLayer[k];
+        long scene = sceneKey();
+        if (!layer.ready(scene)) {
+            Canvas bc = layer.begin(tcx - tw * 1.2f, roofTop - dp(48f), tcx + tw * 1.2f, floor + dp(40f));
+            if (bc != null) {
+                drawTentBody(bc, k, w, h, t, false);
+                layer.end(scene);
+            }
+        }
+        if (layer.bmp != null) {
+            blit(c, layer);
+            drawTentBulbs(c, k, eave, t);
+        } else {
+            drawTentBody(c, k, w, h, t, true);
+        }
+        paint.setColor(0xFFF5C518);
+        float flap = (float) Math.sin(t * 5 + k) * dp(4f);
+        tent.rewind();
+        tent.moveTo(tcx + dp(1.5f), roofTop - dp(28f));
+        tent.lineTo(tcx + dp(26f), roofTop - dp(22f) + flap);
+        tent.lineTo(tcx + dp(1.5f), roofTop - dp(16f));
+        tent.close();
+        c.drawPath(tent, paint);
+    }
+
+    /** The valance bulbs, batched by colour, then their glows. */
+    private void drawTentBulbs(Canvas c, int k, float eave, double t) {
+        int stripes = tentX.length - 1;
+        for (int i = 0; i <= stripes; i++) {
+            boolean on = ((int) (t * 3) + i + k) % 2 == 0 || celebrate;
+            dot(on ? 0 : 1, tentX[i], eave - dp(2.5f));
+        }
+        dots(c, 0, dp(3.2f), 0xFFFFE08A);
+        dots(c, 1, dp(3.2f), 0xFF6A5040);
+        for (int i = 0; i <= stripes; i++) {
+            boolean on = ((int) (t * 3) + i + k) % 2 == 0 || celebrate;
+            if (on) {
+                Fx.glow(c, tentX[i], eave - dp(2.5f), dp(12f), 0x66FFD070);
+            }
+        }
+    }
+
+    /**
+     * A big top without its pennant: stripes spaced as they would be round a drum, a concave
+     * canvas roof, scalloped valance, shading from the tower's side, a lit doorway with its
+     * curtains tied back, and the flagpole. Bulbs only when drawn live ({@code withBulbs}).
+     */
+    private void drawTentBody(Canvas c, int k, float w, float h, double t, boolean withBulbs) {
         float tcx = k == 0 ? w * 0.17f : w * 0.83f;
         float tw = w * 0.13f;
         float roofTop = h * 0.50f;
@@ -1527,12 +1728,14 @@ final class MegaPullGame extends GameView {
         }
         paint.setColor(GOLD);
         c.drawRect(tentX[0], eave - dp(4f), tentX[stripes], eave - dp(1f), paint);
-        for (int i = 0; i <= stripes; i++) {
-            boolean on = ((int) (t * 3) + i + k) % 2 == 0 || celebrate;
-            paint.setColor(on ? 0xFFFFE08A : 0xFF6A5040);
-            c.drawCircle(tentX[i], eave - dp(2.5f), dp(3.2f), paint);
-            if (on) {
-                Fx.glow(c, tentX[i], eave - dp(2.5f), dp(12f), 0x66FFD070);
+        if (withBulbs) {
+            for (int i = 0; i <= stripes; i++) {
+                boolean on = ((int) (t * 3) + i + k) % 2 == 0 || celebrate;
+                paint.setColor(on ? 0xFFFFE08A : 0xFF6A5040);
+                c.drawCircle(tentX[i], eave - dp(2.5f), dp(3.2f), paint);
+                if (on) {
+                    Fx.glow(c, tentX[i], eave - dp(2.5f), dp(12f), 0x66FFD070);
+                }
             }
         }
         // The doorway, lit from inside.
@@ -1582,13 +1785,6 @@ final class MegaPullGame extends GameView {
         c.drawRect(tcx - dp(1.5f), roofTop - dp(30f), tcx + dp(1.5f), roofTop, paint);
         Fx.glow(c, tcx, roofTop - dp(30f), dp(12f), 0x66F5C518);
         c.drawCircle(tcx, roofTop - dp(30f), dp(3.5f), paint);
-        float flap = (float) Math.sin(t * 5 + k) * dp(4f);
-        tent.rewind();
-        tent.moveTo(tcx + dp(1.5f), roofTop - dp(28f));
-        tent.lineTo(tcx + dp(26f), roofTop - dp(22f) + flap);
-        tent.lineTo(tcx + dp(1.5f), roofTop - dp(16f));
-        tent.close();
-        c.drawPath(tent, paint);
     }
 
     /**
@@ -1597,6 +1793,118 @@ final class MegaPullGame extends GameView {
      * the back one smaller and lost in the haze; everyone has their own build, clothes and hat,
      * a few carry balloons, and the near rows are rim-lit from the tower.
      */
+    // Crowd atlas (3.29): every person, arms down and arm up, baked once per screen width.
+    private final Layer crowdAtlas = new Layer();
+    private static final int ATLAS_COLS = 16;
+    private int cellW;
+    private int cellH;
+    private int cellAnchor;
+    private final Rect crowdSrc = new Rect();
+    private final RectF crowdDst = new RectF();
+
+    /** A person's place in the crowd, exactly as drawCrowd places them. */
+    private float crowdX(float w, int i) {
+        int row = i / CROWD_ROW;
+        int j = i % CROWD_ROW;
+        float offset = row == 0 ? 0.5f : row == 1 ? 0f : 0.25f;
+        return w * (j + offset) / CROWD_ROW + crowdJit[i] * dp(16f);
+    }
+
+    /**
+     * Bakes the atlas: each cell holds one person standing on {@code cellAnchor}, at the same
+     * sub-pixel x they stand at on screen, so a blit lands them exactly where the live draw did.
+     */
+    private void ensureCrowdAtlas(float w) {
+        long k = key(29L, w);
+        if (crowdAtlas.ready(k)) {
+            return;
+        }
+        // Tallest pose: a raised hand ~76 dp above the feet; widest: that hand ~22 dp out.
+        cellW = 2 * (int) Math.ceil(dp(25f));
+        cellAnchor = (int) Math.ceil(dp(86f));
+        cellH = cellAnchor + (int) Math.ceil(dp(16f));
+        for (int i = 0; i < CROWD; i++) {
+            crowdFacing[i] = crowdX(w, i) < w * 0.5f ? 1f : -1f;
+        }
+        int rows = (CROWD * 2 + ATLAS_COLS - 1) / ATLAS_COLS;
+        Canvas bc = crowdAtlas.begin(0, 0, ATLAS_COLS * cellW, rows * cellH);
+        if (bc == null) {
+            return;
+        }
+        for (int i = 0; i < CROWD; i++) {
+            int row = i / CROWD_ROW;
+            float x = crowdX(w, i);
+            float frac = x - (float) Math.floor(x);
+            for (int pose = 0; pose < 2; pose++) {
+                int cell = i * 2 + pose;
+                float px = (cell % ATLAS_COLS) * cellW + cellW / 2 + frac;
+                float gy = (cell / ATLAS_COLS) * cellH + cellAnchor;
+                drawPerson(bc, i, row, px, gy, 0f, pose == 1);
+            }
+        }
+        crowdAtlas.end(k);
+    }
+
+    /**
+     * One person in the crowd, feet at {@code gy}: a raised arm behind the body, long hair, the
+     * rim light from the tower, body, neck, head and headwear. {@code x} decides which way they
+     * face, so the atlas passes the on-screen side through {@link #crowdFacing}.
+     */
+    private void drawPerson(Canvas c, int i, int row, float x, float gy, float rise, boolean armUp) {
+        float scale = row == 0 ? 1.06f : row == 1 ? 0.86f : 0.7f;
+        float haze = row == 0 ? 0f : row == 1 ? 0.3f : 0.58f;
+        float night = row == 0 ? 0.5f : row == 1 ? 0.6f : 0.7f;
+        int rimCol = row == 0 ? 0x80FFD8A8 : 0x50FFD8A8;
+        float s = scale * crowdTall[i];
+        float sw = scale * crowdWide[i];
+        float hr = dp(9f) * scale;
+        float torsoTop = gy - dp(34f) * s;
+        float headY = torsoTop - dp(4f) * scale - hr;
+        float dir = crowdFacing[i];   // the side facing the tower
+        int shirt = mix(shade(crowdShirt[i], night), HAZE, haze);
+        int skin = mix(shade(crowdSkin[i], night + 0.12f), HAZE, haze);
+        int hair = mix(crowdHair[i], HAZE, haze);
+        // A raised arm goes behind the body, so it is drawn first.
+        if (armUp) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeWidth(dp(6f) * scale);
+            paint.setColor(shirt);
+            float shx = x + dir * dp(8f) * sw;
+            float hx = x + dir * dp(15f) * sw;
+            float hy = torsoTop - dp(26f) * s;
+            c.drawLine(shx, torsoTop + dp(5f) * s, hx, hy, paint);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(skin);
+            c.drawCircle(hx, hy, dp(3.6f) * scale, paint);
+        }
+        if (crowdHat[i] == 2) {
+            // Long hair falls behind the head and shoulders.
+            paint.setColor(hair);
+            c.drawRoundRect(x - hr * 1.1f, headY - hr * 1.05f, x + hr * 1.1f, headY + hr * 1.5f,
+                    hr, hr, paint);
+        }
+        if (row < 2) {
+            // Rim light: the same shapes nudged toward the tower, mostly hidden by the body.
+            paint.setColor(rimCol);
+            c.drawRoundRect(x - dp(11f) * sw + dir * dp(1.8f), torsoTop - dp(1.2f),
+                    x + dp(11f) * sw + dir * dp(1.8f), gy + dp(10f) * s + rise, dp(8f) * sw, dp(8f) * sw,
+                    paint);
+            c.drawCircle(x + dir * dp(1.6f), headY - dp(1f), hr, paint);
+        }
+        paint.setColor(shirt);
+        c.drawRoundRect(x - dp(11f) * sw, torsoTop, x + dp(11f) * sw, gy + dp(10f) * s + rise,
+                dp(8f) * sw, dp(8f) * sw, paint);
+        paint.setColor(skin);
+        c.drawRect(x - dp(3f) * scale, headY + hr * 0.6f, x + dp(3f) * scale, torsoTop + dp(1f), paint);
+        c.drawCircle(x, headY, hr, paint);
+        drawHeadwear(c, crowdHat[i], x, headY, hr, hair, mix(shade(lighten(crowdShirt[i], 0.2f),
+                night + 0.1f), HAZE, haze), dir);
+    }
+
+    /** Which way each person faces (toward the tower), set by drawCrowd from where they stand. */
+    private final float[] crowdFacing = new float[CROWD];
+
     private void drawCrowd(Canvas c, float w, float h, float dt) {
         double t = sessionSeconds;
         float visible = 12 + crowd * (CROWD - 12);
@@ -1605,13 +1913,13 @@ final class MegaPullGame extends GameView {
             float want = order < visible ? 1f : 0f;
             crowdIn[i] += (want - crowdIn[i]) * Math.min(1f, 3f * dt);
         }
+        ensureCrowdAtlas(w);
         for (int row = 2; row >= 0; row--) {
             float scale = row == 0 ? 1.06f : row == 1 ? 0.86f : 0.7f;
             float rowGround = row == 0 ? h + dp(6f) : row == 1 ? h - dp(14f) : h - dp(30f);
             float haze = row == 0 ? 0f : row == 1 ? 0.3f : 0.58f;
             float night = row == 0 ? 0.5f : row == 1 ? 0.6f : 0.7f;
             float offset = row == 0 ? 0.5f : row == 1 ? 0f : 0.25f;
-            int rimCol = row == 0 ? 0x80FFD8A8 : 0x50FFD8A8;
             for (int j = 0; j < CROWD_ROW; j++) {
                 int i = row * CROWD_ROW + j;
                 float in = crowdIn[i];
@@ -1631,8 +1939,6 @@ final class MegaPullGame extends GameView {
                 float headY = torsoTop - dp(4f) * scale - hr;
                 float dir = x < w * 0.5f ? 1f : -1f;   // the side facing the tower
                 int shirt = mix(shade(crowdShirt[i], night), HAZE, haze);
-                int skin = mix(shade(crowdSkin[i], night + 0.12f), HAZE, haze);
-                int hair = mix(crowdHair[i], HAZE, haze);
                 boolean armUp = (celebrate && i % 3 == 0) || (crowd > 0.7f && i % 4 == 1)
                         || (crowd > 0.9f && i % 2 == 0);
                 // A balloon on a string, bobbing above.
@@ -1653,42 +1959,20 @@ final class MegaPullGame extends GameView {
                     paint.setColor(lighten(bc, 0.55f));
                     c.drawCircle(bx - dp(3.5f) * scale, by - dp(5f) * scale, dp(2.6f) * scale, paint);
                 }
-                // A raised arm goes behind the body, so it is drawn first.
-                if (armUp) {
-                    paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeCap(Paint.Cap.ROUND);
-                    paint.setStrokeWidth(dp(6f) * scale);
-                    paint.setColor(shirt);
-                    float shx = x + dir * dp(8f) * sw;
-                    float hx = x + dir * dp(15f) * sw;
-                    float hy = torsoTop - dp(26f) * s;
-                    c.drawLine(shx, torsoTop + dp(5f) * s, hx, hy, paint);
-                    paint.setStyle(Paint.Style.FILL);
-                    paint.setColor(skin);
-                    c.drawCircle(hx, hy, dp(3.6f) * scale, paint);
+                // 3.29: a settled person is one sprite from the crowd atlas (both arm poses are baked);
+                // anyone still walking in or out is drawn live, because their body stretches.
+                if (crowdAtlas.bmp != null && rise < dp(0.5f)) {
+                    int cell = i * 2 + (armUp ? 1 : 0);
+                    int sl = (cell % ATLAS_COLS) * cellW;
+                    int st = (cell / ATLAS_COLS) * cellH;
+                    crowdSrc.set(sl, st, sl + cellW, st + cellH);
+                    float dl = (float) Math.floor(x) - cellW / 2;
+                    float dtop = gy - cellAnchor;
+                    crowdDst.set(dl, dtop, dl + cellW, dtop + cellH);
+                    c.drawBitmap(crowdAtlas.bmp, crowdSrc, crowdDst, blitPaint);
+                } else {
+                    drawPerson(c, i, row, x, gy, rise, armUp);
                 }
-                if (crowdHat[i] == 2) {
-                    // Long hair falls behind the head and shoulders.
-                    paint.setColor(hair);
-                    c.drawRoundRect(x - hr * 1.1f, headY - hr * 1.05f, x + hr * 1.1f, headY + hr * 1.5f,
-                            hr, hr, paint);
-                }
-                if (row < 2) {
-                    // Rim light: the same shapes nudged toward the tower, mostly hidden by the body.
-                    paint.setColor(rimCol);
-                    c.drawRoundRect(x - dp(11f) * sw + dir * dp(1.8f), torsoTop - dp(1.2f),
-                            x + dp(11f) * sw + dir * dp(1.8f), gy + dp(10f) * s + rise, dp(8f) * sw, dp(8f) * sw,
-                            paint);
-                    c.drawCircle(x + dir * dp(1.6f), headY - dp(1f), hr, paint);
-                }
-                paint.setColor(shirt);
-                c.drawRoundRect(x - dp(11f) * sw, torsoTop, x + dp(11f) * sw, gy + dp(10f) * s + rise,
-                        dp(8f) * sw, dp(8f) * sw, paint);
-                paint.setColor(skin);
-                c.drawRect(x - dp(3f) * scale, headY + hr * 0.6f, x + dp(3f) * scale, torsoTop + dp(1f), paint);
-                c.drawCircle(x, headY, hr, paint);
-                drawHeadwear(c, crowdHat[i], x, headY, hr, hair, mix(shade(lighten(crowdShirt[i], 0.2f),
-                        night + 0.1f), HAZE, haze), dir);
                 // Pennants come out once it gets exciting.
                 if ((crowd > 0.55f || celebrate) && i % 5 == 0) {
                     float px = x + dp(11f) * sw;
@@ -1768,9 +2052,16 @@ final class MegaPullGame extends GameView {
         }
         paint.setColor(0xFF1A1016);
         c.drawCircle(x, y, r * 0.22f, paint);
-        bold(c, tickets + "", x + dp(44f), y + dp(6f), 20f + pop * 4f, 0xFFF5C518, Paint.Align.LEFT);
-        label(c, "TICKETS" + (ticketsThisGo > 0 ? "   +" + ticketsThisGo + " this go" : ""),
-                x + dp(44f), y + dp(20f), 9f, FAINT, Paint.Align.LEFT);
+        if (tickets != ticketTextKey) {
+            ticketTextKey = tickets;
+            ticketText = tickets + "";
+        }
+        if (ticketsThisGo != ticketCapKey) {
+            ticketCapKey = ticketsThisGo;
+            ticketCap = "TICKETS" + (ticketsThisGo > 0 ? "   +" + ticketsThisGo + " this go" : "");
+        }
+        bold(c, ticketText, x + dp(44f), y + dp(6f), 20f + pop * 4f, 0xFFF5C518, Paint.Align.LEFT);
+        label(c, ticketCap, x + dp(44f), y + dp(20f), 9f, FAINT, Paint.Align.LEFT);
     }
 
     /** Tickets arcing from the pull into the roll. They are the payout, so they have to be seen. */
@@ -1802,6 +2093,36 @@ final class MegaPullGame extends GameView {
      * is lit; the bars grow into place rather than appearing.
      */
     private void drawWeekBoard(Canvas c, float w, float h) {
+        // 3.29: baked, and rebaked only when something on it changes by a quarter pixel or more
+        // (a bar easing into place) - most of the time it is one blit.
+        float x0 = w * 0.025f;
+        float x1 = w * 0.195f;
+        float y0 = h * 0.47f;
+        float y1 = h * 0.66f;
+        float top = y0 + dp(26f);
+        float floor = y1 - dp(16f);
+        float peakW = Math.max(1f, Math.max(bell, maxWeek()));
+        long k = key(key(key(sceneKey(), weekToday), bell), peakW);
+        for (int i = 0; i < 7; i++) {
+            float bh = Math.max(0f, Math.min(1f, weekShown[i] / peakW)) * (floor - top);
+            k = key(key(k, Math.round(bh * 4f)), Math.round(week[i]));
+            k = key(k, week[i] > 0 ? 1 : 0);
+        }
+        if (!boardLayer.ready(k)) {
+            Canvas bc = boardLayer.begin(x0 - dp(14f), y0 - dp(8f), x1 + dp(14f), h * 0.9f + dp(6f));
+            if (bc != null) {
+                drawWeekBoardBody(bc, w, h);
+                boardLayer.end(k);
+            }
+        }
+        if (boardLayer.bmp != null) {
+            blit(c, boardLayer);
+        } else {
+            drawWeekBoardBody(c, w, h);
+        }
+    }
+
+    private void drawWeekBoardBody(Canvas c, float w, float h) {
         float x0 = w * 0.025f;
         float x1 = w * 0.195f;
         float y0 = h * 0.47f;
@@ -2051,7 +2372,22 @@ final class MegaPullGame extends GameView {
             paint.setColor(0x70000000);
             oval.set(x - sh, shelfY - dp(4f), x + sh, shelfY + dp(1f));
             c.drawOval(oval, paint);
-            drawPlush(c, x, shelfY - hop, size, PRIZE_COLOR[k], k, won ? 1f : 0.45f);
+            // 3.29: each plush (won or not) is baked once and blitted at its hop height.
+            Layer pl = plushLayer[k * 2 + (won ? 1 : 0)];
+            long pk = sceneKey();
+            if (!pl.ready(pk)) {
+                Canvas bc = pl.begin(x - size * 0.5f - dp(2f), shelfY - size * 1.35f - dp(2f),
+                        x + size * 0.5f + dp(2f), shelfY + size * 0.1f + dp(2f));
+                if (bc != null) {
+                    drawPlush(bc, x, shelfY, size, PRIZE_COLOR[k], k, won ? 1f : 0.45f);
+                    pl.end(pk);
+                }
+            }
+            if (pl.bmp != null) {
+                c.drawBitmap(pl.bmp, pl.x, pl.y - hop, blitPaint);
+            } else {
+                drawPlush(c, x, shelfY - hop, size, PRIZE_COLOR[k], k, won ? 1f : 0.45f);
+            }
             if (best > k && !won) {
                 // Won on an earlier go: a small star so the shelf shows your collection.
                 paint.setColor(0xFFF5C518);
@@ -2067,7 +2403,11 @@ final class MegaPullGame extends GameView {
                     Fx.glow(c, x, shelfY - size * 0.5f, size * 0.85f,
                             ((int) (0x40 + 0x50 * pulse) << 24) | 0x00F5C518);
                 }
-                label(c, PRIZE_COST[k] + " tkts" + (afford ? "  ·  TAP" : ""), x, shelfY + dp(40f),
+                int ai = afford ? 1 : 0;
+                if (costText[k][ai] == null) {
+                    costText[k][ai] = PRIZE_COST[k] + " tkts" + (afford ? "  ·  TAP" : "");
+                }
+                label(c, costText[k][ai], x, shelfY + dp(40f),
                         8.5f, afford ? 0xFFF5C518 : FAINT, Paint.Align.CENTER);
             }
         }
@@ -2079,6 +2419,51 @@ final class MegaPullGame extends GameView {
      * drawn with the scenery, behind the right-hand tent.
      */
     private void drawBooth(Canvas c, float w, float h, float shelfY) {
+        // 3.29: the booth is baked except its chasing bulbs, which hang clear of the shelf and
+        // brackets drawn after them, so they go on top of the bake unchanged.
+        long k = sceneKey();
+        float bx0 = w * 0.60f;
+        float bx1 = w * 0.955f;
+        float awnTop = h * 0.20f;
+        float awnBot = h * 0.245f;
+        if (!boothLayer.ready(k)) {
+            Canvas bc = boothLayer.begin(bx0 - dp(26f), Math.min(awnTop - dp(6f), awnBot - dp(84f)),
+                    bx1 + dp(26f), shelfY + dp(32f));
+            if (bc != null) {
+                drawBoothBody(bc, w, h, shelfY, false);
+                boothLayer.end(k);
+            }
+        }
+        if (boothLayer.bmp != null) {
+            blit(c, boothLayer);
+            drawBoothBulbs(c, bx0 - dp(14f), bx1 + dp(14f), awnBot, sessionSeconds);
+        } else {
+            drawBoothBody(c, w, h, shelfY, true);
+        }
+    }
+
+    /** The awning's chasing bulbs, batched by colour, then the glows on every other one. */
+    private void drawBoothBulbs(Canvas c, float bl, float br, float awnBot, double t) {
+        int n = 14;
+        float by = awnBot + dp(12f);
+        for (int i = 0; i < n; i++) {
+            float bx = bl + (br - bl) * (i + 0.5f) / n;
+            boolean on = celebrate ? ((int) (t * 10) + i) % 2 == 0 : ((int) (t * 4) + i) % 3 != 0;
+            dot(on ? 0 : 1, bx, by);
+        }
+        dots(c, 0, dp(3.2f), 0xFFFFE08A);
+        dots(c, 1, dp(3.2f), 0xFF5A4038);
+        for (int i = 0; i < n; i++) {
+            float bx = bl + (br - bl) * (i + 0.5f) / n;
+            boolean on = celebrate ? ((int) (t * 10) + i) % 2 == 0 : ((int) (t * 4) + i) % 3 != 0;
+            if (on && (i & 1) == 0) {
+                Fx.glow(c, bx, by, dp(14f), 0x66FFD070);
+            }
+        }
+    }
+
+    /** The prize booth: drape, folds, light, posts, then the awning and shelf. */
+    private void drawBoothBody(Canvas c, float w, float h, float shelfY, boolean withBulbs) {
         float bx0 = w * 0.60f;
         float bx1 = w * 0.955f;
         float awnTop = h * 0.20f;
@@ -2099,6 +2484,16 @@ final class MegaPullGame extends GameView {
         Fx.glow(c, bx0 + (bx1 - bx0) * 0.8f, awnBot + dp(8f), dp(90f), 0x30FFD890);
         drawPost(c, bx0 - dp(4f), bx0 + dp(6f), awnTop, shelfY + dp(11f));
         drawPost(c, bx1 - dp(6f), bx1 + dp(4f), awnTop, shelfY + dp(11f));
+        drawAwning(c, w, h, shelfY, withBulbs);
+    }
+
+    /** The striped awning, its bulbs (when live), and the shelf on its brackets. */
+    private void drawAwning(Canvas c, float w, float h, float shelfY, boolean withBulbs) {
+        float bx0 = w * 0.60f;
+        float bx1 = w * 0.955f;
+        float awnTop = h * 0.20f;
+        float awnBot = h * 0.245f;
+        double t = sessionSeconds;
         // Awning: wider at the front edge than at the back, so it leans out toward you.
         int n = 14;
         float tl = bx0 + dp(4f);
@@ -2141,15 +2536,8 @@ final class MegaPullGame extends GameView {
         c.drawRoundRect(tl - dp(6f), awnTop - dp(5f), tr + dp(6f), awnTop + dp(2f), dp(3f), dp(3f), paint);
         paint.setColor(0xFFF0D070);
         c.drawRect(tl - dp(4f), awnTop - dp(5f), tr + dp(4f), awnTop - dp(3.5f), paint);
-        for (int i = 0; i < n; i++) {
-            float bx = bl + (br - bl) * (i + 0.5f) / n;
-            float by = awnBot + dp(12f);
-            boolean on = celebrate ? ((int) (t * 10) + i) % 2 == 0 : ((int) (t * 4) + i) % 3 != 0;
-            paint.setColor(on ? 0xFFFFE08A : 0xFF5A4038);
-            c.drawCircle(bx, by, dp(3.2f), paint);
-            if (on && (i & 1) == 0) {
-                Fx.glow(c, bx, by, dp(14f), 0x66FFD070);
-            }
+        if (withBulbs) {
+            drawBoothBulbs(c, bl, br, awnBot, t);
         }
         // Shelf: a thick plank with a lit top edge, on a bracket at each post (the middle is
         // left clear for the PRIZES caption).
@@ -2410,6 +2798,25 @@ final class MegaPullGame extends GameView {
         c.scale(1f, 0.22f, cx, foot);
         Fx.glow(c, cx, foot, dp(170f), celebrate ? 0x70FFD070 : 0x40FFB070);
         c.restore();
+        // 3.29: the tower never changes, only the glow at its foot: baked once.
+        long k = sceneKey();
+        if (!towerLayer.ready(k)) {
+            Canvas bc = towerLayer.begin(cx - dp(96f), top - dp(20f), cx + dp(96f), foot + dp(12f));
+            if (bc != null) {
+                drawTowerStatic(bc, cx, top, base);
+                towerLayer.end(k);
+            }
+        }
+        if (towerLayer.bmp != null) {
+            blit(c, towerLayer);
+        } else {
+            drawTowerStatic(c, cx, top, base);
+        }
+    }
+
+    /** Shadow, brass rails, the column with its chevrons, the track, plinth, pad and crossbar. */
+    private void drawTowerStatic(Canvas c, float cx, float top, float base) {
+        float foot = base + dp(18f);
         paint.setColor(0x88000000);
         oval.set(cx - dp(92f), foot - dp(7f), cx + dp(92f), foot + dp(8f));
         c.drawOval(oval, paint);
@@ -2634,6 +3041,158 @@ final class MegaPullGame extends GameView {
         }
     }
 
+    /* ---------------- 3.29 perf: baked layers and batched dots ---------------- */
+
+    /*
+     * The tablet's GPU, not render(), was the wall: every concave path (tents, awning, chevrons,
+     * the far skyline) went through a software mask every frame, and the crowd alone was ~600
+     * draws. Everything that does not move is now drawn once into a bitmap and blitted; the parts
+     * that blink or move are drawn live on top, in their original order. Round lights of one colour
+     * and size go out as one drawPoints call, which the GPU batches into a single circle draw.
+     */
+
+    /** Bitmaps wider or taller than this are not baked: old mobile GPUs cap textures at 2048. */
+    private static final int BAKE_MAX = 2048;
+
+    /** One bitmap-backed layer: its canvas, and where it sits in scene coordinates. */
+    private static final class Layer {
+        Bitmap bmp;
+        Canvas canvas;
+        int x;
+        int y;
+        long key = Long.MIN_VALUE;
+
+        /** Sizes the layer to cover l..r, t..b, cleared; null when it cannot be baked. */
+        Canvas begin(float l, float t, float r, float b) {
+            int x0 = (int) Math.floor(l);
+            int y0 = (int) Math.floor(t);
+            int bw = (int) Math.ceil(r) - x0;
+            int bh = (int) Math.ceil(b) - y0;
+            if (bw <= 0 || bh <= 0 || bw > BAKE_MAX || bh > BAKE_MAX) {
+                bmp = null;
+                canvas = null;
+                key = Long.MIN_VALUE;
+                return null;
+            }
+            if (bmp == null || bmp.getWidth() != bw || bmp.getHeight() != bh) {
+                bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+                canvas = new Canvas(bmp);
+            } else {
+                bmp.eraseColor(0);
+            }
+            x = x0;
+            y = y0;
+            canvas.save();
+            canvas.translate(-x0, -y0);
+            return canvas;
+        }
+
+        void end(long k) {
+            canvas.restore();
+            bmp.prepareToDraw();
+            key = k;
+        }
+
+        boolean ready(long k) {
+            return bmp != null && key == k;
+        }
+
+        void drop() {
+            bmp = null;
+            canvas = null;
+            key = Long.MIN_VALUE;
+        }
+    }
+
+    /** Draws baked layers: filtered, because the shake moves them by fractions of a pixel. */
+    private final Paint blitPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Layer farLayer = new Layer();
+    private final Layer rideLayer = new Layer();
+    private final Layer[] tentLayer = {new Layer(), new Layer()};
+    private final Layer wireLayer = new Layer();
+    private final Layer boardLayer = new Layer();
+    private final Layer towerLayer = new Layer();
+    private final Layer boothLayer = new Layer();
+    private final Layer[] plushLayer = {new Layer(), new Layer(), new Layer(), new Layer(),
+            new Layer(), new Layer(), new Layer(), new Layer()};
+    private final RectF farBounds = new RectF();
+    // Labels rebuilt only when their number changes, so a steady frame allocates no strings.
+    private final String[] scaleText = new String[11];
+    private float scaleTextFor = Float.NaN;
+    private String bellText = "";
+    private int bellTextKey = Integer.MIN_VALUE;
+    private String recordText = "";
+    private int recordTextKey = Integer.MIN_VALUE;
+    private final String[][] costText = new String[4][2];
+    private String ticketText = "";
+    private int ticketTextKey = Integer.MIN_VALUE;
+    private String ticketCap = "";
+    private int ticketCapKey = Integer.MIN_VALUE;
+    private final Path beamPath = new Path();
+
+    private static long key(long k, float v) {
+        return k * 1000003L ^ Float.floatToIntBits(v);
+    }
+
+    private static long key(long k, int v) {
+        return k * 1000003L ^ v;
+    }
+
+    /** The scene's size as a layer key: every layer here is laid out from the view size. */
+    private long sceneKey() {
+        return key(key(17L, sceneW), sceneH);
+    }
+
+    private void blit(Canvas c, Layer l) {
+        c.drawBitmap(l.bmp, l.x, l.y, blitPaint);
+    }
+
+    // Dot buckets: x, y pairs, one bucket per colour and size, flushed as one drawPoints.
+    private static final int DOT_BUCKETS = 16;
+    private final float[][] dotPts = new float[DOT_BUCKETS][128];
+    private final int[] dotN = new int[DOT_BUCKETS];
+
+    private void dot(int k, float x, float y) {
+        int n = dotN[k];
+        if (n + 2 <= dotPts[k].length) {
+            dotPts[k][n] = x;
+            dotPts[k][n + 1] = y;
+            dotN[k] = n + 2;
+        }
+    }
+
+    /** Every dot in bucket {@code k} as a filled circle of {@code radius}, in one draw; empties it. */
+    private void dots(Canvas c, int k, float radius, int color) {
+        if (dotN[k] == 0) {
+            return;
+        }
+        Paint.Cap cap = paint.getStrokeCap();
+        float sw = paint.getStrokeWidth();
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(radius * 2f);
+        paint.setColor(color);
+        c.drawPoints(dotPts[k], 0, dotN[k], paint);
+        paint.setStrokeCap(cap);
+        paint.setStrokeWidth(sw);
+        dotN[k] = 0;
+    }
+
+    /** Lets the baked layers go with the screen; they are rebuilt on the next visit. */
+    private void dropLayers() {
+        farLayer.drop();
+        rideLayer.drop();
+        tentLayer[0].drop();
+        tentLayer[1].drop();
+        wireLayer.drop();
+        boardLayer.drop();
+        towerLayer.drop();
+        boothLayer.drop();
+        for (Layer l : plushLayer) {
+            l.drop();
+        }
+        crowdAtlas.drop();
+    }
+
     @Override
     protected void render(Canvas c, float dt) {
         float w = getWidth();
@@ -2695,28 +3254,48 @@ final class MegaPullGame extends GameView {
         float base = h * 0.86f;
         drawTowerBody(c, cx, top, base);
         // Bulbs up both edges of the tower: lit behind the puck, chasing once the bell rings.
+        // 3.29: batched by colour - four dot draws instead of 48 circles. The glows follow; no
+        // glow reaches a neighbouring bulb, so drawing them after every bulb changes nothing.
         int bulbs = 24;
         for (int i = 0; i < bulbs; i++) {
             float f = (i + 0.5f) / bulbs;
             float y = base - (base - top) * f;
             boolean lit = celebrate ? ((int) (sessionSeconds * 12) - i) % 4 == 0 || f <= puck : f <= puck;
-            int col = f > 0.85f ? 0xFFFF5A5A : f > 0.6f ? 0xFFF5C518 : 0xFF6BFFB8;
-            paint.setColor(lit ? col : 0xFF2A2140);
-            c.drawCircle(cx - dp(22f), y, dp(4f), paint);
-            c.drawCircle(cx + dp(22f), y, dp(4f), paint);
+            int b = !lit ? 3 : f > 0.85f ? 0 : f > 0.6f ? 1 : 2;
+            dot(b, cx - dp(22f), y);
+            dot(b, cx + dp(22f), y);
+        }
+        dots(c, 0, dp(4f), 0xFFFF5A5A);
+        dots(c, 1, dp(4f), 0xFFF5C518);
+        dots(c, 2, dp(4f), 0xFF6BFFB8);
+        dots(c, 3, dp(4f), 0xFF2A2140);
+        for (int i = 0; i < bulbs; i++) {
+            float f = (i + 0.5f) / bulbs;
+            float y = base - (base - top) * f;
+            boolean lit = celebrate ? ((int) (sessionSeconds * 12) - i) % 4 == 0 || f <= puck : f <= puck;
             if (lit) {
+                int col = f > 0.85f ? 0xFFFF5A5A : f > 0.6f ? 0xFFF5C518 : 0xFF6BFFB8;
                 Fx.glow(c, cx - dp(22f), y, dp(12f), (col & 0x00FFFFFF) | 0x66000000);
                 Fx.glow(c, cx + dp(22f), y, dp(12f), (col & 0x00FFFFFF) | 0x66000000);
             }
         }
         // Scale marks with watts.
+        if (scaleMax != scaleTextFor) {
+            scaleTextFor = scaleMax;
+            for (int i = 0; i <= 10; i++) {
+                scaleText[i] = Math.round(scaleMax * (i / 10f)) + "";
+            }
+        }
+        paint.setColor(0x66FFFFFF);
         for (int i = 0; i <= 10; i++) {
             float f = i / 10f;
             float y = base - (base - top) * f;
-            paint.setColor(0x66FFFFFF);
             c.drawRect(cx + dp(16f), y - dp(1f), cx + dp(28f), y + dp(1f), paint);
-            label(c, Math.round(scaleMax * f) + "", cx + dp(34f), y + dp(4f), 8.5f, FAINT,
-                    Paint.Align.LEFT);
+        }
+        for (int i = 0; i <= 10; i++) {
+            float f = i / 10f;
+            float y = base - (base - top) * f;
+            label(c, scaleText[i], cx + dp(34f), y + dp(4f), 8.5f, FAINT, Paint.Align.LEFT);
         }
         float bellY = base - (base - top) * Math.min(1f, bell / scaleMax);
         if (mode == Mode.STRIKE || mode == Mode.RIVAL || mode == Mode.TEN) {
@@ -2736,8 +3315,12 @@ final class MegaPullGame extends GameView {
             // Bell line.
             paint.setColor(rang ? 0xFFF5C518 : 0xFFF0B132);
             c.drawRect(cx - dp(40f), bellY - dp(2f), cx + dp(40f), bellY + dp(2f), paint);
-            label(c, "BELL  " + bell + " W" + (mode == Mode.STRIKE ? "  =  TEDDY" : ""), cx - dp(44f),
-                    bellY + dp(4f), 9f, TEXT, Paint.Align.RIGHT);
+            int bk = bell * 2 + (mode == Mode.STRIKE ? 1 : 0);
+            if (bk != bellTextKey) {
+                bellTextKey = bk;
+                bellText = "BELL  " + bell + " W" + (mode == Mode.STRIKE ? "  =  TEDDY" : "");
+            }
+            label(c, bellText, cx - dp(44f), bellY + dp(4f), 9f, TEXT, Paint.Align.RIGHT);
             // Record line: the best ever pull, so every go is measured against it.
             if (recordAtStart > 0) {
                 float recY = base - (base - top) * Math.min(1f, recordAtStart / scaleMax);
@@ -2745,8 +3328,12 @@ final class MegaPullGame extends GameView {
                 for (float dx = cx - dp(70f); dx < cx + dp(70f); dx += dp(12f)) {
                     c.drawRect(dx, recY - dp(1.5f), dx + dp(7f), recY + dp(1.5f), paint);
                 }
-                label(c, "RECORD  " + Math.round(recordAtStart) + " W", cx + dp(74f), recY + dp(4f), 9f,
-                        0xFF35D0BA, Paint.Align.LEFT);
+                int rk = Math.round(recordAtStart);
+                if (rk != recordTextKey) {
+                    recordTextKey = rk;
+                    recordText = "RECORD  " + rk + " W";
+                }
+                label(c, recordText, cx + dp(74f), recY + dp(4f), 9f, 0xFF35D0BA, Paint.Align.LEFT);
             }
         } else if (mode == Mode.STEADY && mark > 0) {
             // The mark band: land inside it five times running.

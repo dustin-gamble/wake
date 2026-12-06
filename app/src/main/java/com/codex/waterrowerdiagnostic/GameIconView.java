@@ -30,7 +30,7 @@ final class GameIconView extends View {
     enum Kind {
         GAUGES, ZOMBIE, RUNNER, BOSS, PACE, GHOST, RUN, INTERVALS, JOURNEY, STORM, ZONES,
         LADDER, TUG, COLLECTOR, DIVE, HEADRACE, CANYON, MEGAPULL, CHASE, ROCKET, CITY, SURF,
-        FLY, ZONEROW, RIVER, COACH, CREW, GRID, REGATTA, DAILY, SHUFFLE
+        FLY, ZONEROW, RIVER, COACH, CREW, GRID, REGATTA, DAILY, SHUFFLE, STARSHIP, DUNGEON
     }
 
     /* ---------- the shared clock ---------- */
@@ -586,6 +586,73 @@ final class GameIconView extends View {
                     }
                 }
                 p.setAlpha(255);
+                break;
+            }
+            case STARSHIP: {
+                // Stars stream past a wedge ship whose engines flare on each drive.
+                p.setColor(0xFFBFD3FF);
+                for (int i = 0; i < 6; i++) {
+                    float q = frac(t * 1.3f + i * 0.37f, 1f);
+                    float y = u(3) + ((i * 7) % 18) * u(1f);
+                    p.setAlpha(Math.round(200 * (1f - q)));
+                    c.drawRect(u(22) - q * u(22), y, u(22) - q * u(22) + u(2.5f), y + u(0.6f), p);
+                }
+                p.setAlpha(255);
+                float s = stroke(t, 2.4f, 0.3f);
+                c.translate(wave(t, 3.2f) * u(0.4f), wave(t, 2.1f) * u(0.8f));
+                p.setColor(0xFFF5C518);
+                p.setAlpha(Math.round(120 + 135 * s));
+                path.reset();
+                path.moveTo(u(6), u(10.5f));
+                path.lineTo(u(1.5f) - s * u(2.5f), u(12));
+                path.lineTo(u(6), u(13.5f));
+                path.close();
+                c.drawPath(path, p);
+                p.setAlpha(255);
+                p.setColor(color);
+                path.reset();
+                path.moveTo(u(21), u(12));
+                path.lineTo(u(10), u(7));
+                path.lineTo(u(6), u(9.5f));
+                path.lineTo(u(6), u(14.5f));
+                path.lineTo(u(10), u(17));
+                path.close();
+                c.drawPath(path, p);
+                p.setColor(0xFF0A0E14);
+                c.drawRect(u(12), u(11), u(16.5f), u(13), p);
+                break;
+            }
+            case DUNGEON: {
+                // A torchlit archway: the flame flickers and the doorway glows from within.
+                float flick = 0.6f * wave(t, 0.19f) + 0.4f * wave(t, 0.31f);
+                p.setColor(0xFFF0655D);
+                p.setAlpha(Math.round(60 + 50 * flick));
+                c.drawCircle(u(12), u(15), u(6.5f), p);
+                p.setAlpha(255);
+                p.setColor(color);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(u(2.2f));
+                r.set(u(6), u(5), u(18), u(17));
+                path.reset();
+                path.moveTo(u(6), u(22));
+                path.lineTo(u(6), u(11));
+                path.arcTo(r, 180f, 180f, false);
+                path.lineTo(u(18), u(22));
+                c.drawPath(path, p);
+                p.setStrokeWidth(u(1.2f));
+                for (int i = 0; i < 3; i++) {
+                    float y = u(17.5f) + i * u(1.6f);
+                    c.drawLine(u(8.5f) + i * u(0.8f), y, u(15.5f) - i * u(0.8f), y, p);
+                }
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(0xFF8D9BB0);
+                c.drawRect(u(20.2f), u(9), u(21.4f), u(14), p);
+                p.setColor(0xFFF5C518);
+                path.reset();
+                path.moveTo(u(19.6f), u(9));
+                path.quadTo(u(20.8f), u(4.5f) - flick * u(1.5f), u(22), u(9));
+                path.close();
+                c.drawPath(path, p);
                 break;
             }
             case DAILY: {

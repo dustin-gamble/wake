@@ -1,8 +1,10 @@
 package com.codex.waterrowerdiagnostic;
 
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
+import android.graphics.RectF;
 import android.graphics.Shader;
 
 /**
@@ -73,8 +75,12 @@ final class Fx {
                     continue;
                 }
                 float f = life[i] / maxLife[i];
+                int a = (int) (((color[i] >>> 24) & 0xFF) * f);
+                if (a <= 0) {
+                    continue;   // fully faded: a draw that changes no pixel still costs an op
+                }
                 paint.setColor(color[i]);
-                paint.setAlpha((int) (((color[i] >>> 24) & 0xFF) * f));
+                paint.setAlpha(a);
                 c.drawCircle(x[i], y[i], size[i] * (0.4f + 0.6f * f), paint);
             }
         }
@@ -97,45 +103,65 @@ final class Fx {
         }
     }
 
-    private static final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /**
+     * Glows are one shared alpha-only sprite drawn tinted by the paint colour, not a gradient each.
+     * Filter only, no anti-alias: the sprite's border texels are already transparent, and an AA
+     * quad edge costs coverage work for nothing.
+     */
+    private static final Paint glowPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private static final Paint vignettePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     /**
-     * Gradients for {@link #glow}, centred on the origin and reused. 3.19.5: the scenery pass calls
-     * glow ~70 times a frame in places (Mega Pull's bulbs), and a new RadialGradient each call is
-     * garbage the tablet's older hardware would stutter on. The emulator could not show that.
+     * 3.29.0, the tablet's GPU: every glow is the same 128 px ALPHA_8 sprite of a linear radial
+     * ramp (alpha 1 at the centre to 0 at the rim - exactly what the old two-stop RadialGradient
+     * drew), stretched to the glow's size and coloured by the paint. An ALPHA_8 bitmap takes its
+     * colour from the paint (the documented {@code Bitmap.extractAlpha()} behaviour), so one
+     * texture serves every colour, alpha and radius in every game.
      *
-     * <p>3.25.0: the cache was an {@code LruCache<Long, ...>} of 96. Two things were wrong with it,
-     * both reported independently by several of the graphics-pass agents: every lookup boxed its
-     * key, so a cache HIT still allocated - ~70 objects a frame in Mega Pull alone - and 96 slots
-     * were fewer than one game uses (Night Grid ~80, Zone Row ~50), so games evicted each other.
-     * It is now a direct-mapped table of 512 primitive keys: a hit allocates nothing, and a miss
-     * only overwrites the one slot its key hashes to.
+     * <p>Why: a gradient circle is its own GPU draw with its own shader uniforms, and two of them
+     * can never be merged, so a frame with 40 glows was 40 draws. Quads of one shared texture are
+     * batched by the renderer when they are drawn back to back (a row of bulbs, a pack's eyes),
+     * the texture is uploaded once for the life of the app, and the per-draw setup is a textured
+     * quad instead of building a gradient program. The quad covers 27% more pixels than the circle
+     * did, all of them transparent outside it - a fair trade for the draw count.
+     *
+     * <p>History: 3.19.5 cached the gradients (a new one per call was garbage), 3.25.0 made the
+     * cache allocation-free. This replaces both: there is nothing left to cache.
      */
-    private static final int GLOW_SLOTS = 512;
-    private static final long[] glowKeys = new long[GLOW_SLOTS];
-    private static final RadialGradient[] glowShaders = new RadialGradient[GLOW_SLOTS];
+    private static final int GLOW_PX = 128;
+    private static Bitmap glowSprite;
+    private static final RectF glowDst = new RectF();
+
+    private static Bitmap glowSprite() {
+        if (glowSprite == null) {
+            int n = GLOW_PX;
+            int[] px = new int[n * n];
+            float half = n / 2f;
+            for (int y = 0; y < n; y++) {
+                for (int x = 0; x < n; x++) {
+                    float dx = x + 0.5f - half;
+                    float dy = y + 0.5f - half;
+                    float d = (float) Math.sqrt(dx * dx + dy * dy) / half;
+                    int a = d >= 1f ? 0 : Math.round(255f * (1f - d));
+                    px[y * n + x] = a << 24;
+                }
+            }
+            Bitmap b = Bitmap.createBitmap(n, n, Bitmap.Config.ALPHA_8);
+            b.setPixels(px, 0, n, 0, 0, n, n);
+            glowSprite = b;
+        }
+        return glowSprite;
+    }
 
     /** Soft radial glow, e.g. behind the player or around a coin. */
     static void glow(Canvas c, float cx, float cy, float radius, int argb) {
-        int r = Math.max(1, Math.round(radius));
-        // Alpha quantised to 16 steps so a continuously fading glow reuses a handful of shaders.
-        int colour = (argb & 0x00FFFFFF) | ((((argb >>> 24) & 0xFF) & 0xF0) << 24);
-        long key = ((long) r << 32) ^ (colour & 0xFFFFFFFFL);
-        long mixed = key * 0x9E3779B97F4A7C15L;
-        int slot = (int) (mixed >>> 55) & (GLOW_SLOTS - 1);
-        RadialGradient g = glowShaders[slot];
-        if (g == null || glowKeys[slot] != key) {
-            g = new RadialGradient(0, 0, r, colour, colour & 0x00FFFFFF, Shader.TileMode.CLAMP);
-            glowShaders[slot] = g;
-            glowKeys[slot] = key;
+        if ((argb >>> 24) == 0 || radius <= 0f) {
+            return;
         }
-        c.save();
-        c.translate(cx, cy);
-        glowPaint.setShader(g);
-        c.drawCircle(0, 0, r, glowPaint);
-        glowPaint.setShader(null);
-        c.restore();
+        float r = Math.max(1f, Math.round(radius));
+        glowDst.set(cx - r, cy - r, cx + r, cy + r);
+        glowPaint.setColor(argb);
+        c.drawBitmap(glowSprite(), null, glowDst, glowPaint);
     }
 
     /**
@@ -178,7 +204,26 @@ final class Fx {
         vignettePaint.setColor(0xFFFFFFFF);
         vignettePaint.setAlpha(a);
         vignettePaint.setShader(g);
-        c.drawRect(0, 0, w, h, vignettePaint);
+        // 3.29.0: only where the vignette is not transparent. The gradient is clear out to 55% of
+        // its radius, and on a landscape screen that clear disc spans the full height across the
+        // middle: on the tablet's 1896x904 game view, a band 1,270 px wide in which every pixel
+        // was blended with nothing. Drawing just the two side strips (or top and bottom bands on a
+        // portrait view) gives the identical picture for a third of the fill. A full-screen
+        // blended pass every frame was one of the heaviest single draws a game made.
+        float cx = w / 2f;
+        float cy = h / 2f;
+        float r0 = Math.max(w, h) * 0.75f * 0.55f - 1f;
+        if (r0 > cy && r0 * r0 - cy * cy > 0f) {
+            float band = (float) Math.sqrt(r0 * r0 - cy * cy);
+            c.drawRect(0, 0, cx - band, h, vignettePaint);
+            c.drawRect(cx + band, 0, w, h, vignettePaint);
+        } else if (r0 > cx && r0 * r0 - cx * cx > 0f) {
+            float band = (float) Math.sqrt(r0 * r0 - cx * cx);
+            c.drawRect(0, 0, w, cy - band, vignettePaint);
+            c.drawRect(0, cy + band, w, h, vignettePaint);
+        } else {
+            c.drawRect(0, 0, w, h, vignettePaint);
+        }
         vignettePaint.setShader(null);
         vignettePaint.setAlpha(255);
     }

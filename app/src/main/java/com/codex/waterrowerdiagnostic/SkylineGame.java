@@ -521,6 +521,9 @@ final class SkylineGame extends GameView {
     SkylineGame(Context context, PersonalBests bests) {
         super(context);
         this.bests = bests;
+        // render() paints every pixel (sky above the horizon, land below), so a view background
+        // would only be one more full-screen fill for the GPU.
+        setBackground(null);
         java.util.Random r = new java.util.Random(31);
         for (int i = 0; i < windowSeed.length; i++) {
             windowSeed[i] = r.nextLong();
@@ -695,6 +698,7 @@ final class SkylineGame extends GameView {
         bests.recordHighest("city.rush", rushBestFloors);
         bests.recordHighest("city.repairs", repairsLifetime + repairsThisSession);
         bests.recordHighest("city.storms", stormsWeathered);
+        dropBakes();
     }
 
     private void saveLandmark() {
@@ -2218,6 +2222,8 @@ final class SkylineGame extends GameView {
 
     /** Everything but the HUD: this is also what photo mode renders into a bitmap. */
     private void drawWorld(Canvas c, float w, float h, boolean forPhoto) {
+        // A photo is one frame that is kept, so every sprite in it is brought up to date.
+        spriteBudget = forPhoto ? GRID * GRID : SPRITE_BUDGET;
         // Sky: a slow day-night cycle so a long row visibly passes time. A storm front pulls the
         // whole scene down toward night, so the city darkens with the weather and not just the sky.
         float tod = skyTod();
@@ -2448,22 +2454,56 @@ final class SkylineGame extends GameView {
 
         float offFar = wrap(-angle * dp(60f), w);
         float offNear = wrap(-angle * dp(115f), w);
-        paint.setColor(blend(0xFF1E2040, 0xFF9DB0C4, tod));
-        for (int k = 0; k < 2; k++) {
-            c.save();
-            c.translate(offFar - k * w, 0f);
-            c.drawPath(farSkyline, paint);
-            c.restore();
-        }
-        paint.setColor(blend(0xFF0B0F1E, 0xFF5E6C7C, tod));
-        for (int k = 0; k < 2; k++) {
-            c.save();
-            c.translate(offNear - k * w, 0f);
-            c.drawPath(nearSkyline, paint);
-            c.restore();
+        // 3.29: each silhouette is an alpha strip tinted by the hour - a blit, not a software mask.
+        ensureStrips(w, h);
+        boolean strips = farStrip != null && nearStrip != null;
+        if (strips) {
+            stripPaint.setColor(blend(0xFF1E2040, 0xFF9DB0C4, tod));
+            for (int k = 0; k < 2; k++) {
+                c.drawBitmap(farStrip, offFar - k * w, farStripTop, stripPaint);
+            }
+            stripPaint.setColor(blend(0xFF0B0F1E, 0xFF5E6C7C, tod));
+            for (int k = 0; k < 2; k++) {
+                c.drawBitmap(nearStrip, offNear - k * w, nearStripTop, stripPaint);
+            }
+        } else {
+            paint.setColor(blend(0xFF1E2040, 0xFF9DB0C4, tod));
+            for (int k = 0; k < 2; k++) {
+                c.save();
+                c.translate(offFar - k * w, 0f);
+                c.drawPath(farSkyline, paint);
+                c.restore();
+            }
+            paint.setColor(blend(0xFF0B0F1E, 0xFF5E6C7C, tod));
+            for (int k = 0; k < 2; k++) {
+                c.save();
+                c.translate(offNear - k * w, 0f);
+                c.drawPath(nearSkyline, paint);
+                c.restore();
+            }
         }
         float lights = Math.max(0f, Math.min(1f, (0.6f - tod) * 3f));
-        if (lights > 0.02f) {
+        if (lights > 0.02f && strips) {
+            // The far windows: two alpha strips (one per colour), rebaked every six-second slot.
+            long slot = (long) (sessionSeconds / 6.0);
+            if (slot != winSlot) {
+                bakeWindows(slot);
+            }
+            int a = (int) (lights * 200) << 24;
+            stripPaint.setColor(a | 0xCFE2FF);
+            for (int k = 0; k < 2; k++) {
+                c.drawBitmap(winStripA, offNear - k * w, nearStripTop, stripPaint);
+            }
+            stripPaint.setColor(a | 0xFFD890);
+            for (int k = 0; k < 2; k++) {
+                c.drawBitmap(winStripB, offNear - k * w, nearStripTop, stripPaint);
+            }
+            c.save();
+            c.translate(w * 0.5f, horizon);
+            c.scale(1f, 0.2f);
+            glow(c, 0f, 0f, w * 0.45f, ((int) (lights * 0x58) << 24) | 0xFF9A5A);
+            c.restore();
+        } else if (lights > 0.02f) {
             long slot = (long) (sessionSeconds / 6.0);
             float ww = dp(2.4f);
             float wh = dp(3.2f);
@@ -3461,6 +3501,97 @@ final class SkylineGame extends GameView {
         if (doorGlow[gx][gy] > 0f) {
             glow(c, sx, sy + th + bodyH, tw * 0.6f, ((int) (doorGlow[gx][gy] * 0xAA) << 24) | 0xFFD27A);
         }
+        // 3.29: a tower that is standing still is one cached sprite (faces, style, every window
+        // and its storm damage), blitted at its place and scale. Only what moves or blinks is
+        // drawn live after it, in its original order. Landing and cascading towers draw live.
+        if (!settling && lt >= CASCADE_END && floors > 0
+                && towerSprite(c, gx, gy, seedIdx, floors, floorsAll, lt, color, sx, sy, tod, on)) {
+            if (floors >= 8) {
+                paint.setColor(0xFF9AA5B1);
+                c.drawRect(sx - dp(1.5f), sy - th - dp(22f), sx + dp(1.5f), sy - th, paint);
+                boolean blink = ((int) (activeSeconds * 1.5) % 2) == 0;
+                paint.setColor(blink ? 0xFFFF4D4D : 0x66FF4D4D);
+                c.drawCircle(sx, sy - th - dp(24f), dp(3f), paint);
+            }
+            if (damage[gx][gy] > 0) {
+                drawDamageLive(c, gx, gy, sx, sy, tw, th, bh);
+            }
+            if (repairFlash[gx][gy] > 0f) {
+                glow(c, sx, sy + th, tw * 1.1f,
+                        ((int) (repairFlash[gx][gy] * 0x88) << 24) | 0xFFE8A8);
+            }
+            if (civic[gx][gy] >= 0) {
+                drawCivicSign(c, gx, gy, sx, sy, th, tod);
+            }
+            return;
+        }
+        towerBody(c, gx, gy, seedIdx, floors, floorsAll, lt, settling, color, sx, sy, tw, th, bh, tod, on);
+        boolean cascade = lt >= SQUASH_T && lt < CASCADE_END;
+        int newFrom = landBase[gx][gy];
+        int newTo = newFrom + landUnits[gx][gy];
+        if (cascade && newTo > newFrom) {
+            // The new floors glow warm while they come on.
+            float g = 1f - (lt - SQUASH_T) / (CASCADE_END - SQUASH_T);
+            float midY = sy + bodyH - (newFrom + (newTo - newFrom) * 0.5f) * bh + th * 0.5f;
+            glow(c, sx, midY, tw * (1.1f + 0.25f * (newTo - newFrom)),
+                    ((int) (g * g * 0x70) << 24) | 0xFFD27A);
+        }
+        // A mast with a blinking light on the tall ones.
+        if (floors >= 8 && !settling) {
+            paint.setColor(0xFF9AA5B1);
+            c.drawRect(sx - dp(1.5f), sy - th - dp(22f), sx + dp(1.5f), sy - th, paint);
+            boolean blink = ((int) (activeSeconds * 1.5) % 2) == 0;
+            paint.setColor(blink ? 0xFFFF4D4D : 0x66FF4D4D);
+            c.drawCircle(sx, sy - th - dp(24f), dp(3f), paint);
+        }
+        if (damage[gx][gy] > 0 && floors > 0) {
+            drawDamage(c, gx, gy, sx, sy, tw, th, bh);
+            drawDamageLive(c, gx, gy, sx, sy, tw, th, bh);
+        }
+        if (repairFlash[gx][gy] > 0f) {
+            glow(c, sx, sy + th, tw * 1.1f,
+                    ((int) (repairFlash[gx][gy] * 0x88) << 24) | 0xFFE8A8);
+        }
+
+        // The landing: the back of the dust ring, the block squashing on the roof, the front of it.
+        if (lt < 0.7f) {
+            project(gx, gy, landBase[gx][gy]);
+            float rx = px;
+            float ry = py;
+            int u = Math.max(1, landUnits[gx][gy]);
+            if (settling) {
+                dustRing(c, rx, ry, lt, u, false, tod);
+                // Squash on impact, stretch on the rebound, settle: a damped spring on the block.
+                float cq = 0.34f * (float) Math.exp(-lt * 11f) * (float) Math.cos(lt * 30f);
+                float hpx = newU * bh * (1f - cq);
+                float ws = 1f + 0.55f * cq;
+                float flashA = Math.max(0f, 1f - lt / 0.22f);
+                drawHero(c, sx, sy - hpx, tw * ws, th * ws, hpx, color, newU, flashA, tod, false);
+            }
+            dustRing(c, rx, ry, lt, u, true, tod);
+        }
+
+        if (civic[gx][gy] >= 0) {
+            if (settling) {
+                project(gx, gy, floorsAll);
+                drawCivicSign(c, gx, gy, px, py, th, tod);
+            } else {
+                drawCivicSign(c, gx, gy, sx, sy, th, tod);
+            }
+        }
+    }
+
+    /**
+     * A tower's faces, roof, crown, cladding and windows at {@code sx, sy} and tile size
+     * {@code tw, th, bh} - drawn live, or into a sprite at the bake's own scale.
+     */
+    private void towerBody(Canvas c, int gx, int gy, int seedIdx, int floors, int floorsAll, float lt,
+                           boolean settling, int color, float sx, float sy, float tw, float th, float bh,
+                           float tod, float on) {
+        float bodyH = floors * bh;
+        int left = blend(color, 0xFF000000, 0.42f);
+        int right = blend(color, 0xFF000000, 0.18f);
+        int roof = blend(color, 0xFFFFFFFF, 0.16f);
         if (floors > 0) {
             // Left face.
             paint.setColor(left);
@@ -3574,55 +3705,233 @@ final class SkylineGame extends GameView {
                 }
             }
         }
-        if (cascade && newTo > newFrom) {
-            // The new floors glow warm while they come on.
-            float g = 1f - (lt - SQUASH_T) / (CASCADE_END - SQUASH_T);
-            float midY = sy + bodyH - (newFrom + (newTo - newFrom) * 0.5f) * bh + th * 0.5f;
-            glow(c, sx, midY, tw * (1.1f + 0.25f * (newTo - newFrom)),
-                    ((int) (g * g * 0x70) << 24) | 0xFFD27A);
-        }
-        // A mast with a blinking light on the tall ones.
-        if (floors >= 8 && !settling) {
-            paint.setColor(0xFF9AA5B1);
-            c.drawRect(sx - dp(1.5f), sy - th - dp(22f), sx + dp(1.5f), sy - th, paint);
-            boolean blink = ((int) (activeSeconds * 1.5) % 2) == 0;
-            paint.setColor(blink ? 0xFFFF4D4D : 0x66FF4D4D);
-            c.drawCircle(sx, sy - th - dp(24f), dp(3f), paint);
-        }
-        if (damage[gx][gy] > 0 && floors > 0) {
-            drawDamage(c, gx, gy, sx, sy, tw, th, bh);
-        }
-        if (repairFlash[gx][gy] > 0f) {
-            glow(c, sx, sy + th, tw * 1.1f,
-                    ((int) (repairFlash[gx][gy] * 0x88) << 24) | 0xFFE8A8);
-        }
+    }
 
-        // The landing: the back of the dust ring, the block squashing on the roof, the front of it.
-        if (lt < 0.7f) {
-            project(gx, gy, landBase[gx][gy]);
-            float rx = px;
-            float ry = py;
-            int u = Math.max(1, landUnits[gx][gy]);
-            if (settling) {
-                dustRing(c, rx, ry, lt, u, false, tod);
-                // Squash on impact, stretch on the rebound, settle: a damped spring on the block.
-                float cq = 0.34f * (float) Math.exp(-lt * 11f) * (float) Math.cos(lt * 30f);
-                float hpx = newU * bh * (1f - cq);
-                float ws = 1f + 0.55f * cq;
-                float flashA = Math.max(0f, 1f - lt / 0.22f);
-                drawHero(c, sx, sy - hpx, tw * ws, th * ws, hpx, color, newU, flashA, tod, false);
-            }
-            dustRing(c, rx, ry, lt, u, true, tod);
-        }
+    /* ------------------------------------------- 3.29 perf: tower sprites, horizon strips ---------- */
 
-        if (civic[gx][gy] >= 0) {
-            if (settling) {
-                project(gx, gy, floorsAll);
-                drawCivicSign(c, gx, gy, px, py, th, tod);
-            } else {
-                drawCivicSign(c, gx, gy, sx, sy, th, tod);
-            }
+    /*
+     * The tablet's GPU was the wall, not render(): a ten-storey tower is ~70 draws (four windows a
+     * floor), and the two distant skylines are big concave paths that went through a software mask
+     * twice each, every frame. The camera turns the city but never a tower - a tower is the same
+     * iso prism wherever it stands - so each standing tower is baked once into a sprite and blitted
+     * at its place and scale. The skylines are alpha strips tinted by the time of day.
+     */
+
+    /** Bitmaps wider or taller than this are not baked: old mobile GPUs cap textures at 2048. */
+    private static final int BAKE_MAX = 2048;
+    /** Sprites are baked a little larger than drawn, then reused while the zoom stays in band. */
+    private static final float SPRITE_OVER = 1.2f;
+    private static final float SPRITE_MIN = 0.72f;
+    private static final float SPRITE_MAX = 1.04f;
+    /** Beyond this a stale sprite is too soft or too blocky to stand in while it waits its turn. */
+    private static final float SPRITE_FAR_MIN = 0.55f;
+    private static final float SPRITE_FAR_MAX = 1.3f;
+    /** Rebakes allowed per frame, so a zoom never rebuilds the whole city in one frame. */
+    private static final int SPRITE_BUDGET = 3;
+
+    private final Bitmap[] spriteBmp = new Bitmap[GRID * GRID];
+    private final Canvas[] spriteCanvas = new Canvas[GRID * GRID];
+    private final int[] spriteW = new int[GRID * GRID];
+    private final int[] spriteH = new int[GRID * GRID];
+    private final float[] spriteAx = new float[GRID * GRID];
+    private final float[] spriteAy = new float[GRID * GRID];
+    private final float[] spriteTw = new float[GRID * GRID];
+    private final long[] spriteShape = new long[GRID * GRID];
+    private final long[] spriteLight = new long[GRID * GRID];
+    private int spriteBudget;
+    private final android.graphics.Rect spriteSrc = new android.graphics.Rect();
+    private final RectF spriteDst = new RectF();
+    /** Filtered: sprites are scaled and land on fractional pixels as the city turns. */
+    private final Paint spritePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+
+    private static long key(long k, int v) {
+        return k * 1000003L ^ v;
+    }
+
+    /**
+     * Draws a standing tower from its sprite, baking it first if its look or the zoom has moved
+     * on and this frame's rebake budget allows. Returns false when the caller must draw it live.
+     */
+    private boolean towerSprite(Canvas c, int gx, int gy, int idx, int floors, int floorsAll, float lt,
+                                int color, float sx, float sy, float tod, float on) {
+        // Wholly off screen (the camera is in close): nothing of it would be seen, so neither bake
+        // nor draw it. The caller still runs the live parts, so the embers' random draws match.
+        float reach = gTw * 1.5f + dp(48f);
+        if (sx + reach < 0f || sx - reach > getWidth() || sy + gTh + floors * gBh + dp(48f) < 0f
+                || sy - reach > getHeight()) {
+            return true;
         }
+        int st = style[gx][gy];
+        long shape = key(key(key(key(key(31L, floors), floorsAll), color), st), damage[gx][gy]);
+        shape = key(shape, sessionFloors[gx][gy]);
+        long seed = windowSeed[idx];
+        shape = key(key(shape, (int) seed), (int) (seed >>> 32));
+        // Lights in 24 steps, the lit share in 64 and (for tiled roofs) daylight in 48: each step
+        // is far below what the eye can see, and the sky itself already steps in 48.
+        long light = key(key(17L, Math.round(on * 24f)), on > 0.05f ? 1 : 0);
+        light = key(light, Math.round(litShare * 64f));
+        if (st == 1) {
+            light = key(light, (int) (tod * 48));
+        }
+        boolean have = spriteBmp[idx] != null && spriteShape[idx] == shape;
+        float r = have ? gTw / spriteTw[idx] : 0f;
+        boolean exact = have && spriteLight[idx] == light && r >= SPRITE_MIN && r <= SPRITE_MAX;
+        if (!exact && spriteBudget > 0) {
+            if (!bakeTower(gx, gy, idx, floors, floorsAll, lt, color, tod, on)) {
+                return false;
+            }
+            spriteBudget--;
+            spriteShape[idx] = shape;
+            spriteLight[idx] = light;
+            r = gTw / spriteTw[idx];
+        } else if (!have || r < SPRITE_FAR_MIN || r > SPRITE_FAR_MAX) {
+            return false;
+        }
+        float ax = spriteAx[idx];
+        float ay = spriteAy[idx];
+        spriteSrc.set(0, 0, spriteW[idx], spriteH[idx]);
+        spriteDst.set(sx - ax * r, sy - ay * r, sx + (spriteW[idx] - ax) * r, sy + (spriteH[idx] - ay) * r);
+        c.drawBitmap(spriteBmp[idx], spriteSrc, spriteDst, spritePaint);
+        return true;
+    }
+
+    /** Bakes one tower at {@link #SPRITE_OVER} times the current tile size. */
+    private boolean bakeTower(int gx, int gy, int idx, int floors, int floorsAll, float lt, int color,
+                              float tod, float on) {
+        float tw = gTw * SPRITE_OVER;
+        float th = tw * 0.52f;
+        float bh = tw * 0.62f;
+        float half = Math.max(tw * 1.25f, tw + dp(16f)) + dp(4f);
+        float up = Math.max(tw * 1.45f + dp(16f), tw * 1.25f) + dp(4f);
+        int bw = (int) Math.ceil(half * 2f);
+        int bhp = (int) Math.ceil(up + th + floors * bh + dp(4f));
+        if (bw > BAKE_MAX || bhp > BAKE_MAX || bw <= 0 || bhp <= 0) {
+            return false;
+        }
+        Bitmap b = spriteBmp[idx];
+        if (b == null || b.getWidth() < bw || b.getHeight() < bhp
+                || (long) b.getWidth() * b.getHeight() > (long) bw * bhp * 2L) {
+            // A little slack, so a zoom drifting in does not reallocate on every rebake.
+            int aw = Math.min(BAKE_MAX, (int) (bw * 1.12f) + 2);
+            int ah = Math.min(BAKE_MAX, (int) (bhp * 1.12f) + 2);
+            b = Bitmap.createBitmap(aw, ah, Bitmap.Config.ARGB_8888);
+            spriteBmp[idx] = b;
+            spriteCanvas[idx] = new Canvas(b);
+        } else {
+            b.eraseColor(0);
+        }
+        Canvas bc = spriteCanvas[idx];
+        bc.save();
+        bc.translate(half, up);
+        towerBody(bc, gx, gy, idx, floors, floorsAll, lt, false, color, 0f, 0f, tw, th, bh, tod, on);
+        if (damage[gx][gy] > 0) {
+            drawDamage(bc, gx, gy, 0f, 0f, tw, th, bh);
+        }
+        bc.restore();
+        paint.setStyle(Paint.Style.FILL);
+        paint.setShader(null);
+        b.prepareToDraw();
+        spriteW[idx] = bw;
+        spriteH[idx] = bhp;
+        spriteAx[idx] = half;
+        spriteAy[idx] = up;
+        spriteTw[idx] = tw;
+        return true;
+    }
+
+    // The distant skylines and the far city's windows, as alpha strips one view wide.
+    private Bitmap farStrip;
+    private Bitmap nearStrip;
+    private Bitmap winStripA;
+    private Bitmap winStripB;
+    private Canvas winCanvasA;
+    private Canvas winCanvasB;
+    private float farStripTop;
+    private float nearStripTop;
+    private float stripBuiltW = -1f;
+    private float stripBuiltH = -1f;
+    private long winSlot = Long.MIN_VALUE;
+    private final Paint stripPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint bakePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF stripBounds = new RectF();
+
+    /** Bakes the two silhouettes into alpha strips, once per view size (after buildSkyline). */
+    private void ensureStrips(float w, float h) {
+        if (stripBuiltW == w && stripBuiltH == h) {
+            return;
+        }
+        stripBuiltW = w;
+        stripBuiltH = h;
+        farStrip = alphaStrip(farSkyline, w);
+        farStripTop = stripBounds.top;
+        nearStrip = alphaStrip(nearSkyline, w);
+        nearStripTop = stripBounds.top;
+        winSlot = Long.MIN_VALUE;
+        winStripA = null;
+        winStripB = null;
+        if (nearStrip != null) {
+            winStripA = Bitmap.createBitmap(nearStrip.getWidth(), nearStrip.getHeight(), Bitmap.Config.ALPHA_8);
+            winStripB = Bitmap.createBitmap(nearStrip.getWidth(), nearStrip.getHeight(), Bitmap.Config.ALPHA_8);
+            winCanvasA = new Canvas(winStripA);
+            winCanvasB = new Canvas(winStripB);
+        }
+    }
+
+    /** One silhouette path as an ALPHA_8 bitmap; its top lands in {@link #stripBounds}. */
+    private Bitmap alphaStrip(Path p, float w) {
+        p.computeBounds(stripBounds, false);
+        stripBounds.top = (float) Math.floor(stripBounds.top - 2f);
+        int bw = (int) Math.ceil(w);
+        int bh = (int) Math.ceil(stripBounds.bottom + 2f - stripBounds.top);
+        if (bw <= 0 || bh <= 0 || bw > BAKE_MAX || bh > BAKE_MAX) {
+            return null;
+        }
+        Bitmap b = Bitmap.createBitmap(bw, bh, Bitmap.Config.ALPHA_8);
+        Canvas bc = new Canvas(b);
+        bc.translate(0f, -stripBounds.top);
+        bakePaint.setStyle(Paint.Style.FILL);
+        bakePaint.setColor(0xFFFFFFFF);
+        bc.drawPath(p, bakePaint);
+        b.prepareToDraw();
+        return b;
+    }
+
+    /** The far windows lit in this six-second slot, by colour, into the two window strips. */
+    private void bakeWindows(long slot) {
+        winSlot = slot;
+        winStripA.eraseColor(0);
+        winStripB.eraseColor(0);
+        float ww = dp(2.4f);
+        float wh = dp(3.2f);
+        bakePaint.setStyle(Paint.Style.FILL);
+        bakePaint.setColor(0xFFFFFFFF);
+        for (int i = 0; i < skyWinCount; i++) {
+            if (((i * 2654435761L + slot * 40503L) >>> 9 & 7L) == 0L) {
+                continue;
+            }
+            Canvas wc = i % 3 == 0 ? winCanvasA : winCanvasB;
+            float y = skyWinY[i] - nearStripTop;
+            wc.drawRect(skyWinX[i], y, skyWinX[i] + ww, y + wh, bakePaint);
+        }
+        winStripA.prepareToDraw();
+        winStripB.prepareToDraw();
+    }
+
+    /** Lets the baked sprites and strips go with the screen; they are rebuilt on the next visit. */
+    private void dropBakes() {
+        for (int i = 0; i < spriteBmp.length; i++) {
+            spriteBmp[i] = null;
+            spriteCanvas[i] = null;
+            spriteShape[i] = Long.MIN_VALUE;
+        }
+        farStrip = null;
+        nearStrip = null;
+        winStripA = null;
+        winStripB = null;
+        winCanvasA = null;
+        winCanvasB = null;
+        stripBuiltW = -1f;
+        stripBuiltH = -1f;
     }
 
     /** A window that has just come on: dark until its turn, then a white flash that cools to lit. */
@@ -3801,6 +4110,13 @@ final class SkylineGame extends GameView {
         paint.setColor(0xFFF0B132);
         c.drawLine(sx - tw, sy + broken, sx, bottom, paint);
         c.drawLine(sx, bottom, sx + tw, sy + broken, paint);
+        paint.setStyle(Paint.Style.FILL);
+    }
+
+    /** The damage marker's blink and its embers: live every frame, sprite or not. */
+    private void drawDamageLive(Canvas c, int gx, int gy, float sx, float sy, float tw, float th,
+                                float bh) {
+        float broken = damage[gx][gy] * bh;
         paint.setStyle(Paint.Style.FILL);
         boolean blink = ((int) (sessionSeconds * 2.5)) % 2 == 0;
         paint.setColor(blink ? 0xFFF0655D : 0x55F0655D);

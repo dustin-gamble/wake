@@ -13,26 +13,6 @@ const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const DATA_DIR = path.join(ROOT, 'data');
 const EVENTS_FILE = path.join(DATA_DIR, 'events.jsonl');
-/**
- * Cesium Ion token for the flight view. Kept out of source: set CESIUM_ION_TOKEN in the
- * environment, or drop {"ionToken":"..."} into server/cesium.local.json (gitignored). It is
- * injected into fly.html at request time, so no build step and nothing committed.
- */
-const CESIUM_CONFIG_FILE = path.join(ROOT, 'cesium.local.json');
-
-function cesiumToken() {
-  if (process.env.CESIUM_ION_TOKEN) {
-    return process.env.CESIUM_ION_TOKEN.trim();
-  }
-  try {
-    const raw = fs.readFileSync(CESIUM_CONFIG_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    return typeof parsed.ionToken === 'string' ? parsed.ionToken.trim() : '';
-  } catch {
-    return '';   // no token: the page falls back to OpenStreetMap
-  }
-}
-
 const clients = new Set();
 const events = [];
 const browserCheckins = new Map();
@@ -513,9 +493,6 @@ function handleApi(req, res, pathname, query) {
     return true;
   }
 
-  // The tablet app fetches this once and caches it, so Coast Flight's maps keep working with
-  // the laptop switched off. Same credential the /fly page is already served with, on the same
-  // local network - no wider exposure, and still nothing stored in source.
   // The tablet posts a PNG of its own screen here. Getting images off a kiosk-locked tablet is
   // otherwise painful: no file manager, no app switcher, and the built-in screenshot lands in a
   // gallery you cannot reach. Body is the raw PNG; X-Shot-Name says which screen it was.
@@ -880,11 +857,6 @@ function handleApi(req, res, pathname, query) {
     return true;
   }
 
-  if (pathname === '/api/cesium-token' && req.method === 'GET') {
-    sendJson(res, 200, { ionToken: cesiumToken() });
-    return true;
-  }
-
   if (pathname === '/api/events/stream' && req.method === 'GET') {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -957,10 +929,7 @@ function handleApi(req, res, pathname, query) {
 }
 
 function serveStatic(req, res, pathname) {
-  // Friendly URL for the flight view; everything else maps straight to a file.
-  const relative = pathname === '/' ? '/index.html'
-    : pathname === '/fly' || pathname === '/fly/' ? '/fly.html'
-    : pathname;
+  const relative = pathname === '/' ? '/index.html' : pathname;
   let decoded;
   try {
     decoded = decodeURIComponent(relative);
@@ -974,24 +943,6 @@ function serveStatic(req, res, pathname) {
   if (resolved !== PUBLIC_DIR && !resolved.startsWith(PUBLIC_DIR + path.sep)) {
     res.writeHead(403);
     res.end('forbidden');
-    return;
-  }
-
-  if (resolved.endsWith('fly.html')) {
-    fs.readFile(resolved, 'utf8', (error, html) => {
-      if (error) {
-        res.writeHead(404);
-        res.end('not found');
-        return;
-      }
-      const token = cesiumToken();
-      const body = html.replace('__CESIUM_ION_TOKEN__', token.replace(/[\\"]/g, ''));
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store',
-      });
-      res.end(body);
-    });
     return;
   }
 
@@ -1079,10 +1030,6 @@ server.listen(PORT, HOST, () => {
   }
   console.log('');
   console.log('Open the non-localhost address on the rower tablet.');
-  console.log(cesiumToken()
-    ? 'Coast Flight: Cesium Ion token found - photorealistic maps available at /fly'
-    : 'Coast Flight: no Cesium Ion token - /fly will use OpenStreetMap. Set CESIUM_ION_TOKEN'
-      + ' or create server/cesium.local.json with {"ionToken":"..."}');
 });
 
 const discoveryServer = dgram.createSocket('udp4');

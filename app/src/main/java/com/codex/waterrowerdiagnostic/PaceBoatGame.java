@@ -285,6 +285,17 @@ class PaceBoatGame extends GameView {
     private android.graphics.LinearGradient hillFarShader;
     private android.graphics.LinearGradient hillMidShader;
     private float hillW = -1f;
+    // The two ranges baked into strips one screen wide: a full-width path that is mostly off one
+    // edge is rasterised on the CPU and uploaded every frame; a strip is one texture draw.
+    private android.graphics.Bitmap hillFarBmp;
+    private android.graphics.Bitmap hillMidBmp;
+    private float hillBmpW = -1f;
+    private float hillBmpBase = Float.NaN;
+    private int hillFarTop;
+    private int hillMidTop;
+    private boolean hillBakeFailed;
+    private final android.graphics.RectF hillDst = new android.graphics.RectF();
+    private final Paint hillBlit = new Paint(Paint.FILTER_BITMAP_FLAG);
     private android.graphics.LinearGradient shoreShader;
     private float shoreTop = -1f;
     private float shoreBottom = -1f;
@@ -1745,7 +1756,8 @@ class PaceBoatGame extends GameView {
 
     private void drawWakeTrails(Canvas c, float w, float len, float top, float bottom, float dt) {
         scenePaint.setStyle(Paint.Style.STROKE);
-        scenePaint.setStrokeCap(Paint.Cap.ROUND);
+        // Square caps: a rectangle each instead of a tessellated path (up to ~250 dashes a frame).
+        scenePaint.setStrokeCap(Paint.Cap.SQUARE);
         float ppm = camPpm * (1f + punch);
         for (int k = 0; k < TRAILS; k++) {
             if (trAge[k] < 0f) {
@@ -1823,7 +1835,8 @@ class PaceBoatGame extends GameView {
         float half = len / 2f;
         float kick = 0.6f + 0.6f * phase;
         scenePaint.setStyle(Paint.Style.STROKE);
-        scenePaint.setStrokeCap(Paint.Cap.ROUND);
+        // Square caps: under the boat's rotate-and-squash a square-capped line is still one rectangle.
+        scenePaint.setStrokeCap(Paint.Cap.SQUARE);
         scenePaint.setStrokeWidth(Math.max(dp(1.6f), len * 0.014f));
         scenePaint.setColor(((int) (200 * s * alpha) << 24) | 0x00EAF4FB);
         float back = len * (0.10f + 0.10f * s * kick);
@@ -2652,8 +2665,13 @@ class PaceBoatGame extends GameView {
         // Two ranges behind the bank's own ridge, palest and slowest first, so the haze deepens with
         // distance. RiverScenery paints the nearer ridge and treeline (up to ~20dp above the bank),
         // and these rise well above it. Each outline repeats exactly every screen width.
-        drawRange(c, hillFar, hillFarShader, w, bankTop, you * ppm * 0.015);
-        drawRange(c, hillMid, hillMidShader, w, bankTop, you * ppm * 0.035);
+        if (ensureHillBitmaps(w, bankTop)) {
+            blitRange(c, hillFarBmp, hillFarTop, w, you * ppm * 0.015);
+            blitRange(c, hillMidBmp, hillMidTop, w, you * ppm * 0.035);
+        } else {
+            drawRange(c, hillFar, hillFarShader, w, bankTop, you * ppm * 0.015);
+            drawRange(c, hillMid, hillMidShader, w, bankTop, you * ppm * 0.035);
+        }
         // A few lit windows high on the mid range: someone is home.
         double midOff = (you * ppm * 0.035) % w;
         for (int j = 0; j < 9; j++) {
@@ -2667,6 +2685,62 @@ class PaceBoatGame extends GameView {
             float blink = (j % 3 == 0) ? 0.6f + 0.4f * (float) Math.sin(t * 0.9 + j) : 1f;
             scenePaint.setColor(((int) (190 * blink) << 24) | 0x00FFD58A);
             c.drawRect(x - dp(1.5f), y - dp(1.5f), x + dp(1.5f), y + dp(1.5f), scenePaint);
+        }
+    }
+
+    /** The baked range at the same scroll as {@link #drawRange}: two copies, one screen apart. */
+    private void blitRange(Canvas c, android.graphics.Bitmap bmp, int top, float w, double scroll) {
+        float off = (float) (scroll % w);
+        float bw = bmp.getWidth();
+        float bh = bmp.getHeight();
+        hillDst.set(-off, top, -off + bw, top + bh);
+        c.drawBitmap(bmp, null, hillDst, hillBlit);
+        hillDst.offset(w, 0f);
+        c.drawBitmap(bmp, null, hillDst, hillBlit);
+    }
+
+    /**
+     * Bakes both ranges, gradient and all, at the bank's sub-pixel height so a strip drawn at a whole
+     * row is the path it replaces. False (draw the paths) if the strips cannot be made.
+     */
+    private boolean ensureHillBitmaps(float w, float base) {
+        if (hillBakeFailed) {
+            return false;
+        }
+        if (hillFarBmp != null && hillBmpW == w && hillBmpBase == base) {
+            return true;
+        }
+        try {
+            int tw = Math.max(1, (int) Math.ceil(w));
+            int bottom = (int) Math.ceil(base + dp(6f));
+            hillFarTop = (int) Math.floor(base - dp(70f));
+            hillMidTop = (int) Math.floor(base - dp(48f));
+            android.graphics.Bitmap far = android.graphics.Bitmap.createBitmap(tw, Math.max(1, bottom - hillFarTop),
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Bitmap mid = android.graphics.Bitmap.createBitmap(tw, Math.max(1, bottom - hillMidTop),
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            scenePaint.setStyle(Paint.Style.FILL);
+            scenePaint.setColor(0xFFFFFFFF);
+            Canvas bc = new Canvas(far);
+            bc.translate(0f, base - hillFarTop);
+            scenePaint.setShader(hillFarShader);
+            bc.drawPath(hillFar, scenePaint);
+            bc = new Canvas(mid);
+            bc.translate(0f, base - hillMidTop);
+            scenePaint.setShader(hillMidShader);
+            bc.drawPath(hillMid, scenePaint);
+            scenePaint.setShader(null);
+            hillFarBmp = far;
+            hillMidBmp = mid;
+            hillBmpW = w;
+            hillBmpBase = base;
+            return true;
+        } catch (OutOfMemoryError | RuntimeException e) {
+            scenePaint.setShader(null);
+            hillBakeFailed = true;
+            hillFarBmp = null;
+            hillMidBmp = null;
+            return false;
         }
     }
 
@@ -2795,7 +2869,7 @@ class PaceBoatGame extends GameView {
             float sway = (float) Math.sin(t * 2 + k) * dp(3f);
             float baseY = waterBottom + dp(6f);
             scenePaint.setColor((k & 1) == 0 ? 0xFF4E8F4F : 0xFF6BAA5C);
-            c.drawLine(rx, baseY, rx + sway, baseY - tall, scenePaint);
+            opaqueRoundLine(c, rx, baseY, rx + sway, baseY - tall);
         }
 
         // The rail: white posts and a top bar, streaming at the crowd's speed.
@@ -2807,7 +2881,7 @@ class PaceBoatGame extends GameView {
         float postOff = (float) (((scroll % postGap) + postGap) % postGap);
         scenePaint.setStrokeWidth(dp(4f));
         for (float x = -postOff; x < w + postGap; x += postGap) {
-            c.drawLine(x, railY, x, railY + dp(22f), scenePaint);
+            opaqueRoundLine(c, x, railY, x, railY + dp(22f));
         }
 
         // The crowd. Every figure is about 60 px tall: the nearest people in the picture.
@@ -2837,11 +2911,11 @@ class PaceBoatGame extends GameView {
             scenePaint.setColor(CROWD_SKIN[hsh % CROWD_SKIN.length]);
             if (excite * hop > 0.3f) {
                 float wave = (float) Math.sin(t * 11 + k) * dp(4f);
-                c.drawLine(px - dp(6f), sh, px - dp(13f) + wave, sh - dp(19f), scenePaint);
-                c.drawLine(px + dp(6f), sh, px + dp(13f) - wave, sh - dp(19f), scenePaint);
+                opaqueRoundLine(c, px - dp(6f), sh, px - dp(13f) + wave, sh - dp(19f));
+                opaqueRoundLine(c, px + dp(6f), sh, px + dp(13f) - wave, sh - dp(19f));
             } else {
-                c.drawLine(px - dp(8f), sh + dp(2f), px - dp(10f), sh + dp(17f), scenePaint);
-                c.drawLine(px + dp(8f), sh + dp(2f), px + dp(10f), sh + dp(17f), scenePaint);
+                opaqueRoundLine(c, px - dp(8f), sh + dp(2f), px - dp(10f), sh + dp(17f));
+                opaqueRoundLine(c, px + dp(8f), sh + dp(2f), px + dp(10f), sh + dp(17f));
             }
             scenePaint.setColor(shirt);
             rect.set(px - dp(9f), sh - dp(3f), px + dp(9f), feet);
@@ -2863,7 +2937,7 @@ class PaceBoatGame extends GameView {
                 float ftop = top - dp(24f) - jump * 0.3f;
                 scenePaint.setColor(0xFFD9D9D9);
                 scenePaint.setStrokeWidth(dp(2.5f));
-                c.drawLine(fx0, top + dp(20f), fx0, ftop, scenePaint);
+                opaqueRoundLine(c, fx0, top + dp(20f), fx0, ftop);
                 float flap = (float) Math.sin(t * (5 + 7 * excite) + k) * dp(4f) * (0.4f + excite);
                 flagPath.rewind();
                 flagPath.moveTo(fx0, ftop);
@@ -2875,6 +2949,25 @@ class PaceBoatGame extends GameView {
             }
         }
         scenePaint.setStrokeCap(Paint.Cap.BUTT);
+    }
+
+    /**
+     * A round-capped line in an OPAQUE colour, drawn as a butt-capped line and a disc at each end -
+     * the same shape, but a rectangle and two circles for the GPU instead of a path tessellated on
+     * the CPU. Only for opaque colours: a translucent one would double up where the pieces overlap.
+     */
+    private void opaqueRoundLine(Canvas c, float x0, float y0, float x1, float y1) {
+        Paint.Style style = scenePaint.getStyle();
+        Paint.Cap cap = scenePaint.getStrokeCap();
+        float r = scenePaint.getStrokeWidth() * 0.5f;
+        scenePaint.setStyle(Paint.Style.STROKE);
+        scenePaint.setStrokeCap(Paint.Cap.BUTT);
+        c.drawLine(x0, y0, x1, y1, scenePaint);
+        scenePaint.setStyle(Paint.Style.FILL);
+        c.drawCircle(x0, y0, r, scenePaint);
+        c.drawCircle(x1, y1, r, scenePaint);
+        scenePaint.setStyle(style);
+        scenePaint.setStrokeCap(cap);
     }
 
     /** The hull outline at the origin; drawn by translation so its rasterised mask is reused. */
@@ -3179,7 +3272,9 @@ class PaceBoatGame extends GameView {
 
     /** Current chevrons and wind streaks in each lane: the water you are choosing between. */
     private void drawLaneWater(Canvas c, float w, float waterTop, float waterBottom, double you, float ppm, float dt) {
-        scenePaint.setStrokeCap(Paint.Cap.ROUND);
+        // Square caps, not round: a round-capped sloped line is tessellated on the CPU as a path, a
+        // square-capped one is a single rectangle - and at 2 px the ends look the same. ~350 a frame.
+        scenePaint.setStrokeCap(Paint.Cap.SQUARE);
         float step = dp(90f);
         double scroll = you * ppm;
         for (int l = 0; l < LANES; l++) {

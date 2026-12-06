@@ -1,10 +1,13 @@
 package com.codex.waterrowerdiagnostic;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.view.MotionEvent;
 
@@ -170,6 +173,25 @@ final class CanyonChaseGame extends GameView {
     private final PersonalBests bests;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
+    /*
+     * 3.29.0: the low range on the horizon was one concave path of ~120 points across three screen
+     * widths, rasterised on the CPU and uploaded every frame. Its peaks repeat every four segments
+     * (the height hash is (n * 2971) & 3), so it is baked once into an alpha strip a whole number
+     * of those periods wide and drawn edge to edge in the range's colour: the same outline, exactly.
+     */
+    private Bitmap rangeStrip;
+    private float rangeStripDp = -1f;
+    /** The strip's period in canvas pixels, how many bitmap pixels hold it, and where its rows sit. */
+    private float rangePeriod;
+    private int rangePeriodPx;
+    private float rangeTopRel;
+    private static final int RANGE_PAD = 2;
+    /** Draws the baked strip: filtered, never antialiased, so copies meet edge to edge. */
+    private final Paint bmp = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Rect stripSrc = new Rect();
+    private final RectF stripDst = new RectF();
+    /** The heat shimmer's three wavering lines, as one batch of short segments. */
+    private final float[] shimmerPts = new float[3 * 24 * 4];
     private final Fx.Particles fx = new Fx.Particles();
     private final Fx.Shake shake = new Fx.Shake();
     private final java.util.Random rng = new java.util.Random();
@@ -1820,21 +1842,29 @@ final class CanyonChaseGame extends GameView {
         }
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(dp(2f));
+        paint.setStrokeCap(Paint.Cap.BUTT);
         paint.setColor(((int) (0x24 * (1f - dusk)) << 24) | 0xFFF2DC);
+        // 3.29.0: the same three wavering lines as one batch of short segments - each a quad the
+        // GPU draws itself, where a stroked 25-point path was rasterised on the CPU every frame.
+        int n = 0;
         for (int i = 0; i < 3; i++) {
-            path.rewind();
             float yb = horizonY + dp(5f + i * 8f);
+            float lx = 0f;
+            float ly = 0f;
             for (int j = 0; j <= 24; j++) {
                 float sx = vpX - w * 0.32f + j * w * 0.64f / 24f;
                 float sy = yb + (float) Math.sin(j * 0.9 + sessionSeconds * (4 + i) + i * 2) * dp(1.8f);
-                if (j == 0) {
-                    path.moveTo(sx, sy);
-                } else {
-                    path.lineTo(sx, sy);
+                if (j > 0) {
+                    shimmerPts[n++] = lx;
+                    shimmerPts[n++] = ly;
+                    shimmerPts[n++] = sx;
+                    shimmerPts[n++] = sy;
                 }
+                lx = sx;
+                ly = sy;
             }
-            c.drawPath(path, paint);
         }
+        c.drawLines(shimmerPts, 0, n, paint);
         paint.setStyle(Paint.Style.FILL);
     }
 
@@ -2263,24 +2293,22 @@ final class CanyonChaseGame extends GameView {
             paint.setColor(crown);
             c.drawCircle(cx + 9 * sc, cy - 26 * sc, 9 * sc, paint);
         }
-        // A low range, mostly haze, barely moving.
-        float rStep = dp(140f);
-        double rScroll = x * 0.15;
-        float rOff = (float) (rScroll % rStep);
-        int rBase = (int) Math.floor(rScroll / rStep);
-        path.reset();
-        path.moveTo(-w, horizon + dp(4f));
-        for (int n = -8; n * rStep - rOff < w * 2f; n++) {
-            float px = n * rStep - rOff;
-            float ht = dp(10f) + (((rBase + n) * 2971) & 3) * dp(5f);
-            path.lineTo(px + dp(28f), horizon - ht);
-            path.lineTo(px + dp(92f), horizon - ht);
-            path.lineTo(px + dp(122f), horizon - dp(3f));
+        // A low range, mostly haze, barely moving: the baked strip, copies edge to edge.
+        if (rangeStrip == null || rangeStripDp != dp(1f)) {
+            bakeRangeStrip();
         }
-        path.lineTo(w * 2f, horizon + dp(4f));
-        path.close();
-        paint.setColor(CanyonFlightGame.Daylight.blend(blend(0xFF9A6058, hz, 0.62f), night, dusk));
-        c.drawPath(path, paint);
+        double rScroll = x * 0.15;
+        long q0 = (long) Math.floor((rScroll - w) / rangePeriod);
+        long q1 = (long) Math.floor((rScroll + 2.0 * w) / rangePeriod);
+        bmp.setColor(CanyonFlightGame.Daylight.blend(blend(0xFF9A6058, hz, 0.62f), night, dusk));
+        stripSrc.set(RANGE_PAD, 0, RANGE_PAD + rangePeriodPx, rangeStrip.getHeight());
+        for (long q = q0; q <= q1; q++) {
+            // Both edges from the same expression, so neighbouring copies share them exactly.
+            float x0 = (float) (q * (double) rangePeriod - rScroll);
+            float x1 = (float) ((q + 1) * (double) rangePeriod - rScroll);
+            stripDst.set(x0, horizon + rangeTopRel, x1, horizon + rangeTopRel + rangeStrip.getHeight());
+            c.drawBitmap(rangeStrip, stripSrc, stripDst, bmp);
+        }
         // Mesas.
         float spacing = w * 0.3f;
         double scroll = x * 0.12;
@@ -2356,6 +2384,42 @@ final class CanyonChaseGame extends GameView {
 
     private static int blend(int a, int b, float t) {
         return CanyonFlightGame.Daylight.blend(a, b, t);
+    }
+
+    /**
+     * Bakes the horizon range: as many four-segment periods as fit in 2048 px, with real
+     * neighbouring rock in the padding on each side, rows from just above the tallest peak to just
+     * below the range's flat foot. Horizon-relative, so it depends only on the screen density.
+     */
+    private void bakeRangeStrip() {
+        rangeStripDp = dp(1f);
+        float rStep = dp(140f);
+        int periods = Math.max(1, (int) Math.floor((2048f - 2 * RANGE_PAD) / (4f * rStep)));
+        rangePeriod = 4f * rStep * periods;
+        rangePeriodPx = Math.min(2048 - 2 * RANGE_PAD, Math.round(rangePeriod));
+        rangeTopRel = -(float) Math.ceil(dp(28f));
+        int bh = (int) Math.ceil(dp(4f) - rangeTopRel) + 3;
+        rangeStrip = Bitmap.createBitmap(rangePeriodPx + 2 * RANGE_PAD, bh, Bitmap.Config.ALPHA_8);
+        Canvas cv = new Canvas(rangeStrip);
+        // Bitmap x RANGE_PAD is the start of a period: a segment whose index is a multiple of four.
+        cv.translate(RANGE_PAD, 0f);
+        cv.scale(rangePeriodPx / rangePeriod, 1f);
+        cv.translate(0f, -rangeTopRel);
+        int last = 4 * periods + 2;
+        path.reset();
+        path.moveTo(-2f * rStep, dp(4f));
+        for (int n = -2; n <= last; n++) {
+            float px = n * rStep;
+            float ht = dp(10f) + ((n * 2971) & 3) * dp(5f);
+            path.lineTo(px + dp(28f), -ht);
+            path.lineTo(px + dp(92f), -ht);
+            path.lineTo(px + dp(122f), -dp(3f));
+        }
+        path.lineTo((last + 1) * rStep, dp(4f));
+        path.close();
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(0xFFFFFFFF);
+        cv.drawPath(path, p);
     }
 
     private void stat(Canvas c, float px, float py, String value, String caption) {

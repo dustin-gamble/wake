@@ -3,6 +3,9 @@ package com.codex.waterrowerdiagnostic;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.LightingColorFilter;
+import android.graphics.Matrix;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -177,6 +180,15 @@ final class RiverExplorerGame extends GameView {
         final float[] xs = new float[21];
         final float[] ys = new float[21];
         float h1;
+        private String key;
+
+        /** "prefix:index", the stretch's key in the explored set; built once. */
+        String key() {
+            if (key == null) {
+                key = prefix + ":" + index;
+            }
+            return key;
+        }
 
         Seg(String prefix, int index, long seed, float x0, float y0, float h0) {
             this.prefix = prefix;
@@ -255,7 +267,40 @@ final class RiverExplorerGame extends GameView {
     }
 
     /** Another boat on the river. Preallocated; never created in the frame loop. */
+    /** A string rebuilt only when what it shows changes: the panels drew a new one every frame. */
+    private static final class Txt {
+        long key = Long.MIN_VALUE;
+        String s = "";
+
+        boolean stale(long k) {
+            if (k == key) {
+                return false;
+            }
+            key = k;
+            return true;
+        }
+    }
+
+    private final Txt txWeirTitle = new Txt();
+    private final Txt txWeirBurst = new Txt();
+    private final Txt txWeirRate = new Txt();
+    private final Txt txWeirSecs = new Txt();
+    private final Txt txRapTitle = new Txt();
+    private final Txt txRapHold = new Txt();
+    private final Txt txRapRate = new Txt();
+    private final Txt txRapHits = new Txt();
+    private final Txt txArrTitle = new Txt();
+    private final Txt txArrLine = new Txt();
+    private final Txt txArrCruise = new Txt();
+    private final Txt txArrNext = new Txt();
+    private final Txt txForkHead = new Txt();
+    private final Txt txForkNames = new Txt();
+    private String forkLt = "";
+    private String forkRt = "";
+    private String forkRoute;
+
     private static final class Traffic {
+        final Txt tag = new Txt();
         boolean active;
         boolean passed;
         int kind;
@@ -270,7 +315,8 @@ final class RiverExplorerGame extends GameView {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final RectF rect = new RectF();
-    private final Fx.Particles fx = new Fx.Particles();
+    /** The spray: Fx.Particles' physics, drawn into the batch instead of a circle op apiece. */
+    private final Spray fx = new Spray();
     private final Fx.Shake shake = new Fx.Shake();
     private final java.util.HashMap<String, Seg> cache = new java.util.HashMap<>();
     private final java.util.LinkedHashSet<String> explored = new java.util.LinkedHashSet<>();
@@ -325,6 +371,9 @@ final class RiverExplorerGame extends GameView {
     private float[] stripSpread = new float[0];
     private float[] stripFog = new float[0];
     private int[] stripFoam = new int[0];
+    private float[] stripSplit = new float[0];
+    private int[] stripColL = new int[0];
+    private int[] stripColR = new int[0];
     private int stripCount;
     /** Strips [0, stripMain) are the main channel; beyond it the fork's two branches. */
     private int stripMain;
@@ -573,6 +622,9 @@ final class RiverExplorerGame extends GameView {
     RiverExplorerGame(Context context, PersonalBests bests) {
         super(context);
         this.bests = bests;
+        // render() paints every pixel (sky to below the bottom edge, past both sides), so a view
+        // background would be one more full-screen fill underneath it for nothing.
+        setBackground(null);
         for (int i = 0; i < TRAFFIC; i++) {
             traffic[i] = new Traffic();
         }
@@ -586,6 +638,9 @@ final class RiverExplorerGame extends GameView {
         landmarksFound = Math.round(bests.get("river.landmarks", 0f));
         passedLifetime = bests.get("river.passed", 0f);
         explored.clear();
+        exploredVersion++;
+        mapIncremental = false;
+        mapFoundCount = 0;
         String keys = bests.getString("river.explored");
         if (keys != null && !keys.isEmpty()) {
             for (String k : keys.split(",")) {
@@ -612,6 +667,11 @@ final class RiverExplorerGame extends GameView {
         current = (float) (season.current * typicalSpeed / 3.85);
         loadExpedition();
         weirsDone.clear();
+        weirsVersion++;
+        savedRoute = null;
+        savedExploredV = -1;
+        savedWeirsV = -1;
+        java.util.Arrays.fill(savedF, Float.NaN);
         String done = bests.getString("river.weirs.done");
         if (done != null) {
             for (String k : done.split(",")) {
@@ -666,32 +726,61 @@ final class RiverExplorerGame extends GameView {
         save();
     }
 
+    /*
+     * save() runs every 10 s of rowing, on the UI thread. It used to join up to 1500 explored keys
+     * into one string and make a dozen SharedPreferences apply() calls each time - every apply()
+     * copies the whole preferences map while a write is in flight. A value is now written only when
+     * it differs from what this session last wrote (reset on entry, so nothing is ever skipped that
+     * was not already stored). What ends up on disk is unchanged.
+     */
+    private String savedRoute;
+    private int savedExploredV = -1;
+    private int savedWeirsV = -1;
+    private int weirsVersion;
+    private final float[] savedF = {Float.NaN, Float.NaN, Float.NaN, Float.NaN, Float.NaN};
+
+    private void putIfChanged(int slot, String key, float value) {
+        if (Float.compare(savedF[slot], value) != 0) {
+            savedF[slot] = value;
+            bests.putFloat(key, value);
+        }
+    }
+
     private void save() {
-        bests.putString("river.route", route);
+        if (savedRoute != route) {
+            bests.putString("river.route", route);
+            savedRoute = route;
+        }
         bests.putFloat("river.along", (float) along);
-        StringBuilder sb = new StringBuilder();
-        for (String k : explored) {
-            if (sb.length() > 0) {
-                sb.append(',');
+        if (savedExploredV != exploredVersion) {
+            StringBuilder sb = new StringBuilder();
+            for (String k : explored) {
+                if (sb.length() > 0) {
+                    sb.append(',');
+                }
+                sb.append(k);
             }
-            sb.append(k);
+            bests.putString("river.explored", sb.toString());
+            savedExploredV = exploredVersion;
         }
-        bests.putString("river.explored", sb.toString());
-        bests.putFloat("river.landmarks", landmarksFound);
-        bests.putFloat("river.passed", passedLifetime);
+        putIfChanged(0, "river.landmarks", landmarksFound);
+        putIfChanged(1, "river.passed", passedLifetime);
         bests.recordHighest("river.km", explored.size() * SEG_LEN / 1000f);
-        bests.putFloat("river.frontier", (float) frontier);
-        bests.putFloat("river.dir", dir);
-        bests.putFloat("river.home", (float) cruiseHome);
+        putIfChanged(2, "river.frontier", (float) frontier);
+        putIfChanged(3, "river.dir", dir);
+        putIfChanged(4, "river.home", (float) cruiseHome);
         saveExpedition();
-        StringBuilder wb = new StringBuilder();
-        for (String k : weirsDone) {
-            if (wb.length() > 0) {
-                wb.append(',');
+        if (savedWeirsV != weirsVersion) {
+            StringBuilder wb = new StringBuilder();
+            for (String k : weirsDone) {
+                if (wb.length() > 0) {
+                    wb.append(',');
+                }
+                wb.append(k);
             }
-            wb.append(k);
+            bests.putString("river.weirs.done", wb.toString());
+            savedWeirsV = weirsVersion;
         }
-        bests.putString("river.weirs.done", wb.toString());
         if (explorePct > 0) {
             bests.recordHighest("river.pct", explorePct);
         }
@@ -933,8 +1022,35 @@ final class RiverExplorerGame extends GameView {
     /** The stretch at an index, clamped at the source so the cruise home cannot run off the end. */
     private Seg segAt(int index) {
         int i = Math.max(0, index);
-        return geom(prefixFor(i), i);
+        // prefixFor() builds strings and geom() hashes one: called a dozen times a frame, that was
+        // steady garbage. Everything prefixFor() reads is the route (a new String whenever it
+        // changes), the pending choice and the explored set (versioned), so those key the cache.
+        for (int k = 0; k < SEG_SLOTS; k++) {
+            if (segVal[k] != null && segIdx[k] == i && segRoute[k] == route && segPend[k] == pendingChoice
+                    && segExpV[k] == exploredVersion) {
+                return segVal[k];
+            }
+        }
+        Seg s = geom(prefixFor(i), i);
+        int k = segNext;
+        segNext = (segNext + 1) % SEG_SLOTS;
+        segIdx[k] = i;
+        segRoute[k] = route;
+        segPend[k] = pendingChoice;
+        segExpV[k] = exploredVersion;
+        segVal[k] = s;
+        return s;
     }
+
+    private static final int SEG_SLOTS = 6;
+    private final int[] segIdx = new int[SEG_SLOTS];
+    private final String[] segRoute = new String[SEG_SLOTS];
+    private final char[] segPend = new char[SEG_SLOTS];
+    private final int[] segExpV = new int[SEG_SLOTS];
+    private final Seg[] segVal = new Seg[SEG_SLOTS];
+    private int segNext;
+    /** Bumped whenever the explored set changes, which can change the default fork choice. */
+    private int exploredVersion;
 
     /** Default for the next fork: a branch not yet explored, else keep left. */
     private char choiceForNextFork() {
@@ -972,6 +1088,8 @@ final class RiverExplorerGame extends GameView {
             it.remove();
         }
         explored.add(key);
+        exploredVersion++;
+        mapNewKey = key;
         return true;
     }
 
@@ -1120,14 +1238,19 @@ final class RiverExplorerGame extends GameView {
         }
         // Landmarks are found the first time a stretch is rowed past them.
         int idx = segIndex(along);
-        Seg seg = geom(prefixFor(idx), idx);
+        Seg seg = segAt(idx);
         double inSeg = along - idx * SEG_LEN;
-        String foundKey = "river.found." + prefixFor(idx) + ":" + idx;
-        if (seg.landmark >= 0 && inSeg >= seg.landmarkAt && inSeg - advanced < seg.landmarkAt
-                && bests.getString(foundKey) == null) {
+        // The key is only built on the frame the landmark is passed, not every frame.
+        String foundKey = seg.landmark >= 0 && inSeg >= seg.landmarkAt && inSeg - advanced < seg.landmarkAt
+                ? "river.found." + seg.prefix + ":" + idx : null;
+        if (foundKey != null && bests.getString(foundKey) == null) {
             bests.putString(foundKey, "1");
             landmarksFound++;
-            String reach = reachName(prefixFor(idx), idx);
+            if (mapFoundCount < mapFound.length) {
+                mapFound[mapFoundCount] = seg;
+            }
+            mapFoundCount++;
+            String reach = reachName(seg.prefix, idx);
             boolean newKind = !kindsFound[seg.landmark];
             showBanner((newKind ? "NEW POSTCARD  " : "DISCOVERED  ") + LANDMARKS[seg.landmark] + "  ·  "
                     + reach.toUpperCase(java.util.Locale.US));
@@ -1269,11 +1392,11 @@ final class RiverExplorerGame extends GameView {
         if (near.weir && nearStart + near.weirAt > along - 30) {
             weirSeg = near;
             weirBase = nearStart + near.weirAt;
-            weirKey = near.prefix + ":" + near.index;
+            weirKey = near.key();
         } else if (far.weir) {
             weirSeg = far;
             weirBase = nearStart + SEG_LEN + far.weirAt;
-            weirKey = far.prefix + ":" + far.index;
+            weirKey = far.key();
         }
         boolean open = weirSeg == null || weirsDone.contains(weirKey);
         boolean wasBlocking = weirBlocking;
@@ -1317,6 +1440,7 @@ final class RiverExplorerGame extends GameView {
         }
         if (weirCharge >= 1f) {
             weirsDone.add(weirKey);
+            weirsVersion++;
             while (weirsDone.size() > 60) {
                 java.util.Iterator<String> it = weirsDone.iterator();
                 it.next();
@@ -1498,11 +1622,13 @@ final class RiverExplorerGame extends GameView {
         if (w == 0 || h == 0) {
             return;
         }
+        bRows = 0; // nothing left over from a frame that threw
         prevAlong = along;
         advance(dt);
         fx.step(dt, dp(300f));
         shake.step(dt);
         updateSky(dt);
+        updateFogFilters();
         float speed = boat.value();
 
         // Curvature ahead, integrated to a centre-line offset relative to where the boat points.
@@ -1614,6 +1740,7 @@ final class RiverExplorerGame extends GameView {
             drawTraffic(c, w, horizon, focal, yaw);
             drawSwans(c, w, h, horizon, focal, yaw, fogReach);
             drawRainRings(c, w, h, horizon);
+            bFlush(c);
         } finally {
             along = alongTrue;
         }
@@ -1636,7 +1763,8 @@ final class RiverExplorerGame extends GameView {
             // Running with the river: speed lines sell the free ride home.
             Fx.speedLines(c, paint, w, h, speed + current, sessionSeconds, dp(1f));
         }
-        fx.draw(c);
+        fx.draw(this, c);
+        bFlush(c);
         drawMinimap(c, w, h);
         drawHud(c, w, h, speed, forkDist, choice);
         drawExpeditionBar(c, w, h);
@@ -1911,14 +2039,21 @@ final class RiverExplorerGame extends GameView {
             paint.setStyle(Paint.Style.STROKE);
             paint.setColor(((int) (0x90 * fade) << 24) | light2);
             c.drawOval(x - r, y - r * flat, x + r, y + r * flat, paint);
-            paint.setColor(((int) (0xE0 * fade) << 24) | light2);
-            rect.set(x - r * 0.55f, y - r * 0.55f * flat, x + r * 0.55f, y + r * 0.55f * flat);
+            // The two spinning arms: stroked arcs of an ellipse are rasterised on the CPU, so they
+            // go into the batch, drawn over all the swirls' rims at the end.
+            int arm = ((int) (0xE0 * fade) << 24) | light2;
+            float sw = Math.max(1.2f, Math.min(dp(6f), 0.045f * u));
             float start = swSpin[i] * swAge[i];
-            c.drawArc(rect, start, 110f, false, paint);
-            c.drawArc(rect, start + 180f, 110f, false, paint);
+            float al = x - r * 0.55f;
+            float at = y - r * 0.55f * flat;
+            float ar = x + r * 0.55f;
+            float ab = y + r * 0.55f * flat;
+            bArc(c, al, at, ar, ab, start, 110f, sw, arm);
+            bArc(c, al, at, ar, ab, start + 180f, 110f, sw, arm);
         }
         paint.setStyle(Paint.Style.FILL);
         paint.setStrokeCap(Paint.Cap.BUTT);
+        bFlush(c);
     }
 
     /**
@@ -1938,7 +2073,6 @@ final class RiverExplorerGame extends GameView {
         long r1 = (long) Math.floor((Math.max(sA, sB) + ct) / FLECK_ROW);
         int rgb = blend(skyBot, 0xFFFFFFFF, 0.55f) & 0x00FFFFFF;
         float blur = 0.04f + vApp * 0.06f;
-        paint.setStrokeCap(Paint.Cap.ROUND);
         for (long r = r0; r <= r1; r++) {
             long hsh = r * 0xD1B54A32D192ED03L + 0x1234567L;
             for (int k = 0; k < 3; k++) {
@@ -1958,12 +2092,11 @@ final class RiverExplorerGame extends GameView {
                 float x2 = w / 2f + (offsets[zi] + lane - lateral - yaw * z2) * u2;
                 float y2 = horizon + CAM_H * u2;
                 float fade = Math.min(1f, (zFar - z) / 8f);
-                paint.setStrokeWidth(Math.max(1.2f, Math.min(dp(7f), 0.035f * u)));
-                paint.setColor(((int) (0x90 * fade) << 24) | rgb);
-                c.drawLine(x, y, x2, y2, paint);
+                bCapsule(c, x, y, x2, y2, Math.max(1.2f, Math.min(dp(7f), 0.035f * u)),
+                        ((int) (0x90 * fade) << 24) | rgb);
             }
         }
-        paint.setStrokeCap(Paint.Cap.BUTT);
+        bFlush(c);
     }
 
     /**
@@ -2069,11 +2202,15 @@ final class RiverExplorerGame extends GameView {
                     float rr = (0.35f + 0.35f * r1f) * u;
                     float notch = (hsh >>> 20 & 0xFF) * 1.4f;
                     rect.set(x - rr, y - rr * flat, x + rr, y + rr * flat);
+                    // Each pad is two convex wedges overlapping by 4 degrees: one 324 degree wedge
+                    // is concave, which Skia rasterises on the CPU every frame.
                     paint.setColor(world(lit(0xFF2F6B2A), fog));
-                    c.drawArc(rect, notch + 18f, 324f, true, paint);
+                    c.drawArc(rect, notch + 18f, 164f, true, paint);
+                    c.drawArc(rect, notch + 178f, 164f, true, paint);
                     rect.set(x - rr * 0.8f, y - rr * flat * 0.8f, x + rr * 0.8f, y + rr * flat * 0.8f);
                     paint.setColor(world(lit(0xFF4E8F3A), fog));
-                    c.drawArc(rect, notch + 22f, 316f, true, paint);
+                    c.drawArc(rect, notch + 22f, 160f, true, paint);
+                    c.drawArc(rect, notch + 178f, 160f, true, paint);
                     if (((hsh >>> 30) & 3) == 0) {
                         float fr = 0.12f * u;
                         paint.setColor(world(lit(0xFFFFF4F8), fog));
@@ -2131,7 +2268,6 @@ final class RiverExplorerGame extends GameView {
         double t = sessionSeconds;
         float period = 16f;
         float blur = 0.05f + vApp * 0.045f;
-        paint.setStrokeCap(Paint.Cap.ROUND);
         for (int i = 0; i < n; i++) {
             long hsh = (i + 101) * 0x9E3779B97F4A7C15L;
             hsh ^= hsh >>> 29;
@@ -2163,11 +2299,9 @@ final class RiverExplorerGame extends GameView {
                 rad *= 0.45f + 0.55f * Math.abs((float) Math.sin(t * 3 + i));
             }
             int col = (i & 1) == 0 ? colA : colB;
-            paint.setColor(((int) (((col >>> 24) & 0xFF) * fade) << 24) | (col & 0x00FFFFFF));
-            paint.setStrokeWidth(rad * 2f);
-            c.drawLine(x2, y2, x, y, paint);
+            bCapsule(c, x2, y2, x, y, rad * 2f, ((int) (((col >>> 24) & 0xFF) * fade) << 24) | (col & 0x00FFFFFF));
         }
-        paint.setStrokeCap(Paint.Cap.BUTT);
+        bFlush(c);
     }
 
     /**
@@ -2330,6 +2464,9 @@ final class RiverExplorerGame extends GameView {
         stripSpread = new float[n];
         stripFog = new float[n];
         stripFoam = new int[n];
+        stripSplit = new float[n];
+        stripColL = new int[n];
+        stripColR = new int[n];
     }
 
     /** Broken water: the rapids and the pour below a weir. Purely how it is drawn. */
@@ -2423,6 +2560,7 @@ final class RiverExplorerGame extends GameView {
      * has parallax, and each fades into the haze at its foot.
      */
     private void drawHills(Canvas c, float w, float horizon, float hillShift) {
+        bFlush(c);
         for (int layer = 0; layer < 3; layer++) {
             float step = dp(layer == 0 ? 120f : layer == 1 ? 72f : 30f);
             float par = layer == 0 ? 0.3f : layer == 1 ? 0.55f : 0.85f;
@@ -2441,41 +2579,108 @@ final class RiverExplorerGame extends GameView {
                 haze = 0.08f;
             }
             int top = blend(lit(colour), fogColour, haze + mist * 0.5f);
-            cols2[0] = top;
-            cols2[1] = blend(top, fogColour, 0.42f + mist * 0.3f);
-            paint.setColor(0xFFFFFFFF);
-            paint.setShader(grad(G_HILL + layer, horizon - maxH, horizon, cols2, pos2));
+            int foot = blend(top, fogColour, 0.42f + mist * 0.3f);
             float period = step * 16;
             float shift = ((hillShift * par) % period + period) % period;
             int k = -(int) Math.ceil(shift / step) - 2;
             float px = k * step + shift;
             float py = horizon - hillHeight(k, layer, minH, maxH);
-            path.rewind();
-            path.moveTo(px, horizon + 1f);
-            path.lineTo(px, py);
-            while (px < w + step) {
+            // The silhouette as a polyline: the same peaks, shoulders and curves the path had, the
+            // curves sampled six times each, then filled down to the horizon as one mesh.
+            int nPts = 0;
+            hx[nPts] = px;
+            hy[nPts] = py;
+            nPts++;
+            float curX = px;
+            float curY = py;
+            while (px < w + step && nPts < HILL_PTS - 8) {
                 k++;
                 float nx = k * step + shift;
                 float ny = horizon - hillHeight(k, layer, minH, maxH);
                 if (layer == 0) {
                     // Mountains keep their peaks, with a shoulder between each pair.
-                    path.lineTo((px + nx) / 2f + step * 0.12f, Math.max(py, ny) + (horizon - Math.max(py, ny)) * 0.3f);
-                    path.lineTo(nx, ny);
-                } else if (layer == 1) {
-                    path.quadTo(px, py, (px + nx) / 2f, (py + ny) / 2f);
+                    hx[nPts] = (px + nx) / 2f + step * 0.12f;
+                    hy[nPts] = Math.max(py, ny) + (horizon - Math.max(py, ny)) * 0.3f;
+                    nPts++;
+                    hx[nPts] = nx;
+                    hy[nPts] = ny;
+                    nPts++;
+                    curX = nx;
+                    curY = ny;
                 } else {
-                    // A crown per tree.
-                    path.quadTo((px + nx) / 2f, Math.min(py, ny) - step * 0.45f, nx, ny);
+                    float cxq;
+                    float cyq;
+                    float ex;
+                    float ey;
+                    if (layer == 1) {
+                        cxq = px;
+                        cyq = py;
+                        ex = (px + nx) / 2f;
+                        ey = (py + ny) / 2f;
+                    } else {
+                        // A crown per tree.
+                        cxq = (px + nx) / 2f;
+                        cyq = Math.min(py, ny) - step * 0.45f;
+                        ex = nx;
+                        ey = ny;
+                    }
+                    for (int q = 1; q <= 6; q++) {
+                        float tq = q / 6f;
+                        float a0 = (1 - tq) * (1 - tq);
+                        float a1 = 2 * (1 - tq) * tq;
+                        float a2 = tq * tq;
+                        hx[nPts] = a0 * curX + a1 * cxq + a2 * ex;
+                        hy[nPts] = a0 * curY + a1 * cyq + a2 * ey;
+                        nPts++;
+                    }
+                    curX = ex;
+                    curY = ey;
                 }
                 px = nx;
                 py = ny;
             }
-            path.lineTo(px, horizon + 1f);
-            path.close();
-            c.drawPath(path, paint);
-            paint.setShader(null);
+            if (nPts < 2) {
+                continue;
+            }
+            // Three rows: a 1 px fringe above the silhouette, the silhouette, and the horizon. The
+            // gradient ran top to foot over horizon-maxH..horizon, which is linear in y, so the
+            // vertex colours reproduce it exactly.
+            float gy0 = horizon - maxH;
+            for (int i = 0; i < nPts; i++) {
+                int i0 = Math.max(0, i - 1);
+                int i1 = Math.min(nPts - 1, i + 1);
+                float dx = hx[i1] - hx[i0];
+                float sl = Math.abs(dx) < 1e-3f ? 6f : Math.min(6f, (float) Math.sqrt(1f + sq((hy[i1] - hy[i0]) / dx)));
+                float fv = 0.5f * sl;
+                float y0 = hy[i] - fv;
+                float y1 = hy[i] + fv;
+                int c1 = lerpArgb(top, foot, (y1 - gy0) / maxH);
+                int v0 = i * 2;
+                int v1 = (nPts + i) * 2;
+                int v2 = (2 * nPts + i) * 2;
+                hv[v0] = hx[i];
+                hv[v0 + 1] = y0;
+                hv[v1] = hx[i];
+                hv[v1 + 1] = y1;
+                hv[v2] = hx[i];
+                hv[v2 + 1] = horizon + 1f;
+                hc[i] = lerpArgb(top, foot, (y0 - gy0) / maxH) & 0x00FFFFFF;
+                hc[nPts + i] = c1;
+                hc[2 * nPts + i] = foot;
+            }
+            c.drawBitmapMesh(white(), nPts - 1, 2, hv, 0, hc, 0, meshPaint);
         }
     }
+
+    private static float sq(float v) {
+        return v * v;
+    }
+
+    private static final int HILL_PTS = 1600;
+    private final float[] hx = new float[HILL_PTS];
+    private final float[] hy = new float[HILL_PTS];
+    private final float[] hv = new float[HILL_PTS * 6];
+    private final int[] hc = new int[HILL_PTS * 3];
 
     private static float hillHeight(int k, int layer, float minH, float maxH) {
         int m = ((k % 16) + 16) % 16;
@@ -2499,6 +2704,7 @@ final class RiverExplorerGame extends GameView {
         float ext = dp(48f);
         int cap = (int) ((bottom - horizon) / dp(3f)) + 4;
         ensureStrips(cap);
+        ensureBands(cap + 2);
         double t = sessionSeconds;
         int n = 0;
         int main = -1;
@@ -2512,11 +2718,10 @@ final class RiverExplorerGame extends GameView {
             float cx = w / 2f + (offsets[zi] - lateral - yaw * z) * focal / z;
             float half = HALF_WIDTH * focal / z;
             double s = along + dir * z;
-            float split = Math.max(-ext, Math.min(w + ext, cx));
-            paint.setColor(fieldColour(s, -dir, fog));
-            c.drawRect(-ext, y - dp(3f), split, y + 1, paint);
-            paint.setColor(fieldColour(s, dir, fog));
-            c.drawRect(split, y - dp(3f), w + ext, y + 1, paint);
+            // The meadows are recorded, not drawn: they go into the batch as one mesh below.
+            stripSplit[n] = Math.max(-ext, Math.min(w + ext, cx));
+            stripColL[n] = fieldColour(s, -dir, fog);
+            stripColR[n] = fieldColour(s, dir, fog);
             boolean beyond = fork && z > forkDist;
             if (beyond && main < 0) {
                 main = n;
@@ -2541,27 +2746,63 @@ final class RiverExplorerGame extends GameView {
         if (n < 2) {
             return;
         }
+        // The meadows: each strip was a pair of 3 px rectangles split at the river's centre; now a
+        // row of the mesh at the strip's middle, its two colours meeting at the same split.
+        {
+            int m = 0;
+            qy[m] = stripTop[0] + dp(3f) + 1f;
+            q0[m] = -ext;
+            q1[m] = stripSplit[0];
+            q2[m] = w + ext;
+            m++;
+            for (int j = 0; j < n; j++) {
+                qy[m] = stripTop[j] + dp(1.5f);
+                q0[m] = -ext;
+                q1[m] = stripSplit[j];
+                q2[m] = w + ext;
+                m++;
+            }
+            qy[m] = stripTop[n - 1];
+            q0[m] = -ext;
+            q1[m] = stripSplit[n - 1];
+            q2[m] = w + ext;
+            m++;
+            for (int side = 0; side < 2; side++) {
+                bReserve(c, m + 2);
+                bPoint(side == 0 ? q0[0] : q1[0], qy[0]);
+                for (int i = 0; i < m; i++) {
+                    int j = Math.max(0, Math.min(n - 1, i - 1));
+                    int col = side == 0 ? stripColL[j] : stripColR[j];
+                    if (side == 0) {
+                        bRow(q0[i], qy[i], col, q1[i], qy[i], col);
+                    } else {
+                        bRow(q1[i], qy[i], col, q2[i], qy[i], col);
+                    }
+                }
+                bPoint(side == 0 ? q0[m - 1] : q1[m - 1], qy[m - 1]);
+            }
+        }
         int bFrom = Math.max(0, stripMain - 1);
         int channels = fork ? 3 : 1;
 
-        // The water. Its edges are aliased on purpose - they sit under the banks' anti-aliased lips,
-        // and an aliased fill is far cheaper for the GPU than an anti-aliased one this size.
-        paint.setColor(0xFFFFFFFF);
-        paint.setShader(waterShader(horizon, h, focal, fogReach));
-        paint.setAntiAlias(false);
+        // The water. Its edges are aliased on purpose - they sit under the banks' anti-aliased lips.
+        waterColours(horizon, h, focal, fogReach);
         for (int k = 0; k < channels; k++) {
             int ch = k == 0 ? 0 : k == 1 ? -1 : 1;
-            if (bandPath(path, ch, k == 0 ? 0 : bFrom, k == 0 ? stripMain : n, -1f, 1f, horizon)) {
-                c.drawPath(path, paint);
+            if (bandEdges(ch, k == 0 ? 0 : bFrom, k == 0 ? stripMain : n, -1f, 1f, horizon) > 0) {
+                for (int i = 0; i < qn; i++) {
+                    qc[i] = gradAt(cols5, pos5, 5, horizon, h, qy[i]);
+                }
+                emitBand(c, false);
             }
         }
-        paint.setShader(null);
-        paint.setAntiAlias(true);
         if (fork) {
             // The branch not taken lies in shadow.
-            paint.setColor(0x591A2A33);
-            if (bandPath(path, choice == 'L' ? 1 : -1, bFrom, n, -1f, 1f, horizon)) {
-                c.drawPath(path, paint);
+            if (bandEdges(choice == 'L' ? 1 : -1, bFrom, n, -1f, 1f, horizon) > 0) {
+                for (int i = 0; i < qn; i++) {
+                    qc[i] = 0x591A2A33;
+                }
+                emitBand(c, true);
             }
         }
         // Broken water, narrowed to each strip's top edge so it never steps past the bank.
@@ -2572,8 +2813,12 @@ final class RiverExplorerGame extends GameView {
             float top = stripTop[j];
             float bot = (j == 0 ? bottom : stripTop[j - 1]) + 1f;
             float ht = stripHalf[j] * (top - horizon) / Math.max(1f, top + dp(3f) - horizon);
-            paint.setColor((stripFoam[j] << 24) | (world(0xFFE4F3F7, stripFog[j] * 0.6f) & 0x00FFFFFF));
-            c.drawRect(stripCx[j] - ht, top, stripCx[j] + ht, bot, paint);
+            int col = (stripFoam[j] << 24) | (world(0xFFE4F3F7, stripFog[j] * 0.6f) & 0x00FFFFFF);
+            bReserve(c, 4);
+            bPoint(stripCx[j] - ht, bot);
+            bRow(stripCx[j] - ht, bot, col, stripCx[j] + ht, bot, col);
+            bRow(stripCx[j] - ht, top, col, stripCx[j] + ht, top, col);
+            bPoint(stripCx[j] - ht, top);
         }
         // The banks and their woods reflected along each edge of the water.
         int refl = blend(lit(blend(season.foliageA, season.foliageB, 0.5f)), 0xFF050C08, 0.62f);
@@ -2583,19 +2828,19 @@ final class RiverExplorerGame extends GameView {
         pos3[0] = 0f;
         pos3[1] = 0.25f;
         pos3[2] = 1f;
-        paint.setColor(0xFFFFFFFF);
-        paint.setShader(grad(G_REFL, horizon, h, cols3, pos3));
         for (int k = 0; k < channels; k++) {
             int ch = k == 0 ? 0 : k == 1 ? -1 : 1;
             int from = k == 0 ? 0 : bFrom;
             int to = k == 0 ? stripMain : n;
             for (int side = -1; side <= 1; side += 2) {
-                if (bandPath(path, ch, from, to, side * 1f, side * 0.86f, horizon)) {
-                    c.drawPath(path, paint);
+                if (bandEdges(ch, from, to, side * 1f, side * 0.86f, horizon) > 0) {
+                    for (int i = 0; i < qn; i++) {
+                        qc[i] = gradAt(cols3, pos3, 3, horizon, h, qy[i]);
+                    }
+                    emitBand(c, true);
                 }
             }
         }
-        paint.setShader(null);
 
         drawWaterMarks(c, w, h, horizon, focal, yaw, forkDist, fork, fogReach);
 
@@ -2608,20 +2853,19 @@ final class RiverExplorerGame extends GameView {
         pos3[0] = 0f;
         pos3[1] = Math.min(0.95f, CAM_H * focal / 50f / (h - horizon));
         pos3[2] = 1f;
-        paint.setColor(0xFFFFFFFF);
-        paint.setShader(grad(G_BANK, horizon, h, cols3, pos3));
         for (int k = 0; k < channels; k++) {
             int ch = k == 0 ? 0 : k == 1 ? -1 : 1;
             int from = k == 0 ? 0 : bFrom;
             int to = k == 0 ? stripMain : n;
             for (int side = -1; side <= 1; side += 2) {
-                if (bandPath(path, ch, from, to, side * 1f, side * 1.09f, horizon)) {
-                    c.drawPath(path, paint);
+                if (bandEdges(ch, from, to, side * 1f, side * 1.09f, horizon) > 0) {
+                    for (int i = 0; i < qn; i++) {
+                        qc[i] = gradAt(cols3, pos3, 3, horizon, h, qy[i]);
+                    }
+                    emitBand(c, true);
                 }
             }
         }
-        paint.setShader(null);
-        paint.setStyle(Paint.Style.STROKE);
         int wet = 0x99000000 | (blend(bank, 0xFF0A1014, 0.6f) & 0x00FFFFFF);
         int lip = 0x66000000 | (blend(bank, 0xFFFFF4DC, 0.3f) & 0x00FFFFFF);
         for (int k = 0; k < channels; k++) {
@@ -2629,19 +2873,15 @@ final class RiverExplorerGame extends GameView {
             int from = k == 0 ? 0 : bFrom;
             int to = k == 0 ? stripMain : n;
             for (int side = -1; side <= 1; side += 2) {
-                paint.setStrokeWidth(dp(2.2f));
-                paint.setColor(wet);
-                if (edgePath(path, ch, from, to, side * 1f, horizon)) {
-                    c.drawPath(path, paint);
+                if (bandEdges(ch, from, to, side * 1f, side * 1f, horizon) > 0) {
+                    emitStroke(c, dp(2.2f), wet);
                 }
-                paint.setStrokeWidth(dp(1.5f));
-                paint.setColor(lip);
-                if (edgePath(path, ch, from, to, side * 1.09f, horizon)) {
-                    c.drawPath(path, paint);
+                if (bandEdges(ch, from, to, side * 1.09f, side * 1.09f, horizon) > 0) {
+                    emitStroke(c, dp(1.5f), lip);
                 }
             }
         }
-        paint.setStyle(Paint.Style.FILL);
+        bFlush(c);
 
         // Haze along the horizon, thicker in mist: it is what makes the far end of the valley far.
         int hazeA = ((int) Math.min(0xC0, 0x50 + 0x70 * mist)) & 0xF0;
@@ -2664,7 +2904,7 @@ final class RiverExplorerGame extends GameView {
      * The water's colour down the screen: near the horizon it is mostly sky, seen at a grazing
      * angle; near the boat you look down into it and it goes deep. Stops at 300, 60, 20 and 8 m.
      */
-    private LinearGradient waterShader(float horizon, float h, float focal, float fogReach) {
+    private void waterColours(float horizon, float h, float focal, float fogReach) {
         int wA = lit(season.waterA);
         int wB = lit(season.waterB);
         float span = Math.max(1f, h - horizon);
@@ -2678,7 +2918,6 @@ final class RiverExplorerGame extends GameView {
         pos5[2] = Math.min(0.93f, CAM_H * focal / 20f / span);
         pos5[3] = Math.min(0.96f, CAM_H * focal / 8f / span);
         pos5[4] = 1f;
-        return grad(G_WATER, horizon, h, cols5, pos5);
     }
 
     /**
@@ -2723,16 +2962,13 @@ final class RiverExplorerGame extends GameView {
                 float x = w / 2f + (offsets[zi] + lane + wob - lateral - yaw * z) * u;
                 float hl = len * 0.5f * u;
                 if (white) {
-                    paint.setStrokeWidth(Math.max(1.5f, 0.08f * u));
-                    paint.setColor(((int) (0xC8 * fade) << 24) | foamRgb);
-                    c.drawLine(x - hl * 1.3f, y, x + hl * 1.3f, y, paint);
+                    bLine(c, x - hl * 1.3f, y, x + hl * 1.3f, y, Math.max(1.5f, 0.08f * u),
+                            ((int) (0xC8 * fade) << 24) | foamRgb);
                 } else {
                     float th = Math.max(1f, 0.045f * u);
-                    paint.setStrokeWidth(th);
-                    paint.setColor(((int) (0x60 * fade) << 24) | crest);
-                    c.drawLine(x - hl, y, x + hl, y, paint);
-                    paint.setColor(((int) (0x48 * fade) << 24) | trough);
-                    c.drawLine(x - hl * 0.75f, y + th, x + hl * 0.75f, y + th, paint);
+                    bLine(c, x - hl, y, x + hl, y, th, ((int) (0x60 * fade) << 24) | crest);
+                    bLine(c, x - hl * 0.75f, y + th, x + hl * 0.75f, y + th, th,
+                            ((int) (0x48 * fade) << 24) | trough);
                 }
             }
         }
@@ -2771,9 +3007,8 @@ final class RiverExplorerGame extends GameView {
             }
             float tw = (float) Math.sin(Math.PI * ph);
             float len = Math.min(dp(46f), dp(3f) + u * 0.6f) * (0.5f + tw * 0.5f);
-            paint.setStrokeWidth(Math.max(1.2f, Math.min(dp(3.5f), u * 0.04f)));
-            paint.setColor(((int) (235 * a * tw) << 24) | rgb);
-            c.drawLine(x - len, y, x + len, y, paint);
+            bLine(c, x - len, y, x + len, y, Math.max(1.2f, Math.min(dp(3.5f), u * 0.04f)),
+                    ((int) (235 * a * tw) << 24) | rgb);
         }
     }
 
@@ -2816,34 +3051,33 @@ final class RiverExplorerGame extends GameView {
                     float bx = w / 2f + (centre + side * out) * u;
                     float rh = (1.1f + ((hs >>> 6) & 7) * 0.08f) * u;
                     float sway = (float) Math.sin(t * 1.4 + n * 0.9 + side) * 0.12f * u * (1f + rain);
-                    paint.setStrokeWidth(Math.max(1f, 0.05f * u));
-                    paint.setColor(world(reed, fog));
+                    float rw = Math.max(1f, 0.05f * u);
+                    int rc = world(reed, fog);
                     for (int k = -2; k <= 2; k++) {
                         float tip = bx + k * 0.24f * u + sway * (1f + Math.abs(k) * 0.2f);
-                        c.drawLine(bx + k * 0.05f * u, gy, tip, gy - rh * (1f - Math.abs(k) * 0.14f), paint);
+                        bLine(c, bx + k * 0.05f * u, gy, tip, gy - rh * (1f - Math.abs(k) * 0.14f), rw, rc);
                     }
                     if ((hs & 4) != 0) {
-                        paint.setStrokeWidth(Math.max(1.5f, 0.11f * u));
-                        paint.setColor(world(head, fog));
-                        c.drawLine(bx + sway, gy - rh * 1.02f, bx + sway, gy - rh * 0.8f, paint);
+                        bLine(c, bx + sway, gy - rh * 1.02f, bx + sway, gy - rh * 0.8f,
+                                Math.max(1.5f, 0.11f * u), world(head, fog));
                     }
                 }
                 if (z < 45f) {
                     float tout = HALF_WIDTH + 2.5f + ((hs >>> 9) & 31) * 0.5f;
                     float tx = w / 2f + (centre + side * tout) * u;
                     float th = 0.35f * u;
-                    paint.setStrokeWidth(Math.max(1f, 0.04f * u));
-                    paint.setColor(world(tuft, fog));
-                    c.drawLine(tx, gy, tx - 0.15f * u, gy - th, paint);
-                    c.drawLine(tx, gy, tx + 0.02f * u, gy - th * 1.2f, paint);
-                    c.drawLine(tx, gy, tx + 0.16f * u, gy - th * 0.9f, paint);
+                    float tw = Math.max(1f, 0.04f * u);
+                    int tc = world(tuft, fog);
+                    bLine(c, tx, gy, tx - 0.15f * u, gy - th, tw, tc);
+                    bLine(c, tx, gy, tx + 0.02f * u, gy - th * 1.2f, tw, tc);
+                    bLine(c, tx, gy, tx + 0.16f * u, gy - th * 0.9f, tw, tc);
                     if (flower != 0 && ((hs >>> 14) & 1) != 0) {
-                        paint.setColor(world(flower, fog));
-                        c.drawCircle(tx + 0.02f * u, gy - th * 1.25f, Math.max(1.2f, 0.07f * u), paint);
+                        bDot(c, tx + 0.02f * u, gy - th * 1.25f, Math.max(1.2f, 0.07f * u), world(flower, fog));
                     }
                 }
             }
         }
+        bFlush(c);
     }
 
     /**
@@ -2852,43 +3086,149 @@ final class RiverExplorerGame extends GameView {
      * behind the first, from its own hash, so the original row is exactly where it always was.
      */
     private void drawTrees(Canvas c, float w, float horizon, float focal, float yaw, float fogReach) {
-        long treeA = (long) Math.ceil((along + dir * 3.0) / TREE_STEP);
-        long treeB = (long) Math.floor((along + dir * (LOOK - 1.0)) / TREE_STEP);
-        long firstTree = Math.min(treeA, treeB);
-        long lastTree = Math.max(treeA, treeB);
-        for (long n = dir > 0 ? lastTree : firstTree; dir > 0 ? n >= firstTree : n <= lastTree; n -= dir) {
-            float z = (float) ((n * TREE_STEP - along) * dir);
-            if (z < 3f || z > LOOK) {
-                continue;
+        bFlush(c);
+        if (treeSeason != season) {
+            // Sprites carry the season's colours; a new season (only ever set on entry) starts over.
+            treeSeason = season;
+            for (int mip = 0; mip < TREE_MIPS.length; mip++) {
+                for (int v = 0; v < TREE_VARIANTS; v++) {
+                    treeBin[mip][v] = 0;
+                }
             }
-            int zi = Math.max(0, Math.min(LOOK, (int) z));
-            float sy = horizon + CAM_H * focal / z;
-            float fog = Math.min(1f, z / fogReach);
-            long back = (n * 0x9E3779B97F4A7C15L) ^ 0x632BE59BD9B4E019L;
-            back *= 0xff51afd7ed558ccdL;
-            back ^= back >>> 31;
-            if (((back >>> 9) & 3) != 0) {
-                boolean bl = ((back >>> 7) & 1) == 0;
-                float bout = HALF_WIDTH + 22f + ((back >>> 12) & 31);
-                float bxw = offsets[zi] + dir * (bl ? -bout : bout);
-                float bsx = w / 2f + (bxw - lateral - yaw * z) * focal / z;
-                drawTree(c, bsx, sy, (9.5f + ((back >>> 40) & 7) * 0.6f) * focal / z, back, Math.min(1f, fog * 1.1f));
-            }
-            long hsh = n * 2654435761L;
-            boolean left = ((hsh >>> 7) & 1) == 0;
-            float out = HALF_WIDTH + 5f + ((hsh >>> 12) & 15);
-            float xw = offsets[zi] + dir * (left ? -out : out);
-            float sx = w / 2f + (xw - lateral - yaw * z) * focal / z;
-            drawTree(c, sx, sy, 9f * focal / z, hsh, fog);
         }
+        treeBudget = 4;
+        // Pass 0 lays every contact shadow into the batch as one op; pass 1 stands the trees on them.
+        for (int pass = 0; pass < 2; pass++) {
+            long treeA = (long) Math.ceil((along + dir * 3.0) / TREE_STEP);
+            long treeB = (long) Math.floor((along + dir * (LOOK - 1.0)) / TREE_STEP);
+            long firstTree = Math.min(treeA, treeB);
+            long lastTree = Math.max(treeA, treeB);
+            for (long n = dir > 0 ? lastTree : firstTree; dir > 0 ? n >= firstTree : n <= lastTree; n -= dir) {
+                float z = (float) ((n * TREE_STEP - along) * dir);
+                if (z < 3f || z > LOOK) {
+                    continue;
+                }
+                int zi = Math.max(0, Math.min(LOOK, (int) z));
+                float sy = horizon + CAM_H * focal / z;
+                float fog = Math.min(1f, z / fogReach);
+                long back = (n * 0x9E3779B97F4A7C15L) ^ 0x632BE59BD9B4E019L;
+                back *= 0xff51afd7ed558ccdL;
+                back ^= back >>> 31;
+                if (((back >>> 9) & 3) != 0) {
+                    boolean bl = ((back >>> 7) & 1) == 0;
+                    float bout = HALF_WIDTH + 22f + ((back >>> 12) & 31);
+                    float bxw = offsets[zi] + dir * (bl ? -bout : bout);
+                    float bsx = w / 2f + (bxw - lateral - yaw * z) * focal / z;
+                    drawTree(c, bsx, sy, (9.5f + ((back >>> 40) & 7) * 0.6f) * focal / z, back,
+                            Math.min(1f, fog * 1.1f), pass);
+                }
+                long hsh = n * 2654435761L;
+                boolean left = ((hsh >>> 7) & 1) == 0;
+                float out = HALF_WIDTH + 5f + ((hsh >>> 12) & 15);
+                float xw = offsets[zi] + dir * (left ? -out : out);
+                float sx = w / 2f + (xw - lateral - yaw * z) * focal / z;
+                drawTree(c, sx, sy, 9f * focal / z, hsh, fog, pass);
+            }
+            if (pass == 0) {
+                bFlush(c);
+            }
+        }
+    }
+
+    /*
+     * Tree sprites. Thirty-odd trees stand on screen, each 4-11 shapes, and the near conifers were
+     * two concave paths apiece - rasterised on the CPU every frame. A tree further than ~50 m is now
+     * one bitmap: baked unlit and unfogged at three sizes, per kind, crown width (four widths) and
+     * leaf colour, and drawn through a LightingColorFilter that applies exactly the lit-then-fog
+     * blend world() does. The light side is baked in quarter steps and re-baked a few sprites a
+     * frame when the sun moves into a new step; until then the old bake is drawn. The sway is a skew
+     * that moves the crown by the same amount the live drawing moves it. Trees nearer than that
+     * are drawn live as before, every part of them convex for the GPU.
+     */
+    private static final int TREE_VARIANTS = 32;
+    private static final int[] TREE_MIPS = {28, 56, 128};
+    /** Largest drawn size, in px, each mip serves; beyond the last a tree is drawn live. */
+    private static final float[] TREE_MIP_MAX = {34f, 68f, 140f};
+    private static final int[] TREE_MIP_COST = {1, 1, 4};
+    private final Bitmap[][] treeSpr = new Bitmap[3][TREE_VARIANTS];
+    private final Bitmap[][] treeSpare = new Bitmap[3][TREE_VARIANTS];
+    private final int[][] treeBin = new int[3][TREE_VARIANTS];
+    private RiverExplorerSeason treeSeason;
+    private int treeBudget;
+    private final Canvas bakeCanvas = new Canvas();
+    private final Matrix spriteM = new Matrix();
+    private final Paint spritePaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+    private static final int FOG_LEVELS = 32;
+    private final ColorFilter[] fogFilters = new ColorFilter[FOG_LEVELS + 1];
+    private int fogFilterRgb = -1;
+    private int fogFilterKq = -1;
+
+    /** Crown width of bucket {@code wb} (0-3): the middle of the four hash values it stands for. */
+    private static float treeWide(int wb) {
+        return 0.9f + (wb * 4 + 1.5f) / 15f * 0.3f;
+    }
+
+    /** The light side quantised to a non-zero step: -4..-1, 1..4. */
+    private static int lsBin(float ls) {
+        int q = Math.max(1, Math.min(4, (int) Math.ceil(Math.abs(ls) * 4f)));
+        return ls >= 0f ? q : -q;
+    }
+
+    private static float lsOfBin(int bin) {
+        return Math.signum(bin) * (Math.abs(bin) - 0.5f) / 4f;
+    }
+
+    /** Called once a frame after the sky: drops the cached filters when the light or haze moves. */
+    private void updateFogFilters() {
+        float k = litLevel >= 0.999f ? 0f : (1f - litLevel) * 0.85f;
+        int kq = Math.round(k * 64f);
+        int rgb = fogColour & 0x00F8F8F8;
+        if (kq != fogFilterKq || rgb != fogFilterRgb) {
+            fogFilterKq = kq;
+            fogFilterRgb = rgb;
+            for (int i = 0; i <= FOG_LEVELS; i++) {
+                fogFilters[i] = null;
+            }
+        }
+    }
+
+    /** The filter that turns an unlit colour c into world(c, f). Null when it is the identity. */
+    private ColorFilter fogFilter(float f) {
+        int q = Math.round(Math.max(0f, Math.min(0.7f, f)) / 0.7f * FOG_LEVELS);
+        if (q == 0 && fogFilterKq == 0) {
+            return null;
+        }
+        ColorFilter cf = fogFilters[q];
+        if (cf == null) {
+            float fq = q * 0.7f / FOG_LEVELS;
+            float k = fogFilterKq / 64f;
+            float mul = (1f - k) * (1f - fq);
+            int mc = Math.max(0, Math.min(255, Math.round(mul * 255f)));
+            int add = 0;
+            for (int sh = 0; sh <= 16; sh += 8) {
+                float v = ((NIGHT_TINT >> sh) & 0xFF) * k * (1f - fq) + ((fogColour >> sh) & 0xFF) * fq;
+                add |= Math.max(0, Math.min(255, Math.round(v))) << sh;
+            }
+            cf = new LightingColorFilter((mc << 16) | (mc << 8) | mc, add);
+            fogFilters[q] = cf;
+        }
+        return cf;
+    }
+
+    private int treeLeaf(int kind, long hsh) {
+        int leaf = ((hsh >>> 20) & 1) == 0 ? season.foliageA : season.foliageB;
+        if (kind >= 3) {
+            leaf = blend(0xFF2C5233, season.foliageA, season.index == RiverExplorerSeason.WINTER ? 0f : 0.15f);
+        }
+        return leaf;
     }
 
     /**
      * One tree standing at (sx, sy), {@code size} px tall: a broadleaf with a lobed crown, a
      * two-tone conifer or a poplar, shaded away from the light and with a soft contact shadow. In
-     * winter the broadleaves are bare and snowed on. Far trees drop to a trunk and one crown.
+     * winter the broadleaves are bare and snowed on. Pass 0 draws its shadow, pass 1 the tree.
      */
-    private void drawTree(Canvas c, float sx, float sy, float size, long hsh, float fog) {
+    private void drawTree(Canvas c, float sx, float sy, float size, long hsh, float fog, int pass) {
         long m = hsh * 0xff51afd7ed558ccdL;
         m ^= m >>> 32;
         int kind = (int) ((m >>> 8) & 0xFFFF) % 6; // 0-2 broadleaf, 3-4 conifer, 5 poplar
@@ -2898,19 +3238,84 @@ final class RiverExplorerGame extends GameView {
             kind = 0;
         }
         float ls = lightSide;
+        if (pass == 0) {
+            int shA = (int) (0x40 * litLevel * (1f - fog));
+            if (shA > 4) {
+                bOval(c, sx - size * 0.30f - ls * size * 0.14f, sy - size * 0.045f,
+                        sx + size * 0.30f - ls * size * 0.14f, sy + size * 0.035f, shA << 24);
+            }
+            return;
+        }
         float f = fog * 0.7f;
-        float wide = 0.9f + ((m >>> 28) & 15) / 15f * 0.3f;
+        int wb = (int) (((m >>> 28) & 15) >> 2);
+        float wide = treeWide(wb);
         float sway = (float) Math.sin(sessionSeconds * (0.8 + (m & 7) * 0.05) + (m & 63)) * size * (0.012f + rain * 0.02f);
-        int leaf = ((hsh >>> 20) & 1) == 0 ? season.foliageA : season.foliageB;
-        if (kind >= 3) {
-            leaf = blend(0xFF2C5233, season.foliageA, season.index == RiverExplorerSeason.WINTER ? 0f : 0.15f);
+        int leafBit = (int) ((hsh >>> 20) & 1);
+        int leaf = treeLeaf(kind, hsh);
+        int mip = -1;
+        if (size >= dp(22f)) {
+            for (int i = 0; i < TREE_MIPS.length; i++) {
+                if (size <= TREE_MIP_MAX[i]) {
+                    mip = i;
+                    break;
+                }
+            }
         }
-        int shA = (int) (0x40 * litLevel * (1f - fog));
-        if (shA > 4) {
-            paint.setColor(shA << 24);
-            c.drawOval(sx - size * 0.30f - ls * size * 0.14f, sy - size * 0.045f,
-                    sx + size * 0.30f - ls * size * 0.14f, sy + size * 0.035f, paint);
+        if (mip >= 0) {
+            int cls = bare ? 3 : kind >= 3 ? 1 : kind == 5 ? 2 : 0;
+            int v = cls * 8 + wb * 2 + (cls == 0 || cls == 2 ? leafBit : 0);
+            int bin = lsBin(ls);
+            if (treeBin[mip][v] != bin && treeBudget >= TREE_MIP_COST[mip]) {
+                treeBudget -= TREE_MIP_COST[mip];
+                bakeTree(mip, v, bin, kind, bare, wide, leaf);
+            }
+            Bitmap spr = treeBin[mip][v] != 0 ? treeSpr[mip][v] : null;
+            if (spr != null) {
+                int sz = TREE_MIPS[mip];
+                float k = size / sz;
+                spriteM.setTranslate(-spr.getWidth() / 2f, -(spr.getHeight() - 3));
+                spriteM.postScale(k, k);
+                spriteM.postSkew(-sway / (0.7f * size), 0f);
+                spriteM.postTranslate(sx, sy);
+                spritePaint.setColorFilter(fogFilter(f));
+                c.drawBitmap(spr, spriteM, spritePaint);
+                return;
+            }
         }
+        paintTree(c, sx, sy, size, kind, bare, wide, leaf, ls, sway, f, true);
+    }
+
+    /** Bakes one sprite: the tree drawn unlit and unfogged, still, at the light step {@code bin}. */
+    private void bakeTree(int mip, int v, int bin, int kind, boolean bare, float wide, int leaf) {
+        int sz = TREE_MIPS[mip];
+        int bw = 2 * (int) Math.ceil(0.56f * sz + 2f);
+        int oy = (int) Math.ceil(1.14f * sz) + 2;
+        int bh = oy + 3;
+        // Two buffers a sprite, alternated: the one just drawn may still be on its way to the GPU.
+        Bitmap b = treeSpare[mip][v];
+        if (b == null) {
+            b = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+        } else {
+            b.eraseColor(0);
+        }
+        bakeCanvas.setBitmap(b);
+        float savedLit = litLevel;
+        litLevel = 1f;
+        try {
+            paintTree(bakeCanvas, bw / 2f, oy, sz, kind, bare, wide, leaf, lsOfBin(bin), 0f, 0f, false);
+        } finally {
+            litLevel = savedLit;
+            bakeCanvas.setBitmap(null);
+        }
+        b.prepareToDraw();
+        treeSpare[mip][v] = treeSpr[mip][v];
+        treeSpr[mip][v] = b;
+        treeBin[mip][v] = bin;
+    }
+
+    /** The tree's own shapes. {@code live} when drawn straight to the screen rather than baked. */
+    private void paintTree(Canvas c, float sx, float sy, float size, int kind, boolean bare, float wide,
+                           int leaf, float ls, float sway, float f, boolean live) {
         int bark = world(0xFF5A3E2B, f);
         if (size < dp(22f)) {
             paint.setColor(bark);
@@ -2937,30 +3342,32 @@ final class RiverExplorerGame extends GameView {
             // Conifer: three tiers, the shadowed side dark and the lit side bright.
             paint.setColor(bark);
             c.drawRect(sx - size * 0.04f, sy - size * 0.22f, sx + size * 0.04f, sy, paint);
-            path2.rewind();
+            // Each tier its own triangle: one path of three triangles is concave, and Skia
+            // rasterises a concave anti-aliased path on the CPU. A triangle is convex and is not.
+            paint.setColor(shade);
             for (int k = 0; k < 3; k++) {
                 float base = sy - (0.16f + 0.25f * k) * size;
                 float hw = (0.27f - 0.065f * k) * size * wide;
                 float ax = sx + sway * (k + 1) * 0.6f;
+                path2.rewind();
                 path2.moveTo(sx - hw, base);
                 path2.lineTo(ax, base - 0.44f * size);
                 path2.lineTo(sx + hw, base);
                 path2.close();
+                c.drawPath(path2, paint);
             }
-            paint.setColor(shade);
-            c.drawPath(path2, paint);
-            path2.rewind();
+            paint.setColor(main);
             for (int k = 0; k < 3; k++) {
                 float base = sy - (0.16f + 0.25f * k) * size;
                 float hw = (0.27f - 0.065f * k) * size * wide;
                 float ax = sx + sway * (k + 1) * 0.6f;
+                path2.rewind();
                 path2.moveTo(ax, base - 0.44f * size);
                 path2.lineTo(sx + lsSign * hw, base);
                 path2.lineTo(sx, base + 0.02f * size);
                 path2.close();
+                c.drawPath(path2, paint);
             }
-            paint.setColor(main);
-            c.drawPath(path2, paint);
             if (season.index == RiverExplorerSeason.WINTER) {
                 paint.setColor(world(0xFFF2F6FA, f));
                 for (int k = 0; k < 3; k++) {
@@ -2996,13 +3403,23 @@ final class RiverExplorerGame extends GameView {
         }
         float cy = sy - size * 0.64f;
         if (bare) {
-            paint.setStrokeWidth(Math.max(1f, size * 0.035f));
-            paint.setColor(world(season.foliageB, f));
+            float bw = Math.max(1f, size * 0.035f);
+            int twig = world(season.foliageB, f);
+            paint.setStrokeWidth(bw);
+            paint.setColor(twig);
             for (int b = -2; b <= 2; b++) {
                 float bx = sx + b * size * 0.13f * wide + sway;
                 float by = sy - size * (0.86f - Math.abs(b) * 0.08f);
-                c.drawLine(sx, sy - size * 0.42f, bx, by, paint);
-                c.drawLine(bx, by, bx + b * size * 0.05f - size * 0.04f, by - size * 0.12f, paint);
+                if (live) {
+                    bLine(c, sx, sy - size * 0.42f, bx, by, bw, twig);
+                    bLine(c, bx, by, bx + b * size * 0.05f - size * 0.04f, by - size * 0.12f, bw, twig);
+                } else {
+                    c.drawLine(sx, sy - size * 0.42f, bx, by, paint);
+                    c.drawLine(bx, by, bx + b * size * 0.05f - size * 0.04f, by - size * 0.12f, paint);
+                }
+            }
+            if (live) {
+                bFlush(c);
             }
             paint.setColor(world(0xFFF2F6FA, f));
             c.drawOval(sx - size * 0.1f, sy - size * 0.47f, sx + size * 0.1f, sy - size * 0.41f, paint);
@@ -3037,9 +3454,9 @@ final class RiverExplorerGame extends GameView {
                 float sx = ((hsh >>> 8) & 0xFFFF) / 65535f * w;
                 float sy = ((hsh >>> 24) & 0xFFFF) / 65535f * horizon * 0.85f;
                 float tw = 0.6f + 0.4f * (float) Math.sin(t * 2 + i * 1.7);
-                paint.setColor(((int) (starA * tw * 230) << 24) | 0x00FFFFFF);
-                c.drawCircle(sx, sy, dp(i % 7 == 0 ? 1.8f : 1.1f), paint);
+                bDot(c, sx, sy, dp(i % 7 == 0 ? 1.8f : 1.1f), ((int) (starA * tw * 230) << 24) | 0x00FFFFFF);
             }
+            bFlush(c);
         }
         float mm = dayMinute >= 50f ? dayMinute - DAY_MINUTES : dayMinute;
         float e = (float) Math.sin(Math.PI * (mm + 4f) / 48f);
@@ -3119,23 +3536,20 @@ final class RiverExplorerGame extends GameView {
         c.drawOval(bx - dp(5f), by - dp(20f), bx + dp(5f), by + dp(16f), paint);
         paint.setColor(0x55FFFFFF);
         c.drawOval(bx + lightSide * dp(7f) - dp(3f), by - dp(15f), bx + lightSide * dp(7f) + dp(3f), by - dp(4f), paint);
-        paint.setColor(lit(0xFF6B4A2B));
+        int rope = lit(0xFF6B4A2B);
+        paint.setColor(rope);
         c.drawRect(bx - dp(4f), by + dp(22f), bx + dp(4f), by + dp(28f), paint);
-        paint.setStrokeWidth(dp(1f));
-        c.drawLine(bx - dp(10f), by + dp(12f), bx - dp(4f), by + dp(22f), paint);
-        c.drawLine(bx + dp(10f), by + dp(12f), bx + dp(4f), by + dp(22f), paint);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(2f));
-        paint.setColor(0xAA2A3340);
+        // Ropes and the flock go into the batch, drawn when the hills flush it.
+        bLine(c, bx - dp(10f), by + dp(12f), bx - dp(4f), by + dp(22f), dp(1f), rope);
+        bLine(c, bx + dp(10f), by + dp(12f), bx + dp(4f), by + dp(22f), dp(1f), rope);
         float fx = (float) (w - ((t * dp(35f)) % (w + dp(300f))));
         for (int b = 0; b < 5; b++) {
             float x0 = fx + b * dp(24f);
             float y0 = horizon * 0.30f + (b % 2) * dp(10f);
             float flap = (float) Math.sin(t * 8 + b) * dp(4f);
-            c.drawLine(x0 - dp(7f), y0 - flap, x0, y0, paint);
-            c.drawLine(x0, y0, x0 + dp(7f), y0 - flap, paint);
+            bLine(c, x0 - dp(7f), y0 - flap, x0, y0, dp(2f), 0xAA2A3340);
+            bLine(c, x0, y0, x0 + dp(7f), y0 - flap, dp(2f), 0xAA2A3340);
         }
-        paint.setStyle(Paint.Style.FILL);
     }
 
     /** Falling rain in screen space, slanting with the boat's speed. */
@@ -3146,15 +3560,15 @@ final class RiverExplorerGame extends GameView {
         double t = sessionSeconds;
         int drops = (int) (90 * rain);
         float slant = dp(6f) + vApp * dp(4f);
-        paint.setStrokeWidth(dp(1.4f));
-        paint.setColor(((int) (rain * 120) << 24) | 0x00D8E4F0);
+        int col = ((int) (rain * 120) << 24) | 0x00D8E4F0;
         for (int i = 0; i < drops; i++) {
             long hsh = (i + 7) * 2654435761L;
             float x = ((hsh >>> 8) & 0xFFFF) / 65535f * (w + dp(60f));
             float speedY = dp(900f + ((hsh >>> 30) & 255));
             float y = (float) ((((hsh >>> 16) & 0xFFFF) + t * speedY) % (h + dp(40f))) - dp(20f);
-            c.drawLine(x, y, x - slant, y + dp(22f), paint);
+            bLine(c, x, y, x - slant, y + dp(22f), dp(1.4f), col);
         }
+        bFlush(c);
     }
 
     /** Rain rings spreading on the river. */
@@ -3186,7 +3600,7 @@ final class RiverExplorerGame extends GameView {
             if (idx < 0) {
                 continue;
             }
-            Seg seg = geom(prefixFor(idx), idx);
+            Seg seg = segAt(idx);
             if (seg.landmark < 0) {
                 continue;
             }
@@ -3487,20 +3901,22 @@ final class RiverExplorerGame extends GameView {
                 path.close();
                 paint.setColor(lit(0xFFF2F2F2));
                 c.drawPath(path, paint);
-                path2.rewind();
+                // Each band its own convex path: four bands in one path made it concave, which
+                // Skia rasterises on the CPU.
+                paint.setColor(lit(0xFFD8453C));
                 for (int b = 1; b < 12; b += 3) {
                     float y0 = sy - (b + 1.5f) * u;
                     float y1 = sy - b * u;
                     float w0 = bw + (tw - bw) * ((b + 1.5f) * u / tall);
                     float w1 = bw + (tw - bw) * (b * u / tall);
+                    path2.rewind();
                     path2.moveTo(bank - w1, y1);
                     path2.lineTo(bank - w0, y0);
                     path2.lineTo(bank + w0, y0);
                     path2.lineTo(bank + w1, y1);
                     path2.close();
+                    c.drawPath(path2, paint);
                 }
-                paint.setColor(lit(0xFFD8453C));
-                c.drawPath(path2, paint);
                 // The shadowed half of the tower.
                 path2.rewind();
                 path2.moveTo(bank, sy - 0.9f * u);
@@ -3561,19 +3977,20 @@ final class RiverExplorerGame extends GameView {
                 double rot = sessionSeconds * (1.2 + rain * 1.5);
                 float hx = bank;
                 float hy = sy - 7f * u;
-                path2.rewind();
+                // One convex path per sail, for the same reason as the lighthouse bands.
+                paint.setColor(lit(0xFFEDE3CF));
                 for (int b = 0; b < 4; b++) {
                     double a = rot + b * Math.PI / 2;
                     float dx = (float) Math.cos(a);
                     float dy = (float) Math.sin(a);
+                    path2.rewind();
                     path2.moveTo(hx + dx * 1.0f * u, hy + dy * 1.0f * u);
                     path2.lineTo(hx + dx * 5f * u, hy + dy * 5f * u);
                     path2.lineTo(hx + dx * 5f * u - dy * 0.9f * u, hy + dy * 5f * u + dx * 0.9f * u);
                     path2.lineTo(hx + dx * 1.4f * u - dy * 0.9f * u, hy + dy * 1.4f * u + dx * 0.9f * u);
                     path2.close();
+                    c.drawPath(path2, paint);
                 }
-                paint.setColor(lit(0xFFEDE3CF));
-                c.drawPath(path2, paint);
                 paint.setColor(lit(0xFF5A4B3A));
                 paint.setStrokeWidth(Math.max(1f, 0.3f * u));
                 for (int b = 0; b < 4; b++) {
@@ -3880,26 +4297,22 @@ final class RiverExplorerGame extends GameView {
                 case RiverExplorerSeason.AIR_SNOW: {
                     float fall = dp(70f) + ((hsh >>> 26) & 63) * dp(2.2f);
                     float y = (float) (((((hsh >>> 16) & 0xFFFF) / 65535f) * h + t * fall) % h);
-                    paint.setColor(0xCCFFFFFF);
-                    c.drawCircle(bx + sway, y, dp(1.4f + (i % 3) * 0.9f), paint);
+                    bDot(c, bx + sway, y, dp(1.4f + (i % 3) * 0.9f), 0xCCFFFFFF);
                     break;
                 }
                 case RiverExplorerSeason.AIR_BLOSSOM: {
                     float fall = dp(45f) + ((hsh >>> 26) & 63) * dp(1.4f);
                     float y = (float) (((((hsh >>> 16) & 0xFFFF) / 65535f) * h + t * fall) % h);
                     float sp = (float) Math.sin(t * 3 + i) * dp(3.5f);
-                    paint.setColor(0xDDFFD6E8);
-                    c.drawOval(bx + sway - dp(3.5f), y - Math.abs(sp) - dp(1.5f),
-                            bx + sway + dp(3.5f), y + Math.abs(sp) + dp(1.5f), paint);
+                    bOvalAA(c, bx + sway, y, dp(3.5f), Math.abs(sp) + dp(1.5f), 0f, 0xDDFFD6E8);
                     break;
                 }
                 case RiverExplorerSeason.AIR_LEAVES: {
                     float fall = dp(55f) + ((hsh >>> 26) & 63) * dp(1.8f);
                     float y = (float) (((((hsh >>> 16) & 0xFFFF) / 65535f) * h + t * fall) % h);
                     float spin = (float) Math.sin(t * 2.4 + i * 1.3);
-                    paint.setColor(((i & 1) == 0 ? 0xEEE0922B : 0xEEC2661F));
-                    c.drawOval(bx + sway - dp(6f) * Math.abs(spin) - dp(1f), y - dp(3f),
-                            bx + sway + dp(6f) * Math.abs(spin) + dp(1f), y + dp(3f), paint);
+                    bOvalAA(c, bx + sway, y, dp(6f) * Math.abs(spin) + dp(1f), dp(3f), 0f,
+                            (i & 1) == 0 ? 0xEEE0922B : 0xEEC2661F);
                     break;
                 }
                 default: {
@@ -3911,14 +4324,15 @@ final class RiverExplorerGame extends GameView {
                     float dx = (float) (((((bx + dp(60f)) + t * drift * (0.4f + (i % 3) * 0.3f)) % span)
                             + span) % span) - dp(60f);
                     float wing = (float) Math.sin(t * 22 + i) * dp(4f);
-                    paint.setColor(0x9935D0BA);
-                    c.drawOval(dx - dp(6f), y - dp(1.2f), dx + dp(6f), y + dp(1.2f), paint);
-                    paint.setColor(0x66E6EDF7);
-                    c.drawOval(dx - dp(2f), y - dp(1f) - Math.abs(wing), dx + dp(2f), y + dp(1f), paint);
+                    bOvalAA(c, dx, y, dp(6f), dp(1.2f), 0f, 0x9935D0BA);
+                    float wt = y - dp(1f) - Math.abs(wing);
+                    float wb = y + dp(1f);
+                    bOvalAA(c, dx, (wt + wb) * 0.5f, dp(2f), (wb - wt) * 0.5f, 0f, 0x66E6EDF7);
                     break;
                 }
             }
         }
+        bFlush(c);
     }
 
     /** Kayaks, rowboats and scullers ahead, seen from astern as you close on them. */
@@ -4010,7 +4424,11 @@ final class RiverExplorerGame extends GameView {
         }
         if (tagged) {
             float gap = z;
-            String tag = TRAFFIC_NAME[t.kind] + "  " + Math.round(gap) + " m";
+            long tk = t.kind * 1000000L + Math.round(gap);
+            if (t.tag.stale(tk)) {
+                t.tag.s = TRAFFIC_NAME[t.kind] + "  " + Math.round(gap) + " m";
+            }
+            String tag = t.tag.s;
             float ty = y - 1.6f * u - dp(14f);
             label(c, tag, x, ty, 11f, t.kind == SCULL ? WARN : TEXT, Paint.Align.CENTER);
         }
@@ -4045,7 +4463,6 @@ final class RiverExplorerGame extends GameView {
                 path.close();
                 c.drawPath(path, paint);
             }
-            paint.setStrokeCap(Paint.Cap.ROUND);
             for (int i = 0; i < 12; i++) {
                 float p = (float) ((foamMeters * 0.42 + i / 12.0) % 1.0);
                 float side = (i & 1) == 0 ? -1f : 1f;
@@ -4055,11 +4472,10 @@ final class RiverExplorerGame extends GameView {
                 // Streak length is the distance travelled in a short shutter: it stretches on the
                 // drive and shrinks to flecks as the boat runs out.
                 float len = (dp(6f) + dp(30f) * p) * (0.35f + vApp * 0.22f);
-                paint.setStrokeWidth(dp(2f) + dp(3f) * p);
-                paint.setColor(((int) Math.min(255.0, foamA * 1.7f * Math.sin(Math.PI * p)) << 24) | 0x00FFFFFF);
-                c.drawLine(x0, y0, x0 + side * len * 0.55f, y0 + len * 0.45f, paint);
+                bCapsule(c, x0, y0, x0 + side * len * 0.55f, y0 + len * 0.45f, dp(2f) + dp(3f) * p,
+                        ((int) Math.min(255.0, foamA * 1.7f * Math.sin(Math.PI * p)) << 24) | 0x00FFFFFF);
             }
-            paint.setStrokeCap(Paint.Cap.BUTT);
+            bFlush(c);
         }
         // The hull: dark planking under a lighter deck, both with the light falling down them.
         float hw = w * 0.17f;
@@ -4101,19 +4517,40 @@ final class RiverExplorerGame extends GameView {
         path2.close();
         paint.setColor(((int) (0x18 + 0x18 * Math.abs(ls)) << 24));
         c.drawPath(path2, paint);
-        // Seams converging on the stem, and the lit rim of the gunwale.
-        paint.setStrokeWidth(dp(1.5f));
-        paint.setColor(0x55000000 | (lit(0xFF4A2C14) & 0x00FFFFFF));
-        c.drawLine(cx, deckTop + dp(16f), cx, bottom, paint);
+        // Seams converging on the stem, and the lit rim of the gunwale. The rim was a stroked path,
+        // which Skia rasterises on the CPU; it is now the deck's outline stroked in the batch.
+        int seam = 0x55000000 | (lit(0xFF4A2C14) & 0x00FFFFFF);
+        bLine(c, cx, deckTop + dp(16f), cx, bottom, dp(1.5f), seam);
         for (int side = -1; side <= 1; side += 2) {
-            c.drawLine(cx + side * dp(1f), deckTop + dp(18f), cx + side * dw * 0.36f, h, paint);
-            c.drawLine(cx + side * dp(2f), deckTop + dp(18f), cx + side * dw * 0.7f, h, paint);
+            bLine(c, cx + side * dp(1f), deckTop + dp(18f), cx + side * dw * 0.36f, h, dp(1.5f), seam);
+            bLine(c, cx + side * dp(2f), deckTop + dp(18f), cx + side * dw * 0.7f, h, dp(1.5f), seam);
         }
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(2.5f));
-        paint.setColor(0x80000000 | (lit(0xFFFFE6C0) & 0x00FFFFFF));
-        c.drawPath(path, paint);
-        paint.setStyle(Paint.Style.FILL);
+        {
+            int np = 0;
+            float sx0 = cx;
+            float sy0 = deckTop + dp(9f);
+            float qcy = deckTop + (h - deckTop) * 0.35f;
+            for (int i = 0; i <= 16; i++) {
+                float tq = i / 16f;
+                polyX[np] = (1 - tq) * (1 - tq) * sx0 + 2 * (1 - tq) * tq * (cx + dw * 0.55f) + tq * tq * (cx + dw);
+                polyY[np] = (1 - tq) * (1 - tq) * sy0 + 2 * (1 - tq) * tq * qcy + tq * tq * (h + dp(2f));
+                np++;
+            }
+            polyX[np] = cx + dw * 1.04f;
+            polyY[np] = bottom;
+            np++;
+            polyX[np] = cx - dw * 1.04f;
+            polyY[np] = bottom;
+            np++;
+            for (int i = 0; i < 16; i++) {
+                float tq = i / 16f;
+                polyX[np] = (1 - tq) * (1 - tq) * (cx - dw) + 2 * (1 - tq) * tq * (cx - dw * 0.55f) + tq * tq * sx0;
+                polyY[np] = (1 - tq) * (1 - tq) * (h + dp(2f)) + 2 * (1 - tq) * tq * qcy + tq * tq * sy0;
+                np++;
+            }
+            bPolyStroke(c, polyX, polyY, np, dp(2.5f), 0x80000000 | (lit(0xFFFFE6C0) & 0x00FFFFFF));
+        }
+        bFlush(c);
         // The stem post with a brass cap, and a pennant on its staff. It streams with the speed the
         // camera feels and snaps out straight on each drive.
         float staffTop = deckTop - dp(40f);
@@ -4209,20 +4646,14 @@ final class RiverExplorerGame extends GameView {
             // The loom: a shadow under it, the wood, a highlight along the top, a leather collar.
             float rootX = wx - ux * bl * 0.2f;
             float rootY = by - uy * bl * 0.2f;
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeWidth(dp(9f));
-            paint.setColor(0x44000000);
-            c.drawLine(pivotX, pivotY + dp(5f), rootX, rootY + dp(5f) + liftPx * 0.5f, paint);
-            paint.setStrokeWidth(dp(8f));
-            paint.setColor(lit(0xFFD9BE90));
-            c.drawLine(pivotX, pivotY, rootX, rootY, paint);
-            paint.setStrokeWidth(dp(2f));
-            paint.setColor(0x88FFFFFF);
-            c.drawLine(pivotX, pivotY - dp(2f), rootX, rootY - dp(2f), paint);
-            paint.setStrokeWidth(dp(12f));
-            paint.setColor(lit(0xFF3A2A1A));
-            c.drawLine(pivotX + ux * dp(30f), pivotY + uy * dp(30f), pivotX + ux * dp(58f), pivotY + uy * dp(58f), paint);
-            paint.setStrokeCap(Paint.Cap.BUTT);
+            // Round-capped lines at an angle are rasterised on the CPU; these four were the biggest
+            // masks on the screen after the banks. Now capsules in the batch.
+            bCapsule(c, pivotX, pivotY + dp(5f), rootX, rootY + dp(5f) + liftPx * 0.5f, dp(9f), 0x44000000);
+            bCapsule(c, pivotX, pivotY, rootX, rootY, dp(8f), lit(0xFFD9BE90));
+            bCapsule(c, pivotX, pivotY - dp(2f), rootX, rootY - dp(2f), dp(2f), 0x88FFFFFF);
+            bCapsule(c, pivotX + ux * dp(30f), pivotY + uy * dp(30f), pivotX + ux * dp(58f), pivotY + uy * dp(58f),
+                    dp(12f), lit(0xFF3A2A1A));
+            bFlush(c);
             // The blade, along the loom. Squared it stands tall; feathered it lies flat and reads as
             // a thin sliver. Buried, the water greys it.
             float face = 0.22f + 0.78f * bladeSquare;
@@ -4270,9 +4701,9 @@ final class RiverExplorerGame extends GameView {
             float px = (fx0 < 0.5f ? fx0 * 0.5f : 0.75f + (fx0 - 0.5f) * 0.5f) * w + (float) Math.sin(t * 0.7 + i) * dp(30f);
             float py = h * (0.46f + (((hsh >>> 24) & 0xFF) / 255f) * 0.22f) + (float) Math.cos(t * 0.9 + i * 2) * dp(14f);
             float blink = Math.max(0f, (float) Math.sin(t * 2.3 + i * 1.9));
-            paint.setColor(((int) (blink * (dark - 0.5f) * 2f * 230) << 24) | 0x00E8FF8A);
-            c.drawCircle(px, py, dp(2.5f), paint);
+            bDot(c, px, py, dp(2.5f), ((int) (blink * (dark - 0.5f) * 2f * 230) << 24) | 0x00E8FF8A);
         }
+        bFlush(c);
     }
 
     private void drawMinimap(Canvas c, float w, float h) {
@@ -4285,7 +4716,9 @@ final class RiverExplorerGame extends GameView {
         mapBtnR = left + mw;
         mapBtnB = top + mh + dp(18f);
         if (map == null || map.getWidth() != mw || map.getHeight() != mh || mapExploredCount != explored.size()) {
-            rebuildMap(mw, mh);
+            if (!(map != null && map.getWidth() == mw && map.getHeight() == mh && addToMap(mh))) {
+                rebuildMap(mw, mh);
+            }
             explorePct = surveyedPercent();
             mapCaption = String.format(java.util.Locale.US, "TAP MAP  ·  %.0f%% surveyed  ·  %.1f km",
                     explorePct, explored.size() * SEG_LEN / 1000f);
@@ -4303,7 +4736,7 @@ final class RiverExplorerGame extends GameView {
         c.drawRect(left + dp(1f), top, left + mw - dp(1f), top + dp(1f), paint);
         // You: a dot and a heading tick.
         int idx = segIndex(along);
-        Seg seg = geom(prefixFor(idx), idx);
+        Seg seg = segAt(idx);
         float f = (float) ((along - idx * SEG_LEN) / 20f);
         int i0 = Math.max(0, Math.min(19, (int) f));
         float t = Math.max(0f, Math.min(1f, f - i0));
@@ -4459,7 +4892,7 @@ final class RiverExplorerGame extends GameView {
 
         // Where you are now, and where the expedition is headed.
         int idx = segIndex(along);
-        Seg seg = geom(prefixFor(idx), idx);
+        Seg seg = segAt(idx);
         float f = (float) ((along - idx * SEG_LEN) / 20f);
         int i0 = Math.max(0, Math.min(19, (int) f));
         float ft = Math.max(0f, Math.min(1f, f - i0));
@@ -4533,34 +4966,114 @@ final class RiverExplorerGame extends GameView {
         c.drawPath(path, paint);
     }
 
+    /*
+     * The minimap used to be redrawn from scratch - every explored stretch, 20 lines each, on the
+     * CPU, after parsing every key - each time a new stretch was entered: a 1500-stretch river is
+     * 30,000 lines in one frame, a hitch every couple of minutes. When exactly one stretch has been
+     * added and it lies inside the map's current bounds (so the scale is what a rebuild would pick),
+     * only that stretch is drawn onto the map, plus the dots of any landmarks found since the last
+     * draw. Anything else - a resize, a new session, the map growing - rebuilds as before.
+     */
+    private boolean mapIncremental;
+    private String mapNewKey;
+    private final Seg[] mapFound = new Seg[8];
+    private int mapFoundCount;
+    private float mapRawMinX;
+    private float mapRawMaxX;
+    private float mapRawMinY;
+    private float mapRawMaxY;
+    private final Canvas mapCanvas = new Canvas();
+    private final Paint mapLine = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mapDot = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private Seg segForKey(String key) {
+        int colon = key.lastIndexOf(':');
+        if (colon < 0) {
+            return null;
+        }
+        try {
+            return geom(key.substring(0, colon), Integer.parseInt(key.substring(colon + 1)));
+        } catch (NumberFormatException ignored) {
+            return null; // a malformed key from an older save is skipped
+        }
+    }
+
+    /** @return true when the one new stretch was drawn onto the existing map */
+    private boolean addToMap(int mh) {
+        if (!mapIncremental || mapNewKey == null || explored.size() != mapExploredCount + 1
+                || mapFoundCount > mapFound.length || !explored.contains(mapNewKey)) {
+            return false;
+        }
+        Seg s = segForKey(mapNewKey);
+        if (s == null) {
+            return false;
+        }
+        for (int i = 0; i <= 20; i += 5) {
+            if (s.xs[i] < mapRawMinX || s.xs[i] > mapRawMaxX || s.ys[i] < mapRawMinY || s.ys[i] > mapRawMaxY) {
+                return false;
+            }
+        }
+        mapExploredCount = explored.size();
+        mapCanvas.setBitmap(map);
+        try {
+            drawMapStretch(mapCanvas, s, mh);
+            for (int k = 0; k < mapFoundCount; k++) {
+                drawMapLandmark(mapCanvas, mapFound[k], mh);
+            }
+        } finally {
+            mapCanvas.setBitmap(null);
+        }
+        mapFoundCount = 0;
+        mapNewKey = null;
+        return true;
+    }
+
+    private void drawMapStretch(Canvas mc, Seg s, int mh) {
+        for (int i = 0; i < 20; i++) {
+            mc.drawLine(dp(8f) + (s.xs[i] - mapMinX) * mapScale, mh - dp(8f) - (s.ys[i] - mapMinY) * mapScale,
+                    dp(8f) + (s.xs[i + 1] - mapMinX) * mapScale, mh - dp(8f) - (s.ys[i + 1] - mapMinY) * mapScale, mapLine);
+        }
+        if (s.rapids) {
+            // Rapids marked in white on the map, so you know where they wait.
+            mapDot.setColor(0xCCFFFFFF);
+            int k = Math.min(20, (int) ((s.rapidsAt + RAPIDS_LEN / 2) / 20f));
+            mc.drawCircle(dp(8f) + (s.xs[k] - mapMinX) * mapScale, mh - dp(8f) - (s.ys[k] - mapMinY) * mapScale, dp(2f), mapDot);
+        }
+        drawMapLandmark(mc, s, mh);
+    }
+
+    private void drawMapLandmark(Canvas mc, Seg s, int mh) {
+        if (s.landmark >= 0 && bests.getString("river.found." + s.prefix + ":" + s.index) != null) {
+            mapDot.setColor(0xFFF5C518);
+            int k = (int) (s.landmarkAt / 20f);
+            mc.drawCircle(dp(8f) + (s.xs[k] - mapMinX) * mapScale, mh - dp(8f) - (s.ys[k] - mapMinY) * mapScale, dp(3f), mapDot);
+        }
+    }
+
     private void rebuildMap(int mw, int mh) {
         if (map == null || map.getWidth() != mw || map.getHeight() != mh) {
             map = Bitmap.createBitmap(mw, mh, Bitmap.Config.ARGB_8888);
         }
         mapExploredCount = explored.size();
-        Canvas mc = new Canvas(map);
-        mc.drawColor(0xCC0A121C);
+        mapCanvas.setBitmap(map);
+        Canvas mc = mapCanvas;
+        mc.drawColor(0xCC0A121C, android.graphics.PorterDuff.Mode.SRC);
         java.util.List<Seg> segs = new java.util.ArrayList<>();
         mapMinX = Float.MAX_VALUE;
         mapMaxX = -Float.MAX_VALUE;
         mapMinY = Float.MAX_VALUE;
         mapMaxY = -Float.MAX_VALUE;
         for (String key : explored) {
-            int colon = key.lastIndexOf(':');
-            if (colon < 0) {
+            Seg s = segForKey(key);
+            if (s == null) {
                 continue;
             }
-            try {
-                Seg s = geom(key.substring(0, colon), Integer.parseInt(key.substring(colon + 1)));
-                segs.add(s);
-                for (int i = 0; i <= 20; i += 5) {
-                    mapMinX = Math.min(mapMinX, s.xs[i]);
-                    mapMaxX = Math.max(mapMaxX, s.xs[i]);
-                    mapMinY = Math.min(mapMinY, s.ys[i]);
-                    mapMaxY = Math.max(mapMaxY, s.ys[i]);
-                }
-            } catch (NumberFormatException ignored) {
-                // a malformed key from an older save is skipped
+            segs.add(s);
+            for (int i = 0; i <= 20; i += 5) {
+                mapMinX = Math.min(mapMinX, s.xs[i]);
+                mapMaxX = Math.max(mapMaxX, s.xs[i]);
+                mapMinY = Math.min(mapMinY, s.ys[i]);
+                mapMaxY = Math.max(mapMaxY, s.ys[i]);
             }
         }
         if (segs.isEmpty()) {
@@ -4569,34 +5082,27 @@ final class RiverExplorerGame extends GameView {
             mapMinY = -100;
             mapMaxY = 900;
         }
+        mapRawMinX = mapMinX;
+        mapRawMaxX = mapMaxX;
+        mapRawMinY = mapMinY;
+        mapRawMaxY = mapMaxY;
         float spanX = Math.max(800f, mapMaxX - mapMinX);
         float spanY = Math.max(800f, mapMaxY - mapMinY);
         mapScale = Math.min((mw - dp(16f)) / spanX, (mh - dp(16f)) / spanY);
         mapMinX -= (spanX - (mapMaxX - mapMinX)) / 2f;
         mapMinY -= (spanY - (mapMaxY - mapMinY)) / 2f;
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeCap(Paint.Cap.ROUND);
-        p.setStrokeWidth(dp(2.5f));
-        p.setColor(0xFF5AA7D6);
-        Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+        mapLine.setStyle(Paint.Style.STROKE);
+        mapLine.setStrokeCap(Paint.Cap.ROUND);
+        mapLine.setStrokeWidth(dp(2.5f));
+        mapLine.setColor(0xFF5AA7D6);
         for (Seg s : segs) {
-            for (int i = 0; i < 20; i++) {
-                mc.drawLine(dp(8f) + (s.xs[i] - mapMinX) * mapScale, mh - dp(8f) - (s.ys[i] - mapMinY) * mapScale,
-                        dp(8f) + (s.xs[i + 1] - mapMinX) * mapScale, mh - dp(8f) - (s.ys[i + 1] - mapMinY) * mapScale, p);
-            }
-            if (s.rapids) {
-                // Rapids marked in white on the map, so you know where they wait.
-                dot.setColor(0xCCFFFFFF);
-                int k = Math.min(20, (int) ((s.rapidsAt + RAPIDS_LEN / 2) / 20f));
-                mc.drawCircle(dp(8f) + (s.xs[k] - mapMinX) * mapScale, mh - dp(8f) - (s.ys[k] - mapMinY) * mapScale, dp(2f), dot);
-            }
-            if (s.landmark >= 0 && bests.getString("river.found." + s.prefix + ":" + s.index) != null) {
-                dot.setColor(0xFFF5C518);
-                int k = (int) (s.landmarkAt / 20f);
-                mc.drawCircle(dp(8f) + (s.xs[k] - mapMinX) * mapScale, mh - dp(8f) - (s.ys[k] - mapMinY) * mapScale, dp(3f), dot);
-            }
+            drawMapStretch(mc, s, mh);
         }
+        mapCanvas.setBitmap(null);
+        // An empty map has made-up bounds; the first stretch must rebuild them.
+        mapIncremental = !segs.isEmpty();
+        mapFoundCount = 0;
+        mapNewKey = null;
     }
 
     /* ---------- 3.25 HUD styling ---------- */
@@ -4713,17 +5219,29 @@ final class RiverExplorerGame extends GameView {
         }
         if (forkDist < 450f) {
             int nextIndex = (route.length() + 1) * SEGS_PER_FORK;
-            String leftName = reachName(route + "L", nextIndex);
-            String rightName = reachName(route + "R", nextIndex);
-            boolean leftNew = !explored.contains(route + "L:" + nextIndex);
-            boolean rightNew = !explored.contains(route + "R:" + nextIndex);
+            // The names and NEW flags only change with the route or the explored set; they were
+            // eight strings a frame for the whole last 450 m before every fork.
+            if (txForkNames.stale(((long) exploredVersion << 32) | (nextIndex & 0xFFFFFFFFL)) || forkRoute != route) {
+                txForkNames.key = ((long) exploredVersion << 32) | (nextIndex & 0xFFFFFFFFL);
+                forkRoute = route;
+                String leftName = reachName(route + "L", nextIndex);
+                String rightName = reachName(route + "R", nextIndex);
+                boolean leftNew = !explored.contains(route + "L:" + nextIndex);
+                boolean rightNew = !explored.contains(route + "R:" + nextIndex);
+                forkLt = "◀  " + leftName.toUpperCase(java.util.Locale.US) + (leftNew ? "  (NEW)" : "");
+                forkRt = rightName.toUpperCase(java.util.Locale.US) + (rightNew ? "  (NEW)" : "") + "  ▶";
+            }
             // Round 2: at h * 0.20 the left label sat inside the expedition panel's band and was
             // drawn under it. The block now starts below every top-left panel (the expedition bar
             // ends at 190dp), each label is clamped clear of the screen edge and the minimap card,
             // the two stack if they would meet, and the whole block sits on its own card.
-            String head = "FORK IN " + Math.max(0, Math.round(forkDist)) + " m  ·  TAP A SIDE" + (hasSteering() ? " OR LEAN" : "");
-            String lt = "◀  " + leftName.toUpperCase(java.util.Locale.US) + (leftNew ? "  (NEW)" : "");
-            String rt = rightName.toUpperCase(java.util.Locale.US) + (rightNew ? "  (NEW)" : "") + "  ▶";
+            long fd = Math.max(0, Math.round(forkDist));
+            if (txForkHead.stale(fd * 2 + (hasSteering() ? 1 : 0))) {
+                txForkHead.s = "FORK IN " + fd + " m  ·  TAP A SIDE" + (hasSteering() ? " OR LEAN" : "");
+            }
+            String head = txForkHead.s;
+            String lt = forkLt;
+            String rt = forkRt;
             float y = Math.max(h * 0.20f, dp(228f));
             bold(c, "", 0f, 0f, 14f, TEXT, Paint.Align.LEFT);
             float hw = textPaint.measureText(head);
@@ -4821,10 +5339,17 @@ final class RiverExplorerGame extends GameView {
         float left = w / 2f - pw / 2f;
         float top = dp(10f);
         panel(c, left, top, left + pw, top + dp(96f), dp(10f), 0xDD0A121C);
-        String title = weirBlocking ? "WEIR  ·  THE BOAT IS HELD"
-                : weirLift > 0 ? "OVER!" : "WEIR IN " + Math.round(ahead) + " m";
+        long wk = weirBlocking ? -1 : weirLift > 0 ? -2 : Math.round(ahead);
+        if (txWeirTitle.stale(wk)) {
+            txWeirTitle.s = weirBlocking ? "WEIR  ·  THE BOAT IS HELD"
+                    : weirLift > 0 ? "OVER!" : "WEIR IN " + Math.round(ahead) + " m";
+        }
+        String title = txWeirTitle.s;
         bold(c, title, left + dp(14f), top + dp(24f), 16f, weirBlocking ? BAD : WARN, Paint.Align.LEFT);
-        label(c, "BURST ABOVE " + weirTargetRate + " spm", left + pw - dp(14f), top + dp(24f), 12f, TEXT,
+        if (txWeirBurst.stale(weirTargetRate)) {
+            txWeirBurst.s = "BURST ABOVE " + weirTargetRate + " spm";
+        }
+        label(c, txWeirBurst.s, left + pw - dp(14f), top + dp(24f), 12f, TEXT,
                 Paint.Align.RIGHT);
         // The rate scale, with everything above the target shaded as the water you want.
         float sl = left + dp(14f);
@@ -4841,7 +5366,10 @@ final class RiverExplorerGame extends GameView {
         boolean hard = rateNow >= weirTargetRate;
         paint.setColor(hard ? ACCENT : BAD);
         c.drawRect(nx - dp(2.5f), sy - dp(4f), nx + dp(2.5f), sy + dp(18f), paint);
-        label(c, String.format(java.util.Locale.US, "%.1f", rateNow), nx, sy - dp(6f), 10f, hard ? ACCENT : BAD,
+        if (txWeirRate.stale(Math.round(rateNow * 10f))) {
+            txWeirRate.s = String.format(java.util.Locale.US, "%.1f", rateNow);
+        }
+        label(c, txWeirRate.s, nx, sy - dp(6f), 10f, hard ? ACCENT : BAD,
                 Paint.Align.CENTER);
         // The charge: seconds of burst banked, out of WEIR_SECONDS.
         float cy = top + dp(70f);
@@ -4854,7 +5382,10 @@ final class RiverExplorerGame extends GameView {
             paint.setColor(0xFFE6EDF7);
             c.drawCircle(bl + (br - bl) * weirCharge, cy + dp(7f), dp(4f) + (hard ? dp(2f) : 0f), paint);
         }
-        label(c, String.format(java.util.Locale.US, "%.1f s", (1f - weirCharge) * WEIR_SECONDS),
+        if (txWeirSecs.stale(Math.round((1f - weirCharge) * WEIR_SECONDS * 10f))) {
+            txWeirSecs.s = String.format(java.util.Locale.US, "%.1f s", (1f - weirCharge) * WEIR_SECONDS);
+        }
+        label(c, txWeirSecs.s,
                 sr, cy + dp(11f), 11f, TEXT, Paint.Align.RIGHT);
     }
 
@@ -4879,8 +5410,12 @@ final class RiverExplorerGame extends GameView {
         paint.setColor(0xFFF5C518);
         c.drawRoundRect(rect, dp(14f), dp(14f), paint);
         paint.setStyle(Paint.Style.FILL);
-        bold(c, "YOU REACHED " + expName, w / 2f, top + dp(40f), 24f, 0xFFF5C518, Paint.Align.CENTER);
-        label(c, "Turn for home with the current, or press on to " + expName + "'s successor upstream.",
+        if (txArrTitle.stale(System.identityHashCode(expName)) || !txArrTitle.s.endsWith(expName)) {
+            txArrTitle.s = "YOU REACHED " + expName;
+            txArrLine.s = "Turn for home with the current, or press on to " + expName + "'s successor upstream.";
+        }
+        bold(c, txArrTitle.s, w / 2f, top + dp(40f), 24f, 0xFFF5C518, Paint.Align.CENTER);
+        label(c, txArrLine.s,
                 w / 2f, top + dp(66f), 12f, DIM, Paint.Align.CENTER);
         float by = top + dp(90f);
         float bh = dp(64f);
@@ -4890,8 +5425,11 @@ final class RiverExplorerGame extends GameView {
         cruiseBtnB = by + bh;
         panel(c, cruiseBtnL, cruiseBtnT, cruiseBtnR, cruiseBtnB, dp(10f), 0xFF12313B);
         bold(c, "CRUISE HOME", (cruiseBtnL + cruiseBtnR) / 2f, by + dp(28f), 18f, ACCENT, Paint.Align.CENTER);
-        label(c, String.format(java.util.Locale.US, "%.1f km downstream, the current with you",
-                        Math.max(0, along - cruiseHome) / 1000.0),
+        if (txArrCruise.stale(Math.round(Math.max(0, along - cruiseHome) / 100.0))) {
+            txArrCruise.s = String.format(java.util.Locale.US, "%.1f km downstream, the current with you",
+                    Math.max(0, along - cruiseHome) / 1000.0);
+        }
+        label(c, txArrCruise.s,
                 (cruiseBtnL + cruiseBtnR) / 2f, by + dp(48f), 10f, DIM, Paint.Align.CENTER);
         pressBtnL = w / 2f + dp(12f);
         pressBtnT = by;
@@ -4899,8 +5437,11 @@ final class RiverExplorerGame extends GameView {
         pressBtnB = by + bh;
         panel(c, pressBtnL, pressBtnT, pressBtnR, pressBtnB, dp(10f), 0xFF2A2413);
         bold(c, "PRESS ON", (pressBtnL + pressBtnR) / 2f, by + dp(28f), 18f, 0xFFF5C518, Paint.Align.CENTER);
-        label(c, "next: " + expName + String.format(java.util.Locale.US, ", %.1f km further",
-                        (expTarget - expStart) / 1000.0),
+        if (txArrNext.stale(Math.round((expTarget - expStart) / 100.0) * 31 + System.identityHashCode(expName))) {
+            txArrNext.s = "next: " + expName + String.format(java.util.Locale.US, ", %.1f km further",
+                    (expTarget - expStart) / 1000.0);
+        }
+        label(c, txArrNext.s,
                 (pressBtnL + pressBtnR) / 2f, by + dp(48f), 10f, DIM, Paint.Align.CENTER);
     }
 
@@ -4924,11 +5465,18 @@ final class RiverExplorerGame extends GameView {
         float left = w / 2f - pw / 2f;
         float top = dp(10f);
         panel(c, left, top, left + pw, top + dp(92f), dp(10f), 0xE60A121C);
-        String title = inRapids
-                ? "RAPIDS  ·  ROCK " + Math.min(ROCKS, runCleared + runHits + 1) + " OF " + ROCKS
-                : "RAPIDS IN " + Math.round(ahead) + " m";
+        long rk = inRapids ? -1 - Math.min(ROCKS, runCleared + runHits + 1) : Math.round(ahead);
+        if (txRapTitle.stale(rk)) {
+            txRapTitle.s = inRapids
+                    ? "RAPIDS  ·  ROCK " + Math.min(ROCKS, runCleared + runHits + 1) + " OF " + ROCKS
+                    : "RAPIDS IN " + Math.round(ahead) + " m";
+        }
+        String title = txRapTitle.s;
         bold(c, title, left + dp(14f), top + dp(22f), 14f, WARN, Paint.Align.LEFT);
-        label(c, "HOLD " + rateLo + "-" + rateHi + " spm", left + pw - dp(14f), top + dp(22f), 12f, TEXT, Paint.Align.RIGHT);
+        if (txRapHold.stale(rateLo * 1000L + rateHi)) {
+            txRapHold.s = "HOLD " + rateLo + "-" + rateHi + " spm";
+        }
+        label(c, txRapHold.s, left + pw - dp(14f), top + dp(22f), 12f, TEXT, Paint.Align.RIGHT);
         // Rate scale 14..36 spm with the band shaded and a needle for your rate now.
         float sl = left + dp(14f);
         float sr = left + pw - dp(14f);
@@ -4944,7 +5492,10 @@ final class RiverExplorerGame extends GameView {
         boolean inBand = rateNow >= rateLo && rateNow <= rateHi;
         paint.setColor(inBand ? TEXT : BAD);
         c.drawRect(nx - dp(2.5f), sy - dp(4f), nx + dp(2.5f), sy + dp(18f), paint);
-        label(c, String.format(java.util.Locale.US, "%.1f", rateNow), nx, sy - dp(6f), 10f, inBand ? TEXT : BAD, Paint.Align.CENTER);
+        if (txRapRate.stale(Math.round(rateNow * 10f))) {
+            txRapRate.s = String.format(java.util.Locale.US, "%.1f", rateNow);
+        }
+        label(c, txRapRate.s, nx, sy - dp(6f), 10f, inBand ? TEXT : BAD, Paint.Align.CENTER);
         // The line: how firmly the boat holds the safe water.
         float ly = top + dp(66f);
         label(c, "LINE", sl, ly + dp(10f), 10f, DIM, Paint.Align.LEFT);
@@ -4958,7 +5509,10 @@ final class RiverExplorerGame extends GameView {
             c.drawCircle(dx, ly + dp(6f), dp(5f), paint);
         }
         if (inRapids && runHits > 0) {
-            label(c, runHits + " hit", br + dp(14f) + ROCKS * dp(15f) - dp(8f), ly + dp(24f), 9f, BAD, Paint.Align.RIGHT);
+            if (txRapHits.stale(runHits)) {
+                txRapHits.s = runHits + " hit";
+            }
+            label(c, txRapHits.s, br + dp(14f) + ROCKS * dp(15f) - dp(8f), ly + dp(24f), 9f, BAD, Paint.Align.RIGHT);
         }
     }
 
@@ -5131,6 +5685,639 @@ final class RiverExplorerGame extends GameView {
         label(c, p.reach + "  ·  " + KF_NAME[p.phase].toLowerCase(java.util.Locale.US), pl, pb + ch * 0.20f, 11f * text,
                 0xFF5A4A3A, Paint.Align.LEFT);
         label(c, p.caption, pl, pb + ch * 0.27f, 10f * text, 0xFF7A6A5A, Paint.Align.LEFT);
+    }
+
+    /* ---------- the GPU batch: one drawBitmapMesh for thousands of small shapes ---------- */
+
+    /*
+     * Measured on the tablet (Android 9, Skia-GL): River Explorer ran at 28 fps with a 3 ms render().
+     * The UI thread was not the problem; the render thread was. Every anti-aliased concave path -
+     * the three hill ranges, the banks and their reflections, the stroked bank edges, the conifers -
+     * is rasterised on the CPU into a mask and uploaded every frame, and ~1700 small draws a frame
+     * each cost a display-list op. So the ground, the hills and every small line, dot and streak are
+     * now triangles with per-vertex colour, drawn through drawBitmapMesh over a 1x1 white bitmap
+     * (drawVertices is not hardware-accelerated before Android 10; drawBitmapMesh with colours is,
+     * since API 18, and HWUI turns it into one Skia drawVertices).
+     *
+     * The batch is a mesh one cell wide: each "row" is a pair of vertices, and consecutive rows make
+     * a quad. Separate shapes are joined by rows collapsed to a point, so the quads between them
+     * have exactly zero area. Anti-aliasing is faked with a 1 px fringe of rows at alpha 0, which is
+     * what Skia's own analytic AA does. Draw order is append order; flush before anything that is
+     * not in the batch must sit on top of it, and before any canvas transform changes.
+     */
+    private static final int BATCH_ROWS = 16384; // 2 points a row; Skia's indices are 16-bit
+    private final float[] bv = new float[BATCH_ROWS * 4];
+    private final int[] bc = new int[BATCH_ROWS * 2];
+    private int bRows;
+    private final Paint meshPaint = new Paint();
+    private static Bitmap whitePx;
+
+    private static Bitmap white() {
+        if (whitePx == null) {
+            whitePx = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+            whitePx.eraseColor(0xFFFFFFFF);
+        }
+        return whitePx;
+    }
+
+    private void bRow(float x0, float y0, int c0, float x1, float y1, int c1) {
+        int i = bRows * 4;
+        bv[i] = x0;
+        bv[i + 1] = y0;
+        bv[i + 2] = x1;
+        bv[i + 3] = y1;
+        int k = bRows * 2;
+        bc[k] = c0;
+        bc[k + 1] = c1;
+        bRows++;
+    }
+
+    /** A row collapsed to one point: the seam between two shapes. */
+    private void bPoint(float x, float y) {
+        bRow(x, y, 0, x, y, 0);
+    }
+
+    private void bReserve(Canvas c, int rows) {
+        if (bRows + rows > BATCH_ROWS) {
+            bFlush(c);
+        }
+    }
+
+    private void bFlush(Canvas c) {
+        if (bRows >= 2) {
+            c.drawBitmapMesh(white(), 1, bRows - 1, bv, 0, bc, 0, meshPaint);
+        }
+        bRows = 0;
+    }
+
+    private static int scaleAlpha(int argb, float k) {
+        int a = (int) ((argb >>> 24) * Math.max(0f, Math.min(1f, k)) + 0.5f);
+        return (a << 24) | (argb & 0x00FFFFFF);
+    }
+
+    /** An anti-aliased line with butt ends, like drawLine with a BUTT cap. */
+    private void bLine(Canvas c, float x0, float y0, float x1, float y1, float width, int argb) {
+        float dx = x1 - x0;
+        float dy = y1 - y0;
+        float len = (float) Math.sqrt(dx * dx + dy * dy);
+        if (len < 1e-4f || (argb >>> 24) == 0) {
+            return;
+        }
+        float nx = -dy / len;
+        float ny = dx / len;
+        float hw = Math.max(0f, width) * 0.5f;
+        int clear = argb & 0x00FFFFFF;
+        if (hw <= 0.75f) {
+            // Thin: a tent across the line carrying the same coverage as a line this wide.
+            float o = hw + 0.5f;
+            int core = scaleAlpha(argb, 2f * hw / o);
+            bReserve(c, 5);
+            float ax = x0 - nx * o;
+            float ay = y0 - ny * o;
+            bPoint(ax, ay);
+            bRow(ax, ay, clear, x1 - nx * o, y1 - ny * o, clear);
+            bRow(x0, y0, core, x1, y1, core);
+            float bx = x0 + nx * o;
+            float by = y0 + ny * o;
+            bRow(bx, by, clear, x1 + nx * o, y1 + ny * o, clear);
+            bPoint(bx, by);
+            return;
+        }
+        float o0 = hw + 0.5f;
+        float o1 = hw - 0.5f;
+        bReserve(c, 6);
+        float ax = x0 - nx * o0;
+        float ay = y0 - ny * o0;
+        bPoint(ax, ay);
+        bRow(ax, ay, clear, x1 - nx * o0, y1 - ny * o0, clear);
+        bRow(x0 - nx * o1, y0 - ny * o1, argb, x1 - nx * o1, y1 - ny * o1, argb);
+        bRow(x0 + nx * o1, y0 + ny * o1, argb, x1 + nx * o1, y1 + ny * o1, argb);
+        float bx = x0 + nx * o0;
+        float by = y0 + ny * o0;
+        bRow(bx, by, clear, x1 + nx * o0, y1 + ny * o0, clear);
+        bPoint(bx, by);
+    }
+
+    /**
+     * An anti-aliased line with round ends (drawLine with a ROUND cap), or a dot when the two ends
+     * meet. Built as rows across the capsule's long axis: the caps are approximated by the rows'
+     * ends stepping in, which at the sizes drawn here (a few px) is indistinguishable from a circle.
+     */
+    private void bCapsule(Canvas c, float x0, float y0, float x1, float y1, float width, int argb) {
+        if ((argb >>> 24) == 0) {
+            return;
+        }
+        float r = Math.max(0.05f, width * 0.5f);
+        float dx = x1 - x0;
+        float dy = y1 - y0;
+        float len = (float) Math.sqrt(dx * dx + dy * dy);
+        float ux;
+        float uy;
+        if (len < 1e-4f) {
+            ux = 1f;
+            uy = 0f;
+        } else {
+            ux = dx / len;
+            uy = dy / len;
+        }
+        float nx = -uy;
+        float ny = ux;
+        int clear = argb & 0x00FFFFFF;
+        if (r < 1.25f) {
+            // Small: a tent across, ends pushed out by the radius.
+            float o = r + 0.5f;
+            int core = scaleAlpha(argb, Math.min(1f, (2f * r / o) * (len + 2f * r) / (len + 2f * o)));
+            float ex = ux * o;
+            float ey = uy * o;
+            bReserve(c, 5);
+            float ax = x0 - nx * o;
+            float ay = y0 - ny * o;
+            bPoint(ax, ay);
+            bRow(ax, ay, clear, x1 - nx * o, y1 - ny * o, clear);
+            bRow(x0 - ex, y0 - ey, core, x1 + ex, y1 + ey, core);
+            float bx = x0 + nx * o;
+            float by = y0 + ny * o;
+            bRow(bx, by, clear, x1 + nx * o, y1 + ny * o, clear);
+            bPoint(bx, by);
+            return;
+        }
+        float rIn = r - 0.5f;
+        float rOut = r + 0.5f;
+        float eIn = (float) Math.sqrt(Math.max(0f, r * r - rIn * rIn));
+        float eHalf = 0.866f * r;
+        bReserve(c, 9);
+        float ax = x0 - nx * rOut;
+        float ay = y0 - ny * rOut;
+        bPoint(ax, ay);
+        bRow(ax, ay, clear, x1 - nx * rOut, y1 - ny * rOut, clear);
+        bRow(x0 - nx * rIn - ux * eIn, y0 - ny * rIn - uy * eIn, argb,
+                x1 - nx * rIn + ux * eIn, y1 - ny * rIn + uy * eIn, argb);
+        bRow(x0 - nx * r * 0.5f - ux * eHalf, y0 - ny * r * 0.5f - uy * eHalf, argb,
+                x1 - nx * r * 0.5f + ux * eHalf, y1 - ny * r * 0.5f + uy * eHalf, argb);
+        bRow(x0 - ux * r, y0 - uy * r, argb, x1 + ux * r, y1 + uy * r, argb);
+        bRow(x0 + nx * r * 0.5f - ux * eHalf, y0 + ny * r * 0.5f - uy * eHalf, argb,
+                x1 + nx * r * 0.5f + ux * eHalf, y1 + ny * r * 0.5f + uy * eHalf, argb);
+        bRow(x0 + nx * rIn - ux * eIn, y0 + ny * rIn - uy * eIn, argb,
+                x1 + nx * rIn + ux * eIn, y1 + ny * rIn + uy * eIn, argb);
+        float bx = x0 + nx * rOut;
+        float by = y0 + ny * rOut;
+        bRow(bx, by, clear, x1 + nx * rOut, y1 + ny * rOut, clear);
+        bPoint(bx, by);
+    }
+
+    /** An anti-aliased dot, like drawCircle at these small radii. */
+    private void bDot(Canvas c, float x, float y, float r, int argb) {
+        if (r <= 2.5f) {
+            bCapsule(c, x, y, x, y, r * 2f, argb);
+            return;
+        }
+        // Bigger: horizontal chords, each with a 1 px fringe at both ends, so the sides are soft.
+        if ((argb >>> 24) == 0) {
+            return;
+        }
+        int k = Math.max(8, Math.min(28, (int) (r * 0.8f)));
+        int clear = argb & 0x00FFFFFF;
+        for (int pass = 0; pass < 3; pass++) {
+            bReserve(c, k + 3);
+            for (int i = 0; i <= k; i++) {
+                double th = -Math.PI / 2 + Math.PI * i / k;
+                float sn = (float) Math.sin(th);
+                float cs = (float) Math.cos(th);
+                float yy = y + sn * (i == 0 || i == k ? r + 0.5f : r);
+                float half = i == 0 || i == k ? 0f : r * cs;
+                float g = Math.min(2f, 0.5f / Math.max(0.25f, cs));
+                float outer = half + g;
+                float inner = Math.max(0f, half - g);
+                float xa;
+                float xb;
+                int ca;
+                int cb;
+                if (pass == 0) {
+                    xa = x - outer;
+                    xb = x - inner;
+                    ca = clear;
+                    cb = argb;
+                } else if (pass == 1) {
+                    xa = x - inner;
+                    xb = x + inner;
+                    ca = argb;
+                    cb = argb;
+                } else {
+                    xa = x + inner;
+                    xb = x + outer;
+                    ca = argb;
+                    cb = clear;
+                }
+                if (i == 0 || i == k) {
+                    ca = clear;
+                    cb = clear;
+                }
+                if (i == 0) {
+                    bPoint(xa, yy);
+                }
+                bRow(xa, yy, ca, xb, yy, cb);
+                if (i == k) {
+                    bPoint(xa, yy);
+                }
+            }
+        }
+    }
+
+    /** An axis-aligned oval as a ladder of chords, soft-edged top and bottom: a contact shadow. */
+    private void bOval(Canvas c, float l, float t, float r, float b, int argb) {
+        float cx = (l + r) * 0.5f;
+        float cy = (t + b) * 0.5f;
+        float rx = (r - l) * 0.5f;
+        float ry = (b - t) * 0.5f;
+        if (rx <= 0f || ry <= 0f || (argb >>> 24) == 0) {
+            return;
+        }
+        int clear = argb & 0x00FFFFFF;
+        bReserve(c, 11);
+        bPoint(cx, t - 0.5f);
+        bRow(cx, t - 0.5f, clear, cx, t - 0.5f, clear);
+        for (int i = 1; i < 8; i++) {
+            float v = -1f + i * 0.25f;
+            float hx = rx * (float) Math.sqrt(1f - v * v);
+            bRow(cx - hx, cy + v * ry, argb, cx + hx, cy + v * ry, argb);
+        }
+        bRow(cx, b + 0.5f, clear, cx, b + 0.5f, clear);
+        bPoint(cx, b + 0.5f);
+    }
+
+    /** A small soft oval of any rotation, as a capsule along its long axis. */
+    private void bOvalAA(Canvas c, float cx, float cy, float rx, float ry, float rotDeg, int argb) {
+        float rad = (float) Math.toRadians(rotDeg);
+        float ca = (float) Math.cos(rad);
+        float sa = (float) Math.sin(rad);
+        if (rx >= ry) {
+            float e = rx - ry;
+            bCapsule(c, cx - ca * e, cy - sa * e, cx + ca * e, cy + sa * e, ry * 2f, argb);
+        } else {
+            float e = ry - rx;
+            bCapsule(c, cx + sa * e, cy - ca * e, cx - sa * e, cy + ca * e, rx * 2f, argb);
+        }
+    }
+
+    /**
+     * A stroked arc of the ellipse in {@code (l, t, r, b)}, butt-ended, {@code width} px wide: what
+     * drawArc with a STROKE paint draws, minus the round caps (which at a 1-3 px stroke are a pixel).
+     */
+    private void bArc(Canvas c, float l, float t, float r, float b, float startDeg, float sweepDeg,
+                      float width, int argb) {
+        if ((argb >>> 24) == 0 || sweepDeg <= 0f) {
+            return;
+        }
+        float cx = (l + r) * 0.5f;
+        float cy = (t + b) * 0.5f;
+        float rx = (r - l) * 0.5f;
+        float ry = (b - t) * 0.5f;
+        float arcLen = (float) Math.toRadians(sweepDeg) * Math.max(rx, ry);
+        int segs = Math.max(4, Math.min(24, (int) (arcLen / 6f)));
+        float hw = width * 0.5f;
+        float o0 = hw + 0.5f;
+        float o1 = Math.max(0f, hw - 0.5f);
+        int core = hw >= 0.5f ? argb : scaleAlpha(argb, 2f * hw / o0);
+        int clear = argb & 0x00FFFFFF;
+        // Three ladders along the arc: outer fringe, core, inner fringe.
+        for (int band = 0; band < 3; band++) {
+            float oa = band == 0 ? o0 : band == 1 ? o1 : -o1;
+            float ob = band == 0 ? o1 : band == 1 ? -o1 : -o0;
+            int ca = band == 0 ? clear : core;
+            int cb = band == 2 ? clear : core;
+            bReserve(c, segs + 3);
+            for (int i = 0; i <= segs; i++) {
+                double ang = Math.toRadians(startDeg + sweepDeg * i / segs);
+                float co = (float) Math.cos(ang);
+                float si = (float) Math.sin(ang);
+                float px = cx + rx * co;
+                float py = cy + ry * si;
+                // The ellipse's outward normal.
+                float nx = co * ry;
+                float ny = si * rx;
+                float nl = (float) Math.sqrt(nx * nx + ny * ny);
+                if (nl > 1e-5f) {
+                    nx /= nl;
+                    ny /= nl;
+                }
+                float xa = px + nx * oa;
+                float ya = py + ny * oa;
+                if (i == 0) {
+                    bPoint(xa, ya);
+                }
+                bRow(xa, ya, ca, px + nx * ob, py + ny * ob, cb);
+                if (i == segs) {
+                    bPoint(xa, ya);
+                }
+            }
+        }
+    }
+
+    /*
+     * Bands: the ground's polygons (water, reflections, banks, their stroked edges) as ribbons in
+     * the batch. A band's rows are the ground strips; each row has four columns - outer fringe,
+     * edge, edge, outer fringe - and the band goes into the batch as three ribbons of those rows.
+     */
+    private float[] qy = new float[0];
+    private float[] q0 = new float[0];
+    private float[] q1 = new float[0];
+    private float[] q2 = new float[0];
+    private float[] q3 = new float[0];
+    private int[] qc = new int[0];
+    private float[] ea = new float[0];
+    private float[] eb = new float[0];
+    private int qn;
+
+    private void ensureBands(int n) {
+        if (qy.length >= n) {
+            return;
+        }
+        qy = new float[n];
+        q0 = new float[n];
+        q1 = new float[n];
+        q2 = new float[n];
+        q3 = new float[n];
+        qc = new int[n];
+        ea = new float[n];
+        eb = new float[n];
+    }
+
+    /** Colour of a vertical gradient (stops {@code cols} at {@code pos}, over y0..y1) at y. */
+    private static int gradAt(int[] cols, float[] pos, int n, float y0, float y1, float y) {
+        float f = (y - y0) / Math.max(1e-3f, y1 - y0);
+        if (f <= pos[0]) {
+            return cols[0];
+        }
+        for (int i = 1; i < n; i++) {
+            if (f <= pos[i]) {
+                float u = (f - pos[i - 1]) / Math.max(1e-5f, pos[i] - pos[i - 1]);
+                return lerpArgb(cols[i - 1], cols[i], u);
+            }
+        }
+        return cols[n - 1];
+    }
+
+    private static int lerpArgb(int a, int b, float t) {
+        t = Math.max(0f, Math.min(1f, t));
+        int aa = (int) ((a >>> 24) * (1 - t) + (b >>> 24) * t + 0.5f);
+        int r = (int) (((a >> 16) & 0xFF) * (1 - t) + ((b >> 16) & 0xFF) * t + 0.5f);
+        int g = (int) (((a >> 8) & 0xFF) * (1 - t) + ((b >> 8) & 0xFF) * t + 0.5f);
+        int bl = (int) ((a & 0xFF) * (1 - t) + (b & 0xFF) * t + 0.5f);
+        return (aa << 24) | (r << 16) | (g << 8) | bl;
+    }
+
+    /**
+     * Loads the edges of a band of channel {@code ch} between strips from..to at offsets a and b
+     * (the same vertices {@link #bandPath} used), plus the horizon row. Returns the row count.
+     */
+    private int bandEdges(int ch, int from, int to, float a, float b, float horizon) {
+        if (to - from < 2) {
+            return 0;
+        }
+        if (a > b) {
+            float s = a;
+            a = b;
+            b = s;
+        }
+        int m = 0;
+        for (int j = from; j < to; j++) {
+            float cx = chCentre(j, ch);
+            float hh = chHalf(j, ch);
+            qy[m] = stripY[j];
+            ea[m] = cx + a * hh;
+            eb[m] = cx + b * hh;
+            m++;
+        }
+        if (to == stripCount) {
+            qy[m] = horizon + 1f;
+            ea[m] = ea[m - 1];
+            eb[m] = eb[m - 1];
+            m++;
+        }
+        qn = m;
+        return m;
+    }
+
+    /** Horizontal width of a 1 px fringe across the edge {@code xs} at row i. */
+    private float edgeFringe(float[] xs, int i) {
+        int i0 = Math.max(0, i - 1);
+        int i1 = Math.min(qn - 1, i + 1);
+        float dy = qy[i1] - qy[i0];
+        if (Math.abs(dy) < 0.5f) {
+            return 1f;
+        }
+        float s = (xs[i1] - xs[i0]) / dy;
+        return Math.min(8f, (float) Math.sqrt(1f + s * s));
+    }
+
+    /**
+     * Emits the band loaded by {@link #bandEdges} with colours already in {@link #qc}: anti-aliased
+     * along both edges when {@code aa}, else hard-edged like the old aliased water fill.
+     */
+    private void emitBand(Canvas c, boolean aa) {
+        int m = qn;
+        if (m < 2) {
+            return;
+        }
+        for (int i = 0; i < m; i++) {
+            float fa = aa ? edgeFringe(ea, i) : 0f;
+            float fb = aa ? edgeFringe(eb, i) : 0f;
+            float xa = ea[i];
+            float xb = eb[i];
+            float half = (fa + fb) * 0.5f;
+            if (xb - xa < half) {
+                // Thinner than its fringes: one tent of the right coverage.
+                float mid = (xa + xb) * 0.5f;
+                float wid = Math.max(0f, xb - xa);
+                q0[i] = mid - wid * 0.5f - fa * 0.5f;
+                q1[i] = mid;
+                q2[i] = mid;
+                q3[i] = mid + wid * 0.5f + fb * 0.5f;
+                if (half > 0f) {
+                    qc[i] = scaleAlpha(qc[i], wid / half);
+                }
+            } else {
+                q0[i] = xa - fa * 0.5f;
+                q1[i] = xa + fa * 0.5f;
+                q2[i] = xb - fb * 0.5f;
+                q3[i] = xb + fb * 0.5f;
+            }
+        }
+        emitRibbons(c, m, aa);
+    }
+
+    /** The three ribbons of rows q0..q3 at heights qy, coloured qc with clear outer columns. */
+    private void emitRibbons(Canvas c, int m, boolean aa) {
+        for (int r = aa ? 0 : 1; r < (aa ? 3 : 2); r++) {
+            float[] left = r == 0 ? q0 : r == 1 ? q1 : q2;
+            float[] right = r == 0 ? q1 : r == 1 ? q2 : q3;
+            bReserve(c, m + 2);
+            bPoint(left[0], qy[0]);
+            for (int i = 0; i < m; i++) {
+                int col = qc[i];
+                int lc = r == 0 ? col & 0x00FFFFFF : col;
+                int rc = r == 2 ? col & 0x00FFFFFF : col;
+                bRow(left[i], qy[i], lc, right[i], qy[i], rc);
+            }
+            bPoint(left[m - 1], qy[m - 1]);
+        }
+    }
+
+    /** A line stroked along the edge loaded into {@link #ea}, {@code width} px wide across it. */
+    private void emitStroke(Canvas c, float width, int argb) {
+        int m = qn;
+        if (m < 2) {
+            return;
+        }
+        float hw = width * 0.5f;
+        float o0 = hw + 0.5f;
+        float o1 = Math.max(0f, hw - 0.5f);
+        int core = hw >= 0.5f ? argb : scaleAlpha(argb, 2f * hw / o0);
+        for (int i = 0; i < m; i++) {
+            float g = edgeFringe(ea, i);
+            float x = ea[i];
+            q0[i] = x - o0 * g;
+            q1[i] = x - o1 * g;
+            q2[i] = x + o1 * g;
+            q3[i] = x + o0 * g;
+            qc[i] = core;
+        }
+        emitRibbons(c, m, true);
+    }
+
+    /**
+     * Fx.Particles, line for line, except that {@link #draw} puts each drop into the batch. Up to
+     * 240 live at once after a rapids hit or an arrival - each one was its own circle op.
+     */
+    private static final class Spray {
+        private static final int MAX = 240;
+        private final float[] x = new float[MAX];
+        private final float[] y = new float[MAX];
+        private final float[] vx = new float[MAX];
+        private final float[] vy = new float[MAX];
+        private final float[] life = new float[MAX];
+        private final float[] maxLife = new float[MAX];
+        private final float[] size = new float[MAX];
+        private final int[] color = new int[MAX];
+        private final boolean[] gravity = new boolean[MAX];
+        private int next;
+
+        void spawn(float px, float py, float pvx, float pvy, float seconds, float radius, int argb,
+                   boolean falls) {
+            int i = next;
+            next = (next + 1) % MAX;
+            x[i] = px;
+            y[i] = py;
+            vx[i] = pvx;
+            vy[i] = pvy;
+            life[i] = seconds;
+            maxLife[i] = seconds;
+            size[i] = radius;
+            color[i] = argb;
+            gravity[i] = falls;
+        }
+
+        void burst(float px, float py, int n, float speed, float seconds, float radius, int argb,
+                   boolean falls) {
+            for (int k = 0; k < n; k++) {
+                double a = Math.random() * Math.PI * 2;
+                float s = speed * (0.4f + (float) Math.random() * 0.6f);
+                spawn(px, py, (float) Math.cos(a) * s, (float) Math.sin(a) * s,
+                        seconds * (0.6f + (float) Math.random() * 0.4f), radius, argb, falls);
+            }
+        }
+
+        void step(float dt, float gravityPx) {
+            for (int i = 0; i < MAX; i++) {
+                if (life[i] <= 0) {
+                    continue;
+                }
+                life[i] -= dt;
+                x[i] += vx[i] * dt;
+                y[i] += vy[i] * dt;
+                if (gravity[i]) {
+                    vy[i] += gravityPx * dt;
+                }
+                vx[i] *= 0.98f;
+            }
+        }
+
+        void draw(RiverExplorerGame g, Canvas c) {
+            for (int i = 0; i < MAX; i++) {
+                if (life[i] <= 0) {
+                    continue;
+                }
+                float f = life[i] / maxLife[i];
+                int a = (int) (((color[i] >>> 24) & 0xFF) * f);
+                if (a <= 0) {
+                    continue;
+                }
+                g.bDot(c, x[i], y[i], size[i] * (0.4f + 0.6f * f), (a << 24) | (color[i] & 0x00FFFFFF));
+            }
+        }
+    }
+
+    private final float[] polyX = new float[64];
+    private final float[] polyY = new float[64];
+
+    /** A closed polyline stroked {@code width} px wide with mitred corners, anti-aliased both sides. */
+    private void bPolyStroke(Canvas c, float[] xs, float[] ys, int n, float width, int argb) {
+        if (n < 3 || (argb >>> 24) == 0) {
+            return;
+        }
+        float hw = width * 0.5f;
+        float o0 = hw + 0.5f;
+        float o1 = Math.max(0f, hw - 0.5f);
+        int core = hw >= 0.5f ? argb : scaleAlpha(argb, 2f * hw / o0);
+        int clear = argb & 0x00FFFFFF;
+        for (int band = 0; band < 3; band++) {
+            float oa = band == 0 ? -o0 : band == 1 ? -o1 : o1;
+            float ob = band == 0 ? -o1 : band == 1 ? o1 : o0;
+            int ca = band == 0 ? clear : core;
+            int cb = band == 2 ? clear : core;
+            bReserve(c, n + 3);
+            for (int k = 0; k <= n; k++) {
+                int i = k % n;
+                int ip = (i + n - 1) % n;
+                int in = (i + 1) % n;
+                float ax = xs[i] - xs[ip];
+                float ay = ys[i] - ys[ip];
+                float bx = xs[in] - xs[i];
+                float by = ys[in] - ys[i];
+                float la = (float) Math.sqrt(ax * ax + ay * ay);
+                float lb = (float) Math.sqrt(bx * bx + by * by);
+                if (la > 1e-4f) {
+                    ax /= la;
+                    ay /= la;
+                }
+                if (lb > 1e-4f) {
+                    bx /= lb;
+                    by /= lb;
+                }
+                // Mitre: the normals of both segments averaged, stretched to keep the width.
+                float nx = -(ay + by);
+                float ny = ax + bx;
+                float nl = (float) Math.sqrt(nx * nx + ny * ny);
+                if (nl < 1e-4f) {
+                    nx = -ay;
+                    ny = ax;
+                    nl = 1f;
+                }
+                nx /= nl;
+                ny /= nl;
+                float dot = nx * -ay + ny * ax;
+                float m = 1f / Math.max(0.5f, Math.abs(dot));
+                float xa = xs[i] + nx * oa * m;
+                float ya = ys[i] + ny * oa * m;
+                if (k == 0) {
+                    bPoint(xa, ya);
+                }
+                bRow(xa, ya, ca, xs[i] + nx * ob * m, ys[i] + ny * ob * m, cb);
+                if (k == n) {
+                    bPoint(xa, ya);
+                }
+            }
+        }
     }
 
     private static int blend(int a, int b, float t) {

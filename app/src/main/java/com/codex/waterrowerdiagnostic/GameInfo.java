@@ -89,6 +89,10 @@ final class GameInfo {
     /** One tip for the cards with nothing new to show, each true to the game's source. */
     static String tip(String title) {
         switch (title) {
+            case "DUNGEON":
+                return "The floor clock only runs while you row, so rest when you need to - but the monsters do not wait, and the fans drift off.";
+            case "STARSHIP":
+                return "Resting pauses the story - its clock only runs while you row. Each chapter is 5 to 8 minutes.";
             case "SHUFFLE":
                 return "Resting does not use up a game - its clock only runs while you row, so take a breather when you need one.";
             case "ZONE ROW":
@@ -121,6 +125,28 @@ final class GameInfo {
 
     static GameInfo of(String title) {
         switch (title) {
+            case "DUNGEON":
+                return new GameInfo(title,
+                        "Row through a six-floor dungeon game show: your legs swing the oar, outrun the collapsing floor and win the audience vote.",
+                        new String[]{
+                                "Each stroke's power against your own typical watts - it is your damage, your viewers and your lead on the falling floor",
+                                "Surge strokes, about 10% over your usual - they pick the bold route and dodge, sprint and spin the set pieces",
+                                "Steady rowing - every drive is a swing; stop and the monsters latch on and the fans drift away"},
+                        new String[]{
+                                "Just row: every drive swings the oar - six floors, about 38 minutes, saved where you stop",
+                                "At a choice, SURGE for 9 s for the bold route or row easy for the safe one",
+                                "No game over - get caught and your bag-shaped sidekick hauls you out"});
+            case "STARSHIP":
+                return new GameInfo(title,
+                        "Row a stolen alien warship home, while the impossibly old brass doorstop that turned out to be awake does the talking.",
+                        new String[]{
+                                "Each stroke's power against your own typical watts - it charges the reactor and the jump drive",
+                                "Power held for 8-10 s in challenges, and for 15 s at each SURGE-or-EASE decision",
+                                "How even your strokes are - in chapter 4 an uneven stroke makes noise"},
+                        new String[]{
+                                "Just row: the story moves with rowing time - six chapters, about 39 minutes, saved where you stop",
+                                "When a challenge flashes up, hold your power until the bar fills",
+                                "At a decision, SURGE for 15 s for the bold route or row easy for the safe one - no game over"});
             case "SHUFFLE":
                 return new GameInfo(title,
                         "Random games back to back - a new one every few minutes of rowing.",
@@ -191,7 +217,7 @@ final class GameInfo {
                                 "Surge above your high watts when the claw glows"});
             case "COAST FLIGHT":
                 return new GameInfo(title,
-                        "Fly a bird down the California coast over a real map.",
+                        "Fly a gull 840 km down a coast built for this game - bridges, redwoods, whales and a sunset at the end.",
                         new String[]{
                                 "Power: above level-flight power you climb, below it you sink",
                                 "Boat speed sets your airspeed",
@@ -199,7 +225,7 @@ final class GameInfo {
                         new String[]{
                                 "Three strokes and the bird leaves its hover",
                                 "The wings beat on your drive and glide on the recovery",
-                                "Tap the Map card to change map - needs the internet"});
+                                "Fly low over the surf or climb above the cliffs - no internet needed"});
             case "SKYLINE":
                 return new GameInfo(title,
                         "You row, a city gets built - every block you place stays standing.",
@@ -359,6 +385,24 @@ final class GameInfo {
         List<String> out = new ArrayList<>();
         double split = prof.typicalSplit();
         switch (title) {
+            case "DUNGEON":
+                out.add(!b.has("dungeon.seconds") && !b.has("dungeon.runs")
+                        ? "Start the show: survive the tutorial floor"
+                        : "Carry on from " + DungeonGame.cardLine(b));
+                if (b.has("dungeon.best")) {
+                    out.add("Best season " + round(b, "dungeon.best") + " fans - beat it");
+                }
+                out.add("Take the bold route at a choice: surge for 9 s");
+                break;
+            case "STARSHIP":
+                out.add(StarshipGame.cardLine(b).equals("NEW STORY")
+                        ? "Start the story: escape the burning yard in chapter 1"
+                        : "Carry on from " + StarshipGame.cardLine(b));
+                if (b.has("starship.best")) {
+                    out.add("Best ending " + round(b, "starship.best") + " RENOWN - beat it");
+                }
+                out.add("Take the bold route at a decision: surge for 15 s");
+                break;
             case "SHUFFLE":
                 if (b.has("shuffle.minutes")) {
                     out.add("Longest shuffle " + round(b, "shuffle.minutes") + " min - go one game longer");
@@ -419,7 +463,7 @@ final class GameInfo {
                 if (km >= 1f) {
                     out.add(String.format(Locale.US, "%.0f km down the coast - fly on from there", km));
                 } else {
-                    out.add("Leave the Golden Gate and start down the coast");
+                    out.add("Fly out under the Gull Gate Bridge and start down the coast");
                 }
                 out.add("About " + Math.round(Math.max(40, prof.typicalWatts()) * 0.6)
                         + " W holds your height - more climbs");

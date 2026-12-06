@@ -1,6 +1,7 @@
 package com.codex.waterrowerdiagnostic;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
@@ -832,13 +833,15 @@ final class NightGridGame extends GameView {
             return;
         }
         double t = sessionSeconds;
-        paint.setColor(alpha(0.55f * stormVis, 0x04070E));
-        c.drawRect(0, 0, w, h * 0.52f, paint);
         float flick = cloudFlash * (((int) (cloudFlash * 11)) % 2 == 0 ? 1f : 0.45f);
+        int veil = alpha(0.55f * stormVis, 0x04070E);
         if (flick > 0.02f) {
-            paint.setColor(alpha(0.10f * flick, 0xBFD4FF));
-            c.drawRect(0, 0, w, h * 0.52f, paint);
+            // 3.29.0: the flicker's light composited onto the darkening here, so the upper half
+            // of the screen is filled once rather than twice.
+            veil = over(veil, alpha(0.10f * flick, 0xBFD4FF));
         }
+        paint.setColor(veil);
+        c.drawRect(0, 0, w, h * 0.52f, paint);
         float front = w * (1.08f - 1.4f * stormVis);
         float span = w * 1.7f;
         float wind = dp(22f + 80f * stormVis);
@@ -1184,23 +1187,18 @@ final class NightGridGame extends GameView {
         double t = sessionSeconds;
         // Aurora above the hills once the town is lit.
         if (share > 0.6f && stormVis < 0.5f) {
-            paint.setStyle(Paint.Style.STROKE);
+            // 3.29.0: each ribbon is baked once and slid: sin(x / 220 dp + phase) is one shape
+            // moving at a fixed speed, so sliding the strip by phase x 220 dp is the same ribbon.
+            ensureAurora();
             for (int i = 0; i < 3; i++) {
                 // Wide and faint: hard ribbons looked pasted over the stars on the tablet.
-                paint.setStrokeWidth(dp(26f + i * 18f));
-                paint.setColor((((int) (14 * (share - 0.6f) / 0.4f * (1 - stormVis))) << 24) | (i == 1 ? 0x7FE6C8 : 0x6FD8FF));
-                path.reset();
-                for (float x = -dp(40f); x <= w + dp(40f); x += dp(60f)) {
-                    float y = h * (0.22f + i * 0.04f) + (float) Math.sin(x / dp(220f) + t * 0.4 + i) * dp(26f);
-                    if (x <= -dp(40f)) {
-                        path.moveTo(x, y);
-                    } else {
-                        path.lineTo(x, y);
-                    }
+                int col = (((int) (14 * (share - 0.6f) / 0.4f * (1 - stormVis))) << 24) | (i == 1 ? 0x7FE6C8 : 0x6FD8FF);
+                if ((col >>> 24) == 0) {
+                    continue;
                 }
-                c.drawPath(path, paint);
+                drawStrip(c, aurora[i], (t * 0.4 + i) * dp(220f), h * (0.22f + i * 0.04f), col,
+                        -dp(40f), w + dp(40f));
             }
-            paint.setStyle(Paint.Style.FILL);
         }
         // Wind farm on the ridge to the right: blades turn with the rate you are pulling, and race
         // in a storm.
@@ -1395,29 +1393,14 @@ final class NightGridGame extends GameView {
 
     private void drawFarRidge(Canvas c, float w, float h) {
         // Hazier and bluer at the crest than below it: the far side of the valley sits in air.
+        // 3.29.0: the crest and its moonlight are baked (paintFarRidge, once per size); under the
+        // band the ridge is solid, so the rest of it is the same gradient as a rect.
         paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
         paint.setShader(farG);
-        path.rewind();
-        path.moveTo(0, farHillY(0, h));
-        for (float x = dp(50f); x <= w + dp(50f); x += dp(50f)) {
-            path.lineTo(x, farHillY(x, h));
-        }
-        path.lineTo(w + dp(50f), h * 0.62f);
-        path.lineTo(0, h * 0.62f);
-        path.close();
-        c.drawPath(path, paint);
+        c.drawRect(0, farFillTop, w + dp(50f), h * 0.62f, paint);
         paint.setShader(null);
-        // Moonlight along the crest.
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(1.4f));
-        paint.setColor(0x30A8C4E8);
-        path.rewind();
-        path.moveTo(0, farHillY(0, h));
-        for (float x = dp(50f); x <= w + dp(50f); x += dp(50f)) {
-            path.lineTo(x, farHillY(x, h));
-        }
-        c.drawPath(path, paint);
-        paint.setStyle(Paint.Style.FILL);
+        drawBaked(c, farBand, bmpPaint);
+        paint.setStrokeWidth(dp(1.4f)); // as the live crest left it
     }
 
     /**
@@ -1442,19 +1425,20 @@ final class NightGridGame extends GameView {
             c.drawCircle(cx, ridge, dp(30f) + dp(160f) * (1f - f), paint);
             paint.setStyle(Paint.Style.FILL);
         }
-        // Pines either side of the hamlet, in the ridge's haze.
-        path.rewind();
+        // Pines either side of the hamlet, in the ridge's haze. 3.29.0: one triangle per draw, so
+        // each is convex and filled on the GPU (four in one path was a CPU mask every frame).
+        paint.setColor(0xFF142040);
         for (int p = 0; p < 4; p++) {
             float px = cx + w * (p < 2 ? -0.064f + p * 0.009f : 0.056f + (p - 2) * 0.011f);
             float base = farHillY(px, h) + dp(16f);
             float ht = dp(17f) + (p % 2) * dp(6f);
+            path.rewind();
             path.moveTo(px, base - ht);
             path.lineTo(px + ht * 0.32f, base);
             path.lineTo(px - ht * 0.32f, base);
             path.close();
+            c.drawPath(path, paint);
         }
-        paint.setColor(0xFF142040);
-        c.drawPath(path, paint);
         for (int j = 0; j < NEIGH_HOUSES; j++) {
             int i = k * NEIGH_HOUSES + j;
             float hx = cx + nhDX[i] * w;
@@ -1857,13 +1841,24 @@ final class NightGridGame extends GameView {
         int season = season();
         if (season == WINTER) {
             paint.setColor(0xFFE8EEF8);
+            // 3.29.0: the snow cap as its two slopes, each convex so the GPU fills it directly;
+            // the one chevron was concave, a CPU mask on every house every frame all winter. The
+            // left slope reaches a pixel past the ridge along both of the cap's edges, so the
+            // halves overlap (the snow is opaque) and no seam shows under the ridge.
+            float ov = 1f;
             path.rewind();
             path.moveTo(hx - eave, wallTop);
             path.lineTo(hx, wallTop - pitch);
+            path.lineTo(hx + ov, wallTop - pitch + ov * pitch / eave);
+            path.lineTo(hx + ov, wallTop - pitch * 0.81f + ov * (pitch * 0.81f - s * 0.04f) / (eave * 0.78f));
+            path.lineTo(hx - eave * 0.78f, wallTop - s * 0.04f);
+            path.close();
+            c.drawPath(path, paint);
+            path.rewind();
+            path.moveTo(hx, wallTop - pitch);
             path.lineTo(hx + eave, wallTop);
             path.lineTo(hx + eave * 0.78f, wallTop - s * 0.04f);
             path.lineTo(hx, wallTop - pitch * 0.81f);
-            path.lineTo(hx - eave * 0.78f, wallTop - s * 0.04f);
             path.close();
             c.drawPath(path, paint);
             if (litHouse) {
@@ -2044,6 +2039,355 @@ final class NightGridGame extends GameView {
         ptY = rY[i] + (rY[i + 1] - rY[i]) * t + 4f * rSag[i] * t * (1f - t);
     }
 
+    /* ---------------- 3.29.0: the still scenery, baked ---------------- */
+
+    /*
+     * The tablet (Android 9, Skia on GL) fills a big antialiased concave path by rasterising its
+     * mask on the CPU and uploading it, every frame the path is rebuilt; a stroke whose width
+     * changes is a new mask every frame too. Night Grid rebuilt the far ridge (fill and moonlit
+     * crest) and the near hills (fill and rim) every frame, screen-wide, although neither ever
+     * moves; once the town is 60% lit it added three screen-wide aurora ribbons; and through every
+     * drive it re-stroked the whole valley line twice at a new width for its hum and core. Now:
+     *  - the far ridge, and the near hills with their pines and rim, are painted once per view
+     *    size into bands just tall enough for the crest, by the code that drew them live; the
+     *    solid ground under each band is a plain gradient rect;
+     *  - each aurora ribbon is a strip baked once and slid along: its sine travels at a fixed
+     *    speed, so the moving ribbon was always the same shape shifted;
+     *  - the line's hum and core are each baked at their resting and fully swollen widths and
+     *    faded across: inside the resting width it reads at exactly the old alpha, and out to the
+     *    swollen edge at the swell's share of it, so the line still breathes with the drive and
+     *    carries the same light;
+     *  - the hamlet pines and the winter snow caps are drawn as convex pieces, which the GPU fills
+     *    directly, instead of one concave path each (a CPU mask per house, per frame, all winter).
+     * Bitmaps at density 1 (1920 x 1080): far ridge ~250 KB, hills ~620 KB, line ~300 KB alpha
+     * only, aurora ~410 KB alpha only and only once the town is 60% lit.
+     */
+    private static final int BAKE_MAX_PX = 2048;
+
+    /** A still layer painted once, in columns no wider than BAKE_MAX_PX, drawn back where it was. */
+    private static final class Baked {
+        Bitmap[] cols;
+        int left;
+        int top;
+    }
+
+    /** One repeating band: chunks side by side make one period. */
+    private static final class Strip {
+        Bitmap[] chunks;
+        float period;
+        float chunkW;
+        float top;
+        float height;
+    }
+
+    private interface BakePainter {
+        void paint(Canvas c);
+    }
+
+    /** Bake-time only. */
+    private final Paint bakeP = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bmpPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    /** Alpha-only bitmaps take this paint's colour. */
+    private final Paint maskPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final RectF stripDst = new RectF();
+    private Baked farBand;
+    private float farFillTop;
+    private Baked hillBand;
+    private int hillBandWinter = -1;
+    private float hillFillTop;
+    /** The ground under the hill band; a rect unless the hill path's right edge ran diagonal. */
+    private final Path hillBase = new Path();
+    private boolean hillBaseIsRect = true;
+    /** The line's hum and core at resting and swollen width, each as two bands: [rising span, the rest]. */
+    private final Baked[] wireGlowLo = new Baked[2];
+    private final Baked[] wireGlowHi = new Baked[2];
+    private final Baked[] wireCoreLo = new Baked[2];
+    private final Baked[] wireCoreHi = new Baked[2];
+    private final Strip[] aurora = new Strip[3];
+
+    private Baked bake(int left, int top, int right, int bottom, boolean alphaOnly, BakePainter painter) {
+        Baked b = new Baked();
+        b.left = left;
+        b.top = top;
+        int width = Math.max(1, right - left);
+        int height = Math.max(1, bottom - top);
+        int n = (width + BAKE_MAX_PX - 1) / BAKE_MAX_PX;
+        b.cols = new Bitmap[n];
+        for (int k = 0; k < n; k++) {
+            int cw = Math.min(BAKE_MAX_PX, width - k * BAKE_MAX_PX);
+            Bitmap bmp = Bitmap.createBitmap(cw, height,
+                    alphaOnly ? Bitmap.Config.ALPHA_8 : Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(bmp);
+            cv.translate(-(left + k * BAKE_MAX_PX), -top);
+            bakeP.reset();
+            bakeP.setAntiAlias(true);
+            painter.paint(cv);
+            bmp.prepareToDraw();
+            b.cols[k] = bmp;
+        }
+        return b;
+    }
+
+    /** Whole-pixel placement, so a still layer lands exactly where it was painted. */
+    private void drawBaked(Canvas c, Baked b, Paint p) {
+        for (int k = 0; k < b.cols.length; k++) {
+            c.drawBitmap(b.cols[k], b.left + k * BAKE_MAX_PX, b.top, p);
+        }
+    }
+
+    /** The far ridge exactly as drawFarRidge drew it live: gradient fill, then the moonlit crest. */
+    private void paintFarRidge(Canvas cv, float w, float h) {
+        Path p = new Path();
+        bakeP.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
+        bakeP.setShader(farG);
+        p.moveTo(0, farHillY(0, h));
+        for (float x = dp(50f); x <= w + dp(50f); x += dp(50f)) {
+            p.lineTo(x, farHillY(x, h));
+        }
+        p.lineTo(w + dp(50f), h * 0.62f);
+        p.lineTo(0, h * 0.62f);
+        p.close();
+        cv.drawPath(p, bakeP);
+        bakeP.setShader(null);
+        bakeP.setStyle(Paint.Style.STROKE);
+        bakeP.setStrokeWidth(dp(1.4f));
+        bakeP.setColor(0x30A8C4E8);
+        p.rewind();
+        p.moveTo(0, farHillY(0, h));
+        for (float x = dp(50f); x <= w + dp(50f); x += dp(50f)) {
+            p.lineTo(x, farHillY(x, h));
+        }
+        cv.drawPath(p, bakeP);
+        bakeP.setStyle(Paint.Style.FILL);
+    }
+
+    /** The near hills, their pines and the moonlit (or snowy) rim, exactly as render drew them live. */
+    private void paintHills(Canvas cv, float w, float h, boolean winter) {
+        Path p = new Path();
+        bakeP.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
+        bakeP.setShader(hillG);
+        p.moveTo(0, h * 0.58f);
+        for (float x = 0; x <= w; x += dp(40f)) {
+            p.lineTo(x, hillY(x, h));
+        }
+        p.lineTo(w, h);
+        p.lineTo(0, h);
+        p.close();
+        cv.drawPath(p, bakeP);
+        bakeP.setShader(null);
+        bakeP.setColor(0xFF0A1322);
+        cv.drawPath(treePath, bakeP);
+        bakeP.setStyle(Paint.Style.STROKE);
+        bakeP.setStrokeWidth(dp(winter ? 3f : 1.5f));
+        bakeP.setColor(winter ? 0x66E8EEF8 : 0x2EA8C4E8);
+        p.rewind();
+        p.moveTo(0, hillY(0, h));
+        for (float x = dp(40f); x <= w; x += dp(40f)) {
+            p.lineTo(x, hillY(x, h));
+        }
+        cv.drawPath(p, bakeP);
+        bakeP.setStyle(Paint.Style.FILL);
+    }
+
+    /** Bakes the hill band for this size and season (the rim is snow in winter). */
+    private void ensureHillBand(float w, float h, boolean winter) {
+        int key = winter ? 1 : 0;
+        if (hillBand != null && hillBandWinter == key) {
+            return;
+        }
+        hillBandWinter = key;
+        // Pines stand up to 19 dp above the crest and 5 dp below it; the crest swings 26 dp.
+        int top = (int) Math.floor(h * 0.50f - dp(45f) - 3f);
+        int bottom = (int) Math.ceil(h * 0.50f + dp(31f) + 3f);
+        hillBand = bake(-(int) Math.ceil(dp(24f)), top, (int) Math.ceil(w + dp(36f)) + 1, bottom, false,
+                cv -> paintHills(cv, w, h, winter));
+        hillFillTop = bottom - 1; // one row under the band's last (solid) row
+        // The live path ran to its last sample at or before w, then straight to (w, h). At a width
+        // that is a multiple of 40 dp (the tablet's) that is a vertical edge and the ground is a rect.
+        float xLast = 0f;
+        for (float x = 0; x <= w; x += dp(40f)) {
+            xLast = x;
+        }
+        hillBaseIsRect = xLast >= w;
+        hillBase.rewind();
+        if (!hillBaseIsRect) {
+            float yL = hillY(xLast, h);
+            float xT = xLast + (w - xLast) * Math.max(0f, hillFillTop - yL) / Math.max(1f, h - yL);
+            hillBase.moveTo(0, hillFillTop);
+            hillBase.lineTo(xT, hillFillTop);
+            hillBase.lineTo(w, h);
+            hillBase.lineTo(0, h);
+            hillBase.close();
+        }
+    }
+
+    /**
+     * The valley line's hum and core at their resting and swollen widths. Each is cut at the first
+     * pylon into the steep span up from the mill and the long, nearly level rest, so neither
+     * bitmap is mostly empty.
+     */
+    private void bakeWire() {
+        float[] widths = {dp(7f), dp(12f), dp(1.4f), dp(2.6f)};
+        float total = rCum[rN - 1];
+        int split = Math.round(rX[1]);
+        float near = dp(12f) + 2f;
+        float aMin = Float.MAX_VALUE;
+        float aMax = -Float.MAX_VALUE;
+        float bMin = Float.MAX_VALUE;
+        float bMax = -Float.MAX_VALUE;
+        float minX = Float.MAX_VALUE;
+        for (float u = 0f; ; u += 2f) {
+            routePoint(Math.min(u, total));
+            minX = Math.min(minX, ptX);
+            if (ptX < split + near) {
+                aMin = Math.min(aMin, ptY);
+                aMax = Math.max(aMax, ptY);
+            }
+            if (ptX > split - near) {
+                bMin = Math.min(bMin, ptY);
+                bMax = Math.max(bMax, ptY);
+            }
+            if (u >= total) {
+                break;
+            }
+        }
+        for (int m = 0; m < 4; m++) {
+            final float sw = widths[m];
+            float pad = sw + 2f; // half the width, a miter at the pylons, and a pixel of antialiasing
+            BakePainter stroke = cv -> {
+                bakeP.setStyle(Paint.Style.STROKE);
+                bakeP.setStrokeWidth(sw);
+                bakeP.setColor(0xFF000000);
+                cv.drawPath(wirePath, bakeP);
+            };
+            Baked a = bake((int) Math.floor(minX - pad), (int) Math.floor(aMin - pad), split,
+                    (int) Math.ceil(aMax + pad), true, stroke);
+            Baked b = bake(split, (int) Math.floor(bMin - pad), (int) Math.ceil(rX[rN - 1] + pad),
+                    (int) Math.ceil(bMax + pad), true, stroke);
+            Baked[] out = m == 0 ? wireGlowLo : m == 1 ? wireGlowHi : m == 2 ? wireCoreLo : wireCoreHi;
+            out[0] = a;
+            out[1] = b;
+        }
+    }
+
+    /**
+     * A stroke of the line whose width runs from {@code lo} (f = 0) to {@code hi} (f = 1) at alpha
+     * {@code a}: the swollen band at a * f, the resting band over it brought up to exactly a inside.
+     * At f = 0 or 1 this is the old stroke; between, the same light with a softer edge.
+     */
+    private void fadeWire(Canvas c, Baked[] lo, Baked[] hi, float a, float f, int rgb) {
+        float a2 = a * f;
+        float a1 = a2 >= 0.998f ? 0f : 1f - (1f - a) / (1f - a2);
+        if (a2 >= 1f / 255f) {
+            maskPaint.setColor(alpha(a2, rgb));
+            drawBaked(c, hi[0], maskPaint);
+            drawBaked(c, hi[1], maskPaint);
+        }
+        if (a1 >= 1f / 255f) {
+            maskPaint.setColor(alpha(a1, rgb));
+            drawBaked(c, lo[0], maskPaint);
+            drawBaked(c, lo[1], maskPaint);
+        }
+    }
+
+    /** The three aurora ribbons, baked on first sight (they only show once the town is 60% lit). */
+    private void ensureAurora() {
+        if (aurora[0] != null) {
+            return;
+        }
+        // The live ribbon was sin(x / 220 dp + phase): one period is 2 pi x 220 dp.
+        float period = (float) (2 * Math.PI * dp(220f));
+        for (int i = 0; i < 3; i++) {
+            float sw = dp(26f + i * 18f);
+            float half = dp(26f) + sw / 2f + 2f;
+            aurora[i] = bakeRibbon(period, -half, 2f * half, sw);
+        }
+    }
+
+    /** One period of a sine ribbon, 26 dp each way, stroked at {@code sw}; y relative to its centre line. */
+    private Strip bakeRibbon(float period, float top, float height, float sw) {
+        Strip st = new Strip();
+        st.period = period;
+        st.top = top;
+        st.height = height;
+        int n = Math.max(1, (int) Math.ceil(Math.ceil(period) / BAKE_MAX_PX));
+        st.chunkW = period / n;
+        int bw = Math.max(1, (int) Math.ceil(st.chunkW));
+        int bh = Math.max(1, (int) Math.ceil(height));
+        st.chunks = new Bitmap[n];
+        // 72 samples a period (the live one sampled every 60 dp, ~23 a period; the curves differ
+        // by under a third of a pixel), carried a stroke's width past each end so the tiles meet.
+        int steps = 72;
+        float step = period / steps;
+        int extra = (int) Math.ceil(sw / step) + 1;
+        Path p = new Path();
+        for (int k = -extra; k <= steps + extra; k++) {
+            float y = (float) Math.sin(2 * Math.PI * k / steps) * dp(26f);
+            if (k == -extra) {
+                p.moveTo(k * step, y);
+            } else {
+                p.lineTo(k * step, y);
+            }
+        }
+        for (int i = 0; i < n; i++) {
+            Bitmap b = Bitmap.createBitmap(bw, bh, Bitmap.Config.ALPHA_8);
+            Canvas cv = new Canvas(b);
+            // Exactly one chunk's width onto exactly the bitmap, so the tiles meet without a seam.
+            cv.scale(bw / st.chunkW, bh / height);
+            cv.translate(-i * st.chunkW, -top);
+            bakeP.reset();
+            bakeP.setAntiAlias(true);
+            bakeP.setStyle(Paint.Style.STROKE);
+            bakeP.setStrokeWidth(sw);
+            bakeP.setColor(0xFF000000);
+            cv.drawPath(p, bakeP);
+            b.prepareToDraw();
+            st.chunks[i] = b;
+        }
+        return st;
+    }
+
+    /** Slides a strip so its phase-zero point sits at -offsetPx, tiled across [left, right]. */
+    private void drawStrip(Canvas c, Strip st, double offsetPx, float anchorY, int colour, float left, float right) {
+        float off = (float) (offsetPx % st.period);
+        if (off < 0f) {
+            off += st.period;
+        }
+        maskPaint.setColor(colour);
+        float top = anchorY + st.top;
+        float bottom = top + st.height;
+        float x0 = -off;
+        while (x0 > left) {
+            x0 -= st.period;
+        }
+        for (; x0 < right; x0 += st.period) {
+            for (int i = 0; i < st.chunks.length; i++) {
+                float cx = x0 + i * st.chunkW;
+                if (cx + st.chunkW < left || cx > right) {
+                    continue;
+                }
+                stripDst.set(cx, top, cx + st.chunkW, bottom);
+                c.drawBitmap(st.chunks[i], null, stripDst, maskPaint);
+            }
+        }
+    }
+
+    /** {@code above} composited over {@code below}, as one colour that draws the same over anything. */
+    private static int over(int below, int above) {
+        float a1 = (below >>> 24) / 255f;
+        float a2 = (above >>> 24) / 255f;
+        float a = a1 + a2 - a1 * a2;
+        if (a <= 0f) {
+            return 0;
+        }
+        float k1 = a1 * (1f - a2) / a;
+        float k2 = a2 / a;
+        int r = Math.round(((below >> 16) & 255) * k1 + ((above >> 16) & 255) * k2);
+        int g = Math.round(((below >> 8) & 255) * k1 + ((above >> 8) & 255) * k2);
+        int b = Math.round((below & 255) * k1 + (above & 255) * k2);
+        return (Math.round(a * 255f) << 24) | (Math.min(255, r) << 16) | (Math.min(255, g) << 8) | Math.min(255, b);
+    }
+
     /** Builds every gradient and every static path for this view size. Never runs per frame. */
     private void ensureScene(float w, float h) {
         if (warmG == null) {
@@ -2216,6 +2560,15 @@ final class NightGridGame extends GameView {
                 reedPath.lineTo(x + b * dp(2f) + lean, by - len);
             }
         }
+
+        // 3.29.0: the still scenery for this size. The crest swings 13 dp each way of 0.425 h.
+        int farTop = (int) Math.floor(h * 0.425f - dp(13f) - dp(1.4f) - 2f);
+        int farBottom = (int) Math.ceil(h * 0.425f + dp(13f) + dp(1.4f) + 2f);
+        farBand = bake(0, farTop, (int) Math.ceil(w + dp(50f)) + 1, farBottom, false,
+                cv -> paintFarRidge(cv, w, h));
+        farFillTop = farBottom - 1; // one row under the band's last (solid) row
+        hillBand = null;            // baked on first draw, once the season is known
+        bakeWire();
     }
 
     /**
@@ -2498,13 +2851,14 @@ final class NightGridGame extends GameView {
         if (level > 0.03f) {
             // The line itself hums: a faint wide glow and a brighter core, both with your watts,
             // and both swelling through the drive (3.27.0) so the whole line breathes with you.
+            // 3.29.0: both are baked at their resting and swollen widths and faded across
+            // (fadeWire), where the whole route used to be re-stroked at a new width each frame.
             float drive = Math.max(strokePhase(), genKick);
-            paint.setStrokeWidth(dp(7f) + dp(5f) * drive);
-            paint.setColor(alpha((0.12f + 0.12f * drive) * level, rgb));
-            c.drawPath(wirePath, paint);
-            paint.setStrokeWidth(dp(1.4f) + dp(1.2f) * drive);
-            paint.setColor(alpha((0.5f + 0.4f * drive) * level, rgb));
-            c.drawPath(wirePath, paint);
+            float swell = Math.max(0f, Math.min(1f, drive));
+            fadeWire(c, wireGlowLo, wireGlowHi, Math.max(0f, Math.min(1f, (0.12f + 0.12f * drive) * level)),
+                    swell, rgb);
+            fadeWire(c, wireCoreLo, wireCoreHi, Math.max(0f, Math.min(1f, (0.5f + 0.4f * drive) * level)),
+                    swell, rgb);
         }
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(0xFF8A93A6);
@@ -2879,33 +3233,21 @@ final class NightGridGame extends GameView {
         // Mist lying in the valley between the ridges.
         soft(c, coolG, w * 0.5f, h * 0.475f, w * 0.62f, dp(34f), 0.12f);
 
-        // Hills: lit at the crest by the moon, falling into shadow toward the river.
+        // Hills: lit at the crest by the moon, falling into shadow toward the river, with pines on
+        // the crest and a moonlit rim along it, or in winter a dusting of snow. 3.29.0: crest,
+        // pines and rim are baked (paintHills); under the band the hill is solid gradient.
+        boolean winter = season() == WINTER;
+        ensureHillBand(w, h, winter);
         paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
         paint.setShader(hillG);
-        path.rewind();
-        path.moveTo(0, h * 0.58f);
-        for (float x = 0; x <= w; x += dp(40f)) {
-            path.lineTo(x, hillY(x, h));
+        if (hillBaseIsRect) {
+            c.drawRect(0, hillFillTop, w, h, paint);
+        } else {
+            c.drawPath(hillBase, paint);
         }
-        path.lineTo(w, h);
-        path.lineTo(0, h);
-        path.close();
-        c.drawPath(path, paint);
         paint.setShader(null);
-        paint.setColor(0xFF0A1322);
-        c.drawPath(treePath, paint);
-        paint.setStyle(Paint.Style.STROKE);
-        boolean winter = season() == WINTER;
-        // A moonlit rim along the ridge, or in winter a dusting of snow.
-        paint.setStrokeWidth(dp(winter ? 3f : 1.5f));
-        paint.setColor(winter ? 0x66E8EEF8 : 0x2EA8C4E8);
-        path.rewind();
-        path.moveTo(0, hillY(0, h));
-        for (float x = dp(40f); x <= w; x += dp(40f)) {
-            path.lineTo(x, hillY(x, h));
-        }
-        c.drawPath(path, paint);
-        paint.setStyle(Paint.Style.FILL);
+        drawBaked(c, hillBand, bmpPaint);
+        paint.setStrokeWidth(dp(winter ? 3f : 1.5f)); // as the live rim left it
         drawLandmarks(c, w, h, homeLit);
         // 3.19.6: the right half of the tablet screen was bare. A wind farm turning with your rate
         // and an aurora when the town is fully lit; 3.27.0 added a train, a lit sign and traffic

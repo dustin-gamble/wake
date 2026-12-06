@@ -15,6 +15,7 @@ public class BoatSpeedModelTest {
         neverFallsFasterThanACoast();
         goesStaleWithoutReadings();
         lowerDragGlidesLonger();
+        followsThePaddleMeasurement();
         if (failures > 0) {
             System.out.println("\n" + failures + " check(s) FAILED");
             System.exit(1);
@@ -124,6 +125,40 @@ public class BoatSpeedModelTest {
         run(m, t, 4f);
         check("stale readings do not hold the value flat", m.value() < before * 0.9f, true);
         check("but the coast is not over after 4 s", m.value() > 0f, true);
+    }
+
+    /** 3.29: paddle-measured speed is followed within a few frames, up and down, then coasts. */
+    private static void followsThePaddleMeasurement() {
+        BoatSpeedModel m = new BoatSpeedModel();
+        long t = 1000;
+        // A drive: the paddle goes 3.0 -> 4.4 m/s over 0.6 s, measurements at ~16 Hz.
+        for (int i = 0; i <= 10; i++) {
+            m.setMeasured(3.0 + 1.4 * i / 10.0, t);
+            m.setTarget(3.8, true, t);   // the slow average, which must not hold it back
+            for (int f = 0; f < 4; f++) {
+                t += 16;
+                m.step(DT, t);
+            }
+        }
+        check("tracks the drive's peak within 0.2 m/s", Math.abs(m.value() - 4.4f) < 0.2f, true);
+        // Recovery: the real paddle runs down to 3.2; the model follows it down, it does not hold.
+        for (int i = 0; i <= 20; i++) {
+            m.setMeasured(4.4 - 1.2 * i / 20.0, t);
+            m.setTarget(3.8, true, t);
+            for (int f = 0; f < 4; f++) {
+                t += 16;
+                m.step(DT, t);
+            }
+        }
+        check("follows the run-down below the slow average", m.value() < 3.4f, true);
+        check("reports measured mode while fresh", m.isMeasured(t), true);
+        // Measurements stop and strokes stop: it coasts from there and lands on zero.
+        float before = m.value();
+        m.setTarget(3.8, false, t);
+        run(m, t, 1f);
+        check("coasts once measurements stop", m.value() < before && m.value() > 0f, true);
+        run(m, t + 1000, 30f);
+        check("and still lands on zero", m.value() == 0f, true);
     }
 
     private static void lowerDragGlidesLonger() {

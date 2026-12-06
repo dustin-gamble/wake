@@ -1,12 +1,14 @@
 package com.codex.waterrowerdiagnostic;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PathMeasure;
 import android.graphics.RadialGradient;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.view.MotionEvent;
@@ -316,9 +318,9 @@ final class WaveRiderGame extends GameView {
     private int nearLandColor;
     private int cloudBody;
     private int cloudRim;
+    /** Bake-only: the face outline and the crest line it was lit along. */
     private final Path facePath = new Path();
     private final Path crestPath = new Path();
-    private final Path lacePath = new Path();
     private final Path lipPath = new Path();
     private final Path rimPath = new Path();
     private final Path cavityPath = new Path();
@@ -404,8 +406,6 @@ final class WaveRiderGame extends GameView {
     private float lc1x, lc1y, lc2x, lc2y, lEx, lEy, lEpx, lEpy, lc3x, lc3y, lc4x, lc4y;
     private float lipH;
     private float lipT;
-    private final Path innerPath = new Path();
-    private final Path segPath = new Path();
     private final Path heroBoard = new Path();
     private final Path heroFin = new Path();
     private final PathMeasure lipMeasure = new PathMeasure();
@@ -420,10 +420,101 @@ final class WaveRiderGame extends GameView {
     private static final float[] CLOUD_Y = {0.70f, 0.82f, 0.62f, 0.76f, 0.66f};
     private static final float[] CLOUD_W = {170f, 120f, 210f, 140f, 180f};
 
+    /*
+     * ---------- 3.29: the tablet's GPU ----------
+     *
+     * On the tablet (Android 9, Skia on GL) an anti-aliased path the GPU cannot draw directly -
+     * concave with more than a handful of segments, or any wide stroke of a long curve - is
+     * rasterised on the CPU into a mask the size of its bounding box and uploaded as a texture,
+     * every frame. A clipPath of such a shape is another mask. The face alone was ~17 of those,
+     * several the size of the screen: the 100-point face fill, its clip, five 20-300 dp glass
+     * strokes of the crest, the crest highlight, seven contour bands and two lace lines. Then the
+     * cavity (fill, clip, five arcs), the lip (clip, two rim strokes, five dashes) and the land.
+     *
+     * Now, with the picture unchanged:
+     *  - Everything that never moves is baked once per spot into bitmaps drawn as plain quads:
+     *    the sky and sea gradients (one 2 px column, stretched), the sun, its halo and the land,
+     *    the sun's road, and the face itself - fill, backlit glass band, glows and crest highlight,
+     *    built by the very code that drew them live. A big set lifts the crest; the face is then
+     *    drawn under a vertical scale about the trough, which maps the resting face exactly onto
+     *    the lifted one (the face is crest + (trough - crest) x g(x)).
+     *  - The sky/sea and the face are drawn in matching columns (a staircase along the crest), so
+     *    the sea is not painted under the face and the face's transparent corner is not painted
+     *    over the sea: about one screen of fill for the whole backdrop instead of three.
+     *  - What moves on the face (contour bands, streaks, glints, lace, foam, carve) is drawn as
+     *    straight segments and circles inside a clipRect at the face's left edge; nothing there
+     *    needs the curved clip (see drawFace).
+     *  - The cavity's outline is 8 path verbs (the face curve as four quadratics). The rim, the
+     *    racing dashes and the cavity's spinning arcs are filled outlines of their strokes (offset
+     *    cubics and two round caps, at most 8 verbs): shapes the GPU tessellates itself. The arcs
+     *    and the light shafts are trimmed to the hollow instead of clipped to it.
+     *  - The glows inside the lip and the hollow are radial gradients filling those shapes, not
+     *    glows under a clipPath. No clipPath is left in a frame.
+     *  - The gulls and the lineup's arms are round-capped segments, not stroked paths.
+     *  - The vignettes draw only the two side strips that are not transparent.
+     */
+    /** World px either side of the view still painted: a screen shake must not show an edge. */
+    private float backM;
+    /** Bitmap px per world px for the baked layers (capped to stay under 2048 px textures). */
+    private static final float BAKE_S = 1.25f;
+    private static final int TEX_MAX = 2040;
+    private final Paint bmpPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Rect srcR = new Rect();
+    private final RectF dstR = new RectF();
+    /** Sky + horizon glow + sea + haze: they vary with y only, so one 2 px column holds them. */
+    private Bitmap columnBmp;
+    private float colTop;
+    private float colS = 1f;
+    /** Sun halo, sun and land, above the horizon. */
+    private Bitmap skyBmp;
+    private final RectF skyDst = new RectF();
+    /** The sun's road on the water, below the horizon. */
+    private Bitmap roadBmp;
+    private final RectF roadDst = new RectF();
+    /** The face at the resting crest of the current spot. */
+    private Bitmap faceBmp;
+    private float faceL;
+    private float faceT;
+    private float faceS = 1f;
+    private float faceBaseCrest;
+    /** Column edges shared by the backdrop and the face, on the face bitmap's pixel grid. */
+    private static final int FACE_COLS = 8;
+    private final float[] cutX = new float[FACE_COLS + 3];
+    private final int[] cutPx = new int[FACE_COLS + 3];
+    /** Glow inside the lip, as a gradient centred on the origin (drawn under a translate). */
+    private RadialGradient lipGlowGrad;
+    private final Paint shaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** The crest line this frame as straight segments: index 0 is the lip. */
+    private static final int CREST_N = 18;
+    private final float[] crX = new float[CREST_N + 1];
+    private final float[] crY = new float[CREST_N + 1];
+    private final float[] linePts = new float[4 * 48];
+    /** Outlines of strokes, rebuilt every frame (no allocation). */
+    private final Path rimOutline = new Path();
+    private final Path strokeOutline = new Path();
+    private final float[] cubA = new float[8];
+    private final float[] cubB = new float[8];
+    private final float[] cubC = new float[8];
+    private final float[] offQ = new float[8];
+    private final float[] offR = new float[8];
+    /** The curve being trimmed or outlined, and the part of it inside the hollow. */
+    private final float[] cubS = new float[8];
+    private float trimT0;
+    private float trimT1;
+    /** The hollow's two glows, as gradients centred on the origin (Fx.glow's ramp and colours). */
+    private RadialGradient cavGlowA;
+    private RadialGradient cavGlowB;
+    /** Arc length along the rim cubic, for the racing dashes. */
+    private static final int RIM_LUT = 24;
+    private final float[] rimLut = new float[RIM_LUT + 1];
+
     WaveRiderGame(Context context, PersonalBests bests) {
         super(context);
         this.bests = bests;
         buildSilhouettes();
+        // The world is painted edge to edge every frame (sky, sea and face, with a margin for
+        // the shake), so a view background would be one more full-screen fill under it.
+        setBackground(null);
     }
 
     /** Board and dolphin outlines in dp units, nose to the right. Built once, never per frame. */
@@ -529,7 +620,19 @@ final class WaveRiderGame extends GameView {
         vigPaint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
         vigPaint.setAlpha(Math.round(Math.min(1f, strength) * 255f));
         vigPaint.setShader(g);
-        c.drawRect(0, 0, w, h, vigPaint);
+        // 3.29: the gradient is clear out to 55% of its radius, which on a landscape view is a
+        // band across the whole middle; only the two side strips have anything in them. Same
+        // picture, about a third of the fill.
+        float cx = w / 2f;
+        float cy = h / 2f;
+        float r0 = Math.max(w, h) * 0.75f * 0.55f - 1f;
+        if (r0 > cy) {
+            float band = (float) Math.sqrt(r0 * r0 - cy * cy);
+            c.drawRect(0, 0, cx - band, h, vigPaint);
+            c.drawRect(cx + band, 0, w, h, vigPaint);
+        } else {
+            c.drawRect(0, 0, w, h, vigPaint);
+        }
         vigPaint.setShader(null);
     }
 
@@ -1277,10 +1380,10 @@ final class WaveRiderGame extends GameView {
         c.translate(w * 0.5f, h * 0.5f);
         c.scale(camZ, camZ);
         c.translate(-camX, -camY);
-        drawBackdrop(c, w, h, horizon, seaBottom, dt, toSet);
+        drawBackdrop(c, w, h, horizon, seaBottom, dt, toSet, lipX, crestY, troughY, faceRun);
         drawFace(c, w, h, lipX, crestY, troughY, faceRun, speed);
         drawSoup(c, w, h, lipX, baseCrest, lift);
-        drawCavity(c, lipX, crestY, open);
+        drawCavity(c, lipX, crestY, troughY, faceRun, open);
         if (npcRider >= 0) {
             drawNpcRider(c, lipX, crestY, troughY, faceRun);
         }
@@ -1611,6 +1714,187 @@ final class WaveRiderGame extends GameView {
         }
         islandPath.lineTo(ix1, horizon + dp(2f));
         islandPath.close();
+        bakeScene(w, h, horizon, seaBottom, lipX, crestY, troughY, faceRun);
+    }
+
+    /* ---------- 3.29: the baked layers (see the note above BAKE_S) ---------- */
+
+    /**
+     * Bakes the static backdrop and the resting face for this size and spot. Runs from
+     * ensureGradients, so on the first frame and when the spot changes between rides; it
+     * allocates, which is fine here and nowhere in the frame loop. Every layer is drawn by the
+     * code that used to draw it live each frame, in the same order, so it looks the same.
+     */
+    private void bakeScene(float w, float h, float horizon, float seaBottom, float lipX,
+                           float crestY, float troughY, float faceRun) {
+        backM = dp(24f);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        // Sky, horizon glow, sea and haze: functions of y alone, so a 2 px column holds them.
+        colTop = -h * 0.14f - backM;
+        float colBottom = h + backM;
+        colS = Math.min(1f, TEX_MAX / (colBottom - colTop));
+        int ch = (int) Math.ceil((colBottom - colTop) * colS);
+        columnBmp = newLayer(2, ch);
+        Canvas cv = new Canvas(columnBmp);
+        cv.scale(1f, colS);
+        cv.translate(0f, -colTop);
+        p.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
+        p.setShader(skyGrad);
+        cv.drawRect(-10f, colTop - 2f, 10f, horizon + dp(2f), p);
+        p.setShader(horizonGlowGrad);
+        cv.drawRect(-10f, horizon * 0.45f, 10f, horizon + dp(2f), p);
+        p.setShader(seaGrad);
+        cv.drawRect(-10f, horizon, 10f, colBottom + 2f, p);
+        p.setShader(hazeGrad);
+        cv.drawRect(-10f, horizon, 10f, seaBottom, p);
+        p.setShader(null);
+        columnBmp.prepareToDraw();
+
+        // The sun, its two-layer halo and the land, all above the horizon (the opaque sea used to
+        // cover whatever of them reached below it).
+        float sunX = w * 0.22f;
+        float sunY = horizon - dp(6f);
+        float sx0 = sunX - dp(172f);
+        float sx1 = Math.max(w * 0.63f, sunX + dp(172f)) + dp(2f);
+        float sy0 = sunY - dp(172f);
+        float sy1 = horizon + dp(1f);
+        float ss = Math.min(BAKE_S, Math.min(TEX_MAX / (sx1 - sx0), TEX_MAX / (sy1 - sy0)));
+        skyBmp = newLayer((int) Math.ceil((sx1 - sx0) * ss), (int) Math.ceil((sy1 - sy0) * ss));
+        skyDst.set(sx0, sy0, sx0 + skyBmp.getWidth() / ss, sy0 + skyBmp.getHeight() / ss);
+        cv = new Canvas(skyBmp);
+        cv.scale(ss, ss);
+        cv.translate(-sx0, -sy0);
+        cv.clipRect(sx0 - 1f, sy0 - 1f, sx1 + 1f, horizon);
+        Fx.glow(cv, sunX, sunY, dp(170f), 0x40FFC890);
+        Fx.glow(cv, sunX, sunY, dp(70f), 0x88FFD9A0);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xFFFFE0A8);
+        cv.drawCircle(sunX, sunY, dp(24f), p);
+        p.setColor(0xFFFFF4DC);
+        cv.drawCircle(sunX - dp(2f), sunY - dp(2f), dp(17f), p);
+        p.setColor(farLandColor);
+        cv.drawPath(islandPath, p);
+        p.setColor(nearLandColor);
+        cv.drawPath(headlandPath, p);
+        skyBmp.prepareToDraw();
+
+        // The sun's road on the water: narrow at the horizon, widening and fading toward the viewer.
+        float roadEnd = seaBottom + h * 0.08f;
+        float rx0 = sunX - dp(86f);
+        float rx1 = sunX + dp(86f);
+        float ry0 = horizon - dp(1f);
+        float ry1 = roadEnd + dp(2f);
+        float rs = Math.min(BAKE_S, Math.min(TEX_MAX / (rx1 - rx0), TEX_MAX / (ry1 - ry0)));
+        roadBmp = newLayer((int) Math.ceil((rx1 - rx0) * rs), (int) Math.ceil((ry1 - ry0) * rs));
+        roadDst.set(rx0, ry0, rx0 + roadBmp.getWidth() / rs, ry0 + roadBmp.getHeight() / rs);
+        cv = new Canvas(roadBmp);
+        cv.scale(rs, rs);
+        cv.translate(-rx0, -ry0);
+        cv.clipRect(rx0 - 1f, horizon, rx1 + 1f, ry1 + 1f);
+        p.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
+        p.setShader(sunColumnGrad);
+        cv.drawOval(sunX - dp(84f), horizon - dp(4f), sunX + dp(84f), horizon + (roadEnd - horizon) * 2f, p);
+        p.setShader(null);
+        roadBmp.prepareToDraw();
+
+        // The face at its resting crest: fill, backlit glass, glows and the crest highlight.
+        faceBaseCrest = crestY;
+        faceL = lipX - faceRun - dp(3f);
+        faceT = crestY - dp(3f);
+        float faceR = w + backM;
+        float faceB = h + backM;
+        faceS = Math.min(BAKE_S, Math.min(TEX_MAX / (faceR - faceL), TEX_MAX / (faceB - faceT)));
+        int fw = (int) Math.ceil((faceR - faceL) * faceS);
+        int fh = (int) Math.ceil((faceB - faceT) * faceS);
+        faceBmp = newLayer(fw, fh);
+        cv = new Canvas(faceBmp);
+        cv.scale(faceS, faceS);
+        cv.translate(-faceL, -faceT);
+        // The curve finely sampled (96 steps, densest at the lip where it is steepest): the old
+        // 10 dp steps cut the corner at the lip by 2 px; this is within 0.02 px everywhere.
+        int fine = 96;
+        facePath.rewind();
+        facePath.moveTo(faceR + dp(10f), crestY);
+        facePath.lineTo(lipX, crestY);
+        crestPath.rewind();
+        // Starts off the right edge so the wide glow strokes have no butt end inside the face.
+        crestPath.moveTo(w + dp(60f), crestY);
+        crestPath.lineTo(lipX, crestY);
+        for (int i = 1; i <= fine; i++) {
+            float px = lipX - faceRun * (float) Math.pow(i / (double) fine, 2.78);
+            float py = faceY(px, lipX, crestY, troughY, faceRun);
+            facePath.lineTo(px, py);
+            crestPath.lineTo(px, py);
+        }
+        facePath.lineTo(lipX - faceRun, faceB + dp(10f));
+        facePath.lineTo(faceR + dp(10f), faceB + dp(10f));
+        facePath.close();
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
+        p.setShader(faceGrad);
+        cv.drawPath(facePath, p);
+        p.setShader(null);
+        cv.save();
+        cv.clipPath(facePath);
+        // Backlit water: the top of the face is thin enough for the low sun to shine through.
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        for (int k = 0; k < GLASS_W.length; k++) {
+            p.setStrokeWidth(dp(GLASS_W[k]));
+            p.setColor(alpha(glassColor, GLASS_A[k]));
+            cv.drawPath(crestPath, p);
+        }
+        p.setStyle(Paint.Style.FILL);
+        Fx.glow(cv, lipX - faceRun * 0.16f, crestY + dp(46f), dp(230f), alpha(glassLight, 0x50));
+        Fx.glow(cv, lipX - dp(40f), crestY + dp(20f), dp(110f), 0x44FFE9C0);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(dp(6f));
+        p.setColor(alpha(glassLight, 0xA0));
+        cv.drawPath(crestPath, p);
+        cv.restore();
+        faceBmp.prepareToDraw();
+
+        // Column edges, shared by the backdrop and the face and snapped to the face bitmap's
+        // pixel grid. Between the face's left edge and the lip each column covers an equal drop
+        // of the crest (the curve is steepest at the lip, so the columns narrow toward it), which
+        // keeps the strip painted twice - sea under the face, face's clear corner over the sea -
+        // to about 4% of the screen.
+        float left = lipX - faceRun;
+        cutX[0] = faceL;
+        cutX[1] = snapFace(left + dp(3f));
+        for (int j = 1; j < FACE_COLS; j++) {
+            cutX[j + 1] = snapFace(lipX - faceRun
+                    * (float) Math.pow((FACE_COLS - j) / (double) FACE_COLS, 1.0 / 0.72));
+        }
+        cutX[FACE_COLS + 1] = snapFace(lipX);
+        cutX[FACE_COLS + 2] = faceL + fw / faceS;
+        for (int i = 0; i < cutX.length; i++) {
+            cutPx[i] = Math.round((cutX[i] - faceL) * faceS);
+        }
+
+        // The lip's glow, as a gradient: alpha 0x66 at the centre to 0 at the rim, exactly what
+        // Fx.glow's sprite draws, so it can fill the lip instead of sitting inside a clipPath.
+        float lr = Math.max(1f, Math.round(dp(90f)));
+        lipGlowGrad = new RadialGradient(0f, 0f, lr, 0x66FFE9C0, 0x00FFE9C0, Shader.TileMode.CLAMP);
+        float ar = Math.max(1f, Math.round(dp(200f)));
+        cavGlowA = new RadialGradient(0f, 0f, ar, alpha(glassColor, 0x88), alpha(glassColor, 0),
+                Shader.TileMode.CLAMP);
+        float br = Math.max(1f, Math.round(dp(130f)));
+        cavGlowB = new RadialGradient(0f, 0f, br, alpha(glassColor, 0x44), alpha(glassColor, 0),
+                Shader.TileMode.CLAMP);
+    }
+
+    private float snapFace(float x) {
+        return faceL + Math.round((x - faceL) * faceS) / faceS;
+    }
+
+    /**
+     * A fresh bitmap per bake (first frame, or a spot change between rides). Never redrawn in
+     * place: the render thread may still be drawing the previous frame from the old one.
+     */
+    private static Bitmap newLayer(int bw, int bh) {
+        return Bitmap.createBitmap(Math.max(1, bw), Math.max(1, bh), Bitmap.Config.ARGB_8888);
     }
 
     /**
@@ -1684,21 +1968,16 @@ final class WaveRiderGame extends GameView {
             paint.setStrokeWidth(6.2f * s + extra);
             c.drawLine(x - 1 * s, y - 3 * s, x, y - 14 * s, paint);              // torso
             paint.setStrokeWidth(3.2f * s + extra);
-            path.rewind();
-            if (armsUp) {
-                path.moveTo(x - 7 * s, y - 28 * s);
-                path.lineTo(x - 5 * s, y - 20 * s);
-                path.lineTo(x, y - 13 * s);
-                path.lineTo(x + 5 * s, y - 20 * s);
-                path.lineTo(x + 7 * s, y - 28 * s);
-            } else {
-                path.moveTo(x - 6 * s, y - 2 * s);
-                path.lineTo(x - 5 * s, y - 8 * s);
-                path.lineTo(x, y - 13 * s);
-                path.lineTo(x + 5 * s, y - 8 * s);
-                path.lineTo(x + 6 * s, y - 2 * s);
-            }
-            c.drawPath(path, paint);
+            // Both arms as four round-capped segments (a stroked polyline is a CPU mask).
+            float hand = armsUp ? 28f : 2f;
+            float elbow = armsUp ? 20f : 8f;
+            float handX = armsUp ? 7f : 6f;
+            int n = 0;
+            n = addSeg(linePts, n, x - handX * s, y - hand * s, x - 5 * s, y - elbow * s);
+            n = addSeg(linePts, n, x - 5 * s, y - elbow * s, x, y - 13 * s);
+            n = addSeg(linePts, n, x, y - 13 * s, x + 5 * s, y - elbow * s);
+            n = addSeg(linePts, n, x + 5 * s, y - elbow * s, x + handX * s, y - hand * s);
+            c.drawLines(linePts, 0, n, paint);
         }
         paint.setStrokeCap(Paint.Cap.BUTT);
         paint.setStrokeJoin(Paint.Join.MITER);
@@ -2241,24 +2520,11 @@ final class WaveRiderGame extends GameView {
     }
 
     /**
-     * Sky: a deepening gradient, a warm band at the horizon, the low sun with a two-layer halo,
-     * sunset cloud banks lit from beneath, land on the horizon and the gulls.
+     * The sky's moving parts: sunset cloud banks lit from beneath, and the gulls. The gradient,
+     * the warm band at the horizon, the low sun with its two-layer halo and the land on the
+     * horizon are baked (bakeScene) and drawn by drawBackdrop just before this.
      */
     private void drawSky(Canvas c, float w, float horizon, float dt) {
-        paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
-        paint.setShader(skyGrad);
-        c.drawRect(0, -getHeight() * 0.3f, w, horizon + dp(2f), paint);
-        paint.setShader(horizonGlowGrad);
-        c.drawRect(0, horizon * 0.45f, w, horizon + dp(2f), paint);
-        paint.setShader(null);
-        float sunX = w * 0.22f;
-        float sunY = horizon - dp(6f);
-        Fx.glow(c, sunX, sunY, dp(170f), 0x40FFC890);
-        Fx.glow(c, sunX, sunY, dp(70f), 0x88FFD9A0);
-        paint.setColor(0xFFFFE0A8);
-        c.drawCircle(sunX, sunY, dp(24f), paint);
-        paint.setColor(0xFFFFF4DC);
-        c.drawCircle(sunX - dp(2f), sunY - dp(2f), dp(17f), paint);
         // Cloud banks drift slowly; each is a flat base and three puffs, a warm underside showing
         // below a cooler body.
         cloudDrift += dt * dp(5f);
@@ -2276,16 +2542,14 @@ final class WaveRiderGame extends GameView {
                 c.drawCircle(cx + cw * 0.25f, cy - cw * 0.03f + dy, cw * 0.10f, paint);
             }
         }
-        // Land on the horizon, the far island paler than the headland.
-        paint.setColor(farLandColor);
-        c.drawPath(islandPath, paint);
-        paint.setColor(nearLandColor);
-        c.drawPath(headlandPath, paint);
-        // Seagulls gliding over, wings flexing.
+        // Seagulls gliding over, wings flexing. Each wing is the same curve as before, drawn as
+        // three round-capped segments (within 0.3 px of it): a stroked curve is a CPU mask on the
+        // tablet, a straight segment is not, and the wing is opaque so the caps join it cleanly.
         paint.setColor(0xFF2A2F3A);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeWidth(dp(2.4f));
+        int n = 0;
         for (int i = 0; i < gullX.length; i++) {
             gullX[i] += dt * (0.018f + i * 0.006f);
             if (gullX[i] > 1.08f) {
@@ -2294,14 +2558,43 @@ final class WaveRiderGame extends GameView {
             float gx = gullX[i] * w;
             float gy = horizon * (0.35f + i * 0.17f) + (float) Math.sin(sessionSeconds + i) * dp(8f);
             float flex = (float) Math.sin(sessionSeconds * 5 + i) * dp(4f);
-            path.rewind();
-            path.moveTo(gx - dp(13f), gy - flex);
-            path.quadTo(gx - dp(6f), gy - dp(5f) - flex * 0.5f, gx, gy);
-            path.quadTo(gx + dp(6f), gy - dp(5f) - flex * 0.5f, gx + dp(13f), gy - flex);
-            c.drawPath(path, paint);
+            n = quadLines(linePts, n, gx - dp(13f), gy - flex, gx - dp(6f), gy - dp(5f) - flex * 0.5f,
+                    gx, gy, 3);
+            n = quadLines(linePts, n, gx, gy, gx + dp(6f), gy - dp(5f) - flex * 0.5f,
+                    gx + dp(13f), gy - flex, 3);
         }
+        c.drawLines(linePts, 0, n, paint);
         paint.setStrokeCap(Paint.Cap.BUTT);
         paint.setStyle(Paint.Style.FILL);
+    }
+
+    /** Appends one segment (drawLines format); returns the new count. */
+    private static int addSeg(float[] pts, int n, float x0, float y0, float x1, float y1) {
+        pts[n++] = x0;
+        pts[n++] = y0;
+        pts[n++] = x1;
+        pts[n++] = y1;
+        return n;
+    }
+
+    /** Appends a quadratic as {@code segs} straight segments (drawLines format); returns the count. */
+    private static int quadLines(float[] pts, int n, float x0, float y0, float cx, float cy,
+                                 float x1, float y1, int segs) {
+        float px = x0;
+        float py = y0;
+        for (int j = 1; j <= segs; j++) {
+            float t = j / (float) segs;
+            float u = 1f - t;
+            float qx = u * u * x0 + 2f * u * t * cx + t * t * x1;
+            float qy = u * u * y0 + 2f * u * t * cy + t * t * y1;
+            pts[n++] = px;
+            pts[n++] = py;
+            pts[n++] = qx;
+            pts[n++] = qy;
+            px = qx;
+            py = qy;
+        }
+        return n;
     }
 
     /** A dolphin silhouette with a pale belly; {@code size} 1 is 52dp long. */
@@ -2540,26 +2833,25 @@ final class WaveRiderGame extends GameView {
 
     /** Sky, open ocean, the incoming set and the lineup: everything behind the wave. */
     private void drawBackdrop(Canvas c, float w, float h, float horizon, float seaBottom, float dt,
-                              double toSet) {
+                              double toSet, float lipX, float crestY, float troughY, float faceRun) {
         float sunX = w * 0.22f;
+        // Sky, horizon glow, open ocean and haze (darker toward the viewer, hazed into the sky at
+        // the horizon), from the baked column. Left of the face it runs full height; over the face
+        // each column stops just below the face's edge, which drawFace's columns start just above.
+        int ch = columnBmp.getHeight();
+        for (int i = 0; i <= FACE_COLS + 1; i++) {
+            float bottom = i == 0 ? h + backM
+                    : faceY(cutX[i], lipX, crestY, troughY, faceRun) + dp(3f);
+            int rows = Math.max(1, Math.min(ch, (int) Math.ceil((bottom - colTop) * colS)));
+            srcR.set(0, 0, columnBmp.getWidth(), rows);
+            dstR.set(i == 0 ? -backM : cutX[i], colTop, cutX[i + 1], colTop + rows / colS);
+            c.drawBitmap(columnBmp, srcR, dstR, bmpPaint);
+        }
+        // The sun, its halo and the land (baked), then the clouds and gulls, which move.
+        c.drawBitmap(skyBmp, null, skyDst, bmpPaint);
         drawSky(c, w, horizon, dt);
-
-        // Open ocean beyond the wave: darker toward the viewer, hazed into the sky at the horizon.
-        paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
-        paint.setShader(seaGrad);
-        c.drawRect(0, horizon, w, h, paint);
-        paint.setShader(hazeGrad);
-        c.drawRect(0, horizon, w, seaBottom, paint);
-        paint.setShader(null);
         // The sun's road on the water: narrow at the horizon, widening and fading toward the viewer.
-        c.save();
-        c.clipRect(0, horizon, w, h);
-        paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
-        paint.setShader(sunColumnGrad);
-        float roadEnd = seaBottom + h * 0.08f;
-        c.drawOval(sunX - dp(84f), horizon - dp(4f), sunX + dp(84f), horizon + (roadEnd - horizon) * 2f, paint);
-        paint.setShader(null);
-        c.restore();
+        c.drawBitmap(roadBmp, null, roadDst, bmpPaint);
         // Sailboats on the horizon, and the sun glinting on the water.
         for (int i = 0; i < 2; i++) {
             float sx = (float) ((w * (0.35f + i * 0.3f) + sessionSeconds * dp(4f) * (i + 1)) % w);
@@ -2604,58 +2896,71 @@ final class WaveRiderGame extends GameView {
     /** The face: lit glass, contour bands climbing it, streaks streaming toward the curl. */
     private void drawFace(Canvas c, float w, float h, float lipX, float crestY, float troughY,
                           float faceRun, float speed) {
-        // The crest line the surfer rides, from the lip down to the shoulder.
-        crestPath.rewind();
-        // Starts off the right edge so the wide glow strokes have no butt end inside the face.
-        crestPath.moveTo(w + dp(60f), crestY);
-        crestPath.lineTo(lipX, crestY);
-        for (float px = lipX - dp(10f); px >= lipX - faceRun; px -= dp(10f)) {
-            crestPath.lineTo(px, faceY(px, lipX, crestY, troughY, faceRun));
-        }
-        facePath.rewind();
-        facePath.moveTo(lipX + w * 0.3f, crestY);
-        facePath.lineTo(lipX, crestY);
-        for (float px = lipX; px >= lipX - faceRun; px -= dp(10f)) {
-            facePath.lineTo(px, faceY(px, lipX, crestY, troughY, faceRun));
-        }
-        facePath.lineTo(lipX - faceRun, h);
-        facePath.lineTo(w, h);
-        facePath.close();
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
-        paint.setShader(faceGrad);
-        c.drawPath(facePath, paint);
-        paint.setShader(null);
+        // The face itself - fill, backlit glass band, glows and crest highlight - is baked at the
+        // resting crest (bakeScene) and drawn in columns that start just above its edge. A big set
+        // lifts the crest: the face is crest + (trough - crest) x g(x), so a vertical scale about
+        // the trough maps the resting face exactly onto the lifted one.
+        float stretch = (troughY - crestY) / (troughY - faceBaseCrest);
+        int bh = faceBmp.getHeight();
         c.save();
-        c.clipPath(facePath);
-        // Backlit water: the top of the face is thin enough for the low sun to shine through.
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeJoin(Paint.Join.ROUND);
-        for (int k = 0; k < GLASS_W.length; k++) {
-            paint.setStrokeWidth(dp(GLASS_W[k]));
-            paint.setColor(alpha(glassColor, GLASS_A[k]));
-            c.drawPath(crestPath, paint);
+        c.translate(0f, troughY);
+        c.scale(1f, stretch);
+        c.translate(0f, -troughY);
+        for (int i = 0; i <= FACE_COLS + 1; i++) {
+            float top = faceY(cutX[i + 1], lipX, faceBaseCrest, troughY, faceRun) - dp(3f);
+            int row = Math.max(0, Math.min(bh - 1, (int) Math.floor((top - faceT) * faceS)));
+            srcR.set(cutPx[i], row, cutPx[i + 1], bh);
+            dstR.set(cutX[i], faceT + row / faceS, cutX[i + 1], faceT + bh / faceS);
+            c.drawBitmap(faceBmp, srcR, dstR, bmpPaint);
         }
-        paint.setStyle(Paint.Style.FILL);
-        Fx.glow(c, lipX - faceRun * 0.16f, crestY + dp(46f), dp(230f), alpha(glassLight, 0x50));
-        Fx.glow(c, lipX - dp(40f), crestY + dp(20f), dp(110f), 0x44FFE9C0);
+        c.restore();
+        // What moves on the face. None of it needs the face's curved outline as a clip (checked
+        // numerically for every spot and set lift): the bands sit at least 3 px below the crest
+        // line, the streaks, lace and foam 10 px or more; the tip of a glint at the very lip can
+        // reach past it, but only inside the hollow, which is drawn over it at 95%; and the carve
+        // is fitted under it (drawTrail). The face's straight left edge is the only edge they
+        // cross, and a rectangle clip is free.
+        c.save();
+        c.clipRect(lipX - faceRun, crestY, w + backM, h + backM);
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(6f));
-        paint.setColor(alpha(glassLight, 0xA0));
-        c.drawPath(crestPath, paint);
+        paint.setStrokeJoin(Paint.Join.ROUND);   // as before: later strokes inherit it
+        // The crest line this frame, densest at the lip where it bends hardest (within 0.3 px of
+        // the curve; the old 10 dp polyline cut the corner at the lip by 2 px).
+        for (int i = 0; i <= CREST_N; i++) {
+            float px = lipX - faceRun * (float) Math.pow(i / (double) CREST_N, 2.78);
+            crX[i] = px;
+            crY[i] = faceY(px, lipX, crestY, troughY, faceRun);
+        }
         // Contour bands climbing toward the lip: the wave drawing water up into itself. The old
-        // bands crept at 0.16 Hz and 54 alpha - on film they did not move.
+        // bands crept at 0.16 Hz and 54 alpha - on film they did not move. Each band is the crest
+        // line shifted down and back, as straight segments (butt ends meet without overlapping,
+        // so a translucent band shows no beads at the joins).
+        paint.setStrokeCap(Paint.Cap.BUTT);
         float flowSpan = (troughY - crestY) * 0.75f;
         for (int k = 0; k < 7; k++) {
             float f = ((((k - bandPhase) % 7f) + 7f) % 7f) / 7f;     // 0 at the crest .. 1 deep
             float off = dp(16f) + f * flowSpan;
             float a = 100f * (1f - f) * Math.min(1f, f * 6f);
+            int color = alpha(glassLight, a);
+            if ((color >>> 24) == 0) {
+                continue;
+            }
             paint.setStrokeWidth(dp(2f) + (1f - f) * dp(2.5f));
-            paint.setColor(alpha(glassLight, a));
-            c.save();
-            c.translate(-off * 0.3f, off);
-            c.drawPath(crestPath, paint);
-            c.restore();
+            paint.setColor(color);
+            float bx = -off * 0.3f;
+            int n = 0;
+            // Starts off the right edge, as the crest line did.
+            linePts[n++] = w + dp(60f) + bx;
+            linePts[n++] = crestY + off;
+            linePts[n++] = lipX + bx;
+            linePts[n++] = crestY + off;
+            for (int i = 0; i < CREST_N; i++) {
+                linePts[n++] = crX[i] + bx;
+                linePts[n++] = crY[i] + off;
+                linePts[n++] = crX[i + 1] + bx;
+                linePts[n++] = crY[i + 1] + off;
+            }
+            c.drawLines(linePts, 0, n, paint);
         }
         // Streaks streaming along the face toward the curl, at the rower's speed.
         paint.setStrokeCap(Paint.Cap.ROUND);
@@ -2687,24 +2992,35 @@ final class WaveRiderGame extends GameView {
         paint.setStyle(Paint.Style.STROKE);
         // A whole number of turns per wrap of scrollU, so the lace never jumps.
         float laceShift = (float) ((scrollU % 1f) * Math.PI * 6);
+        // The same curve over the same stretch as the old 14 dp polyline, as up to 48 straight
+        // segments with butt ends (it bends a few degrees per joint, so they meet cleanly and the
+        // translucent lace shows no beads).
+        float laceX0 = lipX - faceRun * 0.4f;
+        float laceStep0 = dp(14f);
+        float laceX1 = laceX0 - (float) Math.floor((laceX0 - (lipX - faceRun)) / laceStep0) * laceStep0;
+        int laceSegs = Math.max(1, Math.min(linePts.length / 4,
+                (int) Math.ceil((laceX0 - laceX1) / dp(20f))));
+        float laceStep = (laceX0 - laceX1) / laceSegs;
+        paint.setStrokeCap(Paint.Cap.BUTT);
         for (int k = 0; k < 2; k++) {
-            lacePath.rewind();
-            boolean first = true;
-            for (float px = lipX - faceRun * 0.4f; px >= lipX - faceRun; px -= dp(14f)) {
-                float py = faceY(px, lipX, crestY, troughY, faceRun) + dp(20f + k * 17f)
-                        + (float) Math.sin(px / dp(38f) - laceShift + sessionSeconds * (2.4 + k)
-                        + k * 2.0) * dp(6f);
-                if (first) {
-                    lacePath.moveTo(px, py);
-                    first = false;
-                } else {
-                    lacePath.lineTo(px, py);
-                }
+            int n = 0;
+            float qx = laceX0;
+            float qy = laceY(qx, k, laceShift, lipX, crestY, troughY, faceRun);
+            for (int s = 1; s <= laceSegs; s++) {
+                float px = laceX0 - s * laceStep;
+                float py = laceY(px, k, laceShift, lipX, crestY, troughY, faceRun);
+                linePts[n++] = qx;
+                linePts[n++] = qy;
+                linePts[n++] = px;
+                linePts[n++] = py;
+                qx = px;
+                qy = py;
             }
             paint.setStrokeWidth(dp(k == 0 ? 3.6f : 2.4f));
             paint.setColor(k == 0 ? 0x78FFFFFF : 0x48FFFFFF);
-            c.drawPath(lacePath, paint);
+            c.drawLines(linePts, 0, n, paint);
         }
+        paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStyle(Paint.Style.FILL);
         for (int i = 0; i < 16; i++) {
             float u = (i * 0.061f + scrollU * 0.7f) % 1f;
@@ -2739,18 +3055,53 @@ final class WaveRiderGame extends GameView {
                 float age = 1f - k / (float) TRAIL;
                 float y0 = faceY(x0, lipX, crestY, troughY, faceRun) + trailDy[i];
                 float y1 = faceY(x1, lipX, crestY, troughY, faceRun) + trailDy[j];
+                float width;
                 if (pass == 0) {
-                    paint.setStrokeWidth(dp(20f) * age + dp(3f));
+                    width = dp(20f) * age + dp(3f);
                     paint.setColor(alpha(0xFFFFFF, 0x48 * age));
                 } else {
-                    paint.setStrokeWidth(dp(5f) * age + dp(1f));
+                    width = dp(5f) * age + dp(1f);
                     paint.setColor(alpha(0xFFFFFF, 0xC8 * age));
                 }
+                // The face's outline used to clip the wide soft pass where it reached above the
+                // crest line. Instead, a line that would reach past the edge is narrowed to end
+                // at it and moved down so its lower side stays where it was: the same band.
+                float sx = x1 - x0;
+                float sy = y1 - y0;
+                float sl = (float) Math.sqrt(sx * sx + sy * sy);
+                if (sl > 0.01f) {
+                    float room = Math.min(trailDy[i], trailDy[j]) * Math.abs(sx) / sl - dp(0.5f);
+                    float half = width * 0.5f;
+                    if (half > room) {
+                        float top = Math.max(0f, room);
+                        float shift = (half - top) * 0.5f;
+                        width = half + top;
+                        float nx = -sy / sl;
+                        float ny = sx / sl;
+                        if (ny < 0f) {                  // the normal pointing down into the face
+                            nx = -nx;
+                            ny = -ny;
+                        }
+                        x0 += nx * shift;
+                        y0 += ny * shift;
+                        x1 += nx * shift;
+                        y1 += ny * shift;
+                    }
+                }
+                paint.setStrokeWidth(width);
                 c.drawLine(x0, y0, x1, y1, paint);
             }
         }
         paint.setStrokeCap(Paint.Cap.BUTT);
         paint.setStyle(Paint.Style.FILL);
+    }
+
+    /** One line of the foam lace at {@code px}: under the crest line, rippling as it flows. */
+    private float laceY(float px, int k, float laceShift, float lipX, float crestY, float troughY,
+                        float faceRun) {
+        return faceY(px, lipX, crestY, troughY, faceRun) + dp(20f + k * 17f)
+                + (float) Math.sin(px / dp(38f) - laceShift + sessionSeconds * (2.4 + k)
+                + k * 2.0) * dp(6f);
     }
 
     /**
@@ -2841,9 +3192,6 @@ final class WaveRiderGame extends GameView {
         rimPath.rewind();
         rimPath.moveTo(lipX, crestY);
         rimPath.cubicTo(lc1x, lc1y, lc2x, lc2y, lEx, lEy);
-        innerPath.rewind();
-        innerPath.moveTo(lEpx, lEpy);
-        innerPath.cubicTo(lc3x, lc3y, lc4x, lc4y, lipX, crestY);
         lipPath.rewind();
         lipPath.moveTo(lipX + dp(2f), crestY + dp(30f));
         lipPath.lineTo(lipX, crestY);
@@ -2851,12 +3199,48 @@ final class WaveRiderGame extends GameView {
         lipPath.lineTo(lEpx, lEpy);
         lipPath.cubicTo(lc3x, lc3y, lc4x, lc4y, lipX - dp(4f), crestY + dp(30f));
         lipPath.close();
+        // The hollow: down the face from the lip's root to under the lip's end, then back up the
+        // lip's underside. The face curve is four quadratics (within 0.3 px of it, where the old
+        // 10 dp polyline was 2 px off at the lip), so the outline is 8 path verbs - few enough for
+        // the GPU to tessellate it itself, where the polyline was a CPU mask every frame.
         cavityPath.rewind();
         cavityPath.moveTo(lipX, crestY);
-        for (float px = lipX - dp(10f); px > lEpx; px -= dp(10f)) {
-            cavityPath.lineTo(px, faceY(px, lipX, crestY, troughY, faceRun));
+        float cu = lipX - lEpx;
+        float cy = faceY(lEpx, lipX, crestY, troughY, faceRun) - crestY;
+        if (cu > 1f) {
+            // Along the face, u = cu s^(1/0.72) back from the lip and y = cy s down from the
+            // crest; pieces at s = (j/4)^2, each control point where the end tangents cross.
+            float q = 1f / 0.72f;
+            float ax = lipX;
+            float ay = crestY;
+            float adx = 0f;                       // tangent d/ds at s = 0: straight down
+            float ady = cy;
+            for (int j = 1; j <= 4; j++) {
+                float sb = (j / 4f) * (j / 4f);
+                float bx = lipX - cu * (float) Math.pow(sb, q);
+                float by = crestY + cy * sb;
+                float bdx = -cu * q * (float) Math.pow(sb, q - 1f);
+                float bdy = cy;
+                float det = adx * bdy - ady * bdx;
+                float kx;
+                float ky;
+                if (Math.abs(det) < 1e-6f) {
+                    kx = (ax + bx) * 0.5f;
+                    ky = (ay + by) * 0.5f;
+                } else {
+                    float t = ((bx - ax) * bdy - (by - ay) * bdx) / det;
+                    kx = ax + adx * t;
+                    ky = ay + ady * t;
+                }
+                cavityPath.quadTo(kx, ky, bx, by);
+                ax = bx;
+                ay = by;
+                adx = bdx;
+                ady = bdy;
+            }
+        } else {
+            cavityPath.lineTo(lEpx, crestY + cy);
         }
-        cavityPath.lineTo(lEpx, faceY(lEpx, lipX, crestY, troughY, faceRun));
         cavityPath.lineTo(lEpx, lEpy);
         cavityPath.cubicTo(lc3x, lc3y, lc4x, lc4y, lipX, crestY);
         cavityPath.close();
@@ -2868,41 +3252,378 @@ final class WaveRiderGame extends GameView {
     }
 
     /** The hollow under the lip: dark in the throat, lit through the curtain, its wall spinning. */
-    private void drawCavity(Canvas c, float lipX, float crestY, float open) {
+    private void drawCavity(Canvas c, float lipX, float crestY, float troughY, float faceRun,
+                            float open) {
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(alpha(cavityColor, 0xF2));
         c.drawPath(cavityPath, paint);
-        c.save();
-        c.clipPath(cavityPath);
-        Fx.glow(c, lEx + dp(70f), lEy - dp(60f) - open * dp(90f), dp(200f), alpha(glassColor, 0x88));
-        Fx.glow(c, lipX - lipT * 0.45f, crestY - lipH * 0.3f, dp(130f), alpha(glassColor, 0x44));
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeCap(Paint.Cap.ROUND);
+        // Everything below used to sit under clipPath(cavityPath), a CPU mask per draw. The two
+        // glows now fill the hollow as radial gradients (Fx.glow's own ramp), and the wall and
+        // the shafts are trimmed to the hollow, which is convex, by testing points along them.
+        fillGlow(c, cavityPath, cavGlowA, lEx + dp(70f), lEy - dp(60f) - open * dp(90f));
+        fillGlow(c, cavityPath, cavGlowB, lipX - lipT * 0.45f, crestY - lipH * 0.3f);
+        // The wall spinning: copies of the lip's underside sliding down through the hollow, each
+        // drawn as the outline of its round-capped stroke (8 verbs, which the GPU tessellates).
         float spin = (float) ((sessionSeconds * (0.9 + open * 0.9)) % 1.0);
-        paint.setStrokeWidth(dp(3f) + open * dp(2f));
+        float hw = (dp(3f) + open * dp(2f)) * 0.5f;
         for (int k = 0; k < 5; k++) {
             float f = (k + spin) / 5f;
-            paint.setColor(alpha(glassLight, (60 + 50 * open) * (1f - f) * Math.min(1f, f * 4f)));
-            c.save();
-            c.translate(-f * dp(14f) * (1f - open) + f * dp(30f) * open,
-                    dp(10f) + f * dp(120f) * (0.4f + open));
-            c.drawPath(innerPath, paint);
-            c.restore();
+            int color = alpha(glassLight, (60 + 50 * open) * (1f - f) * Math.min(1f, f * 4f));
+            if ((color >>> 24) == 0) {
+                continue;
+            }
+            float tx = -f * dp(14f) * (1f - open) + f * dp(30f) * open;
+            float ty = dp(10f) + f * dp(120f) * (0.4f + open);
+            setCubic(cubS, lEpx + tx, lEpy + ty, lc3x + tx, lc3y + ty, lc4x + tx, lc4y + ty,
+                    lipX + tx, crestY + ty);
+            // Kept a half-width clear of the wall (the open sea is beyond it); across the face and
+            // under the lip the cap's overshoot lands on water of nearly its own colour.
+            if (!trimToHollow(cubS, hw, lipX, crestY, troughY, faceRun)) {
+                continue;
+            }
+            subCubic(cubS, trimT0, trimT1, cubC);
+            cubicOutline(strokeOutline, cubC, hw, 0.5f);
+            paint.setColor(color);
+            c.drawPath(strokeOutline, paint);
         }
         if (open > 0.05f) {
             // Shafts of light slanting in through the thin curtain, flickering as it pours.
+            paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeCap(Paint.Cap.BUTT);
             for (int k = 0; k < 3; k++) {
                 float flick = 0.6f + 0.4f * (float) Math.sin(sessionSeconds * (2.3 + k) + k * 2.0);
+                float x0 = lEx + dp(20f) + k * dp(44f);
+                float y0 = lEy - dp(260f);
+                float x1 = x0 + dp(240f);
+                float y1 = lEy + dp(40f);
+                setCubic(cubS, x0, y0, x0 + (x1 - x0) / 3f, y0 + (y1 - y0) / 3f,
+                        x1 - (x1 - x0) / 3f, y1 - (y1 - y0) / 3f, x1, y1);
+                if (!trimToHollow(cubS, 0f, lipX, crestY, troughY, faceRun)) {
+                    continue;
+                }
                 paint.setStrokeWidth(dp(26f) - k * dp(6f));
                 paint.setColor(alpha(glassLight, 0x30 * open * flick));
-                float x0 = lEx + dp(20f) + k * dp(44f);
-                c.drawLine(x0, lEy - dp(260f), x0 + dp(240f), lEy + dp(40f), paint);
+                c.drawLine(x0 + (x1 - x0) * trimT0, y0 + (y1 - y0) * trimT0,
+                        x0 + (x1 - x0) * trimT1, y0 + (y1 - y0) * trimT1, paint);
             }
         }
         paint.setStrokeCap(Paint.Cap.BUTT);
         paint.setStyle(Paint.Style.FILL);
+    }
+
+    /* ---------- 3.29: trimming and outlining strokes without the path stroker ---------- */
+
+    /**
+     * Fills {@code p} with a radial gradient centred at (cx, cy): the path is moved to the
+     * gradient's origin and the canvas back, so one cached shader serves any centre.
+     */
+    private void fillGlow(Canvas c, Path p, Shader glow, float cx, float cy) {
+        p.offset(-cx, -cy);
+        c.save();
+        c.translate(cx, cy);
+        shaderPaint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
+        shaderPaint.setShader(glow);
+        c.drawPath(p, shaderPaint);
         c.restore();
+        p.offset(cx, cy);
+    }
+
+    private static void setCubic(float[] p, float x0, float y0, float x1, float y1, float x2,
+                                 float y2, float x3, float y3) {
+        p[0] = x0;
+        p[1] = y0;
+        p[2] = x1;
+        p[3] = y1;
+        p[4] = x2;
+        p[5] = y2;
+        p[6] = x3;
+        p[7] = y3;
+    }
+
+    /**
+     * Trims the curve {@code p} to the part inside the hollow under the lip - right of its wall
+     * (by {@code wallInset}), above the face and below the lip's underside - which is what
+     * clipPath(cavityPath) used to do. The hollow is convex, so that part is a single run: found
+     * on 25 samples, its ends refined by bisection. Sets trimT0/trimT1; false if nothing is inside.
+     */
+    private boolean trimToHollow(float[] p, float wallInset, float lipX, float crestY,
+                                 float troughY, float faceRun) {
+        final int n = 24;
+        int first = -1;
+        int last = -1;
+        for (int i = 0; i <= n; i++) {
+            if (inHollow(p, i / (float) n, wallInset, lipX, crestY, troughY, faceRun)) {
+                if (first < 0) {
+                    first = i;
+                }
+                last = i;
+            } else if (first >= 0) {
+                break;
+            }
+        }
+        if (first < 0) {
+            return false;
+        }
+        float t0 = first / (float) n;
+        if (first > 0) {
+            float lo = (first - 1) / (float) n;
+            for (int it = 0; it < 6; it++) {
+                float mid = (lo + t0) * 0.5f;
+                if (inHollow(p, mid, wallInset, lipX, crestY, troughY, faceRun)) {
+                    t0 = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+        }
+        float t1 = last / (float) n;
+        if (last < n) {
+            float hi = (last + 1) / (float) n;
+            for (int it = 0; it < 6; it++) {
+                float mid = (t1 + hi) * 0.5f;
+                if (inHollow(p, mid, wallInset, lipX, crestY, troughY, faceRun)) {
+                    t1 = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+        }
+        if (t1 - t0 < 1e-3f) {
+            return false;
+        }
+        trimT0 = t0;
+        trimT1 = t1;
+        return true;
+    }
+
+    /** Whether the point at {@code t} on the curve {@code p} is inside the hollow. */
+    private boolean inHollow(float[] p, float t, float wallInset, float lipX, float crestY,
+                             float troughY, float faceRun) {
+        float u = 1f - t;
+        float b0 = u * u * u;
+        float b1 = 3f * u * u * t;
+        float b2 = 3f * u * t * t;
+        float b3 = t * t * t;
+        float x = b0 * p[0] + b1 * p[2] + b2 * p[4] + b3 * p[6];
+        float y = b0 * p[1] + b1 * p[3] + b2 * p[5] + b3 * p[7];
+        if (x < lEpx + wallInset || x > lipX || y > faceY(x, lipX, crestY, troughY, faceRun)) {
+            return false;
+        }
+        // Below the lip's underside E' -> c3 -> c4 -> root, whose x rises all the way along it
+        // (the throw is never under 0.1 w), so it is found by bisection on x.
+        float lo = 0f;
+        float hi = 1f;
+        for (int it = 0; it < 12; it++) {
+            float m = (lo + hi) * 0.5f;
+            float mu = 1f - m;
+            float mx = mu * mu * mu * lEpx + 3f * mu * mu * m * lc3x + 3f * mu * m * m * lc4x
+                    + m * m * m * lipX;
+            if (mx < x) {
+                lo = m;
+            } else {
+                hi = m;
+            }
+        }
+        float m = (lo + hi) * 0.5f;
+        float mu = 1f - m;
+        float archY = mu * mu * mu * lEpy + 3f * mu * mu * m * lc3y + 3f * mu * m * m * lc4y
+                + m * m * m * crestY;
+        return y >= archY;
+    }
+
+    /** de Casteljau split of {@code p} at t; either half may be null. Safe if p is an output. */
+    private static void splitCubic(float[] p, float t, float[] left, float[] right) {
+        for (int k = 0; k < 2; k++) {
+            float p0 = p[k];
+            float p1 = p[2 + k];
+            float p2 = p[4 + k];
+            float p3 = p[6 + k];
+            float a = p0 + (p1 - p0) * t;
+            float b = p1 + (p2 - p1) * t;
+            float cc = p2 + (p3 - p2) * t;
+            float d = a + (b - a) * t;
+            float e = b + (cc - b) * t;
+            float f = d + (e - d) * t;
+            if (left != null) {
+                left[k] = p0;
+                left[2 + k] = a;
+                left[4 + k] = d;
+                left[6 + k] = f;
+            }
+            if (right != null) {
+                right[k] = f;
+                right[2 + k] = e;
+                right[4 + k] = cc;
+                right[6 + k] = p3;
+            }
+        }
+    }
+
+    /** The piece of {@code p} between t0 and t1, into {@code out} (not p). */
+    private void subCubic(float[] p, float t0, float t1, float[] out) {
+        if (t1 >= 1f) {
+            System.arraycopy(p, 0, out, 0, 8);
+        } else {
+            splitCubic(p, t1, out, null);
+        }
+        if (t0 > 0f && t1 > 0f) {
+            splitCubic(out, t0 / Math.min(1f, t1), null, out);
+        }
+    }
+
+    /** The end tangents of the last cubic offset (unit vectors, start and end). */
+    private float offT0x;
+    private float offT0y;
+    private float offT3x;
+    private float offT3y;
+    private static final float[] OFF_T = {0.2f, 0.35f, 0.5f, 0.65f, 0.8f};
+
+    /**
+     * {@code p} offset sideways by {@code d}, as one cubic: the ends and their tangents exact,
+     * the two handle lengths fitted by least squares to five points of the true offset. For the
+     * lip's curves, split once, it is within 0.6 px at 6 px (checked numerically).
+     */
+    private void offsetCubic(float[] p, float d, float[] out) {
+        float t0x = p[2] - p[0];
+        float t0y = p[3] - p[1];
+        if (t0x * t0x + t0y * t0y < 1e-4f) {
+            t0x = p[4] - p[0];
+            t0y = p[5] - p[1];
+        }
+        if (t0x * t0x + t0y * t0y < 1e-4f) {
+            t0x = p[6] - p[0];
+            t0y = p[7] - p[1];
+        }
+        float l0 = (float) Math.sqrt(t0x * t0x + t0y * t0y);
+        if (l0 < 1e-6f) {
+            t0x = 1f;
+            t0y = 0f;
+        } else {
+            t0x /= l0;
+            t0y /= l0;
+        }
+        float t3x = p[6] - p[4];
+        float t3y = p[7] - p[5];
+        if (t3x * t3x + t3y * t3y < 1e-4f) {
+            t3x = p[6] - p[2];
+            t3y = p[7] - p[3];
+        }
+        if (t3x * t3x + t3y * t3y < 1e-4f) {
+            t3x = p[6] - p[0];
+            t3y = p[7] - p[1];
+        }
+        float l3 = (float) Math.sqrt(t3x * t3x + t3y * t3y);
+        if (l3 < 1e-6f) {
+            t3x = t0x;
+            t3y = t0y;
+        } else {
+            t3x /= l3;
+            t3y /= l3;
+        }
+        offT0x = t0x;
+        offT0y = t0y;
+        offT3x = t3x;
+        offT3y = t3y;
+        // The offset side is the normal (-ty, tx), scaled by d.
+        float q0x = p[0] - d * t0y;
+        float q0y = p[1] + d * t0x;
+        float q3x = p[6] - d * t3y;
+        float q3y = p[7] + d * t3x;
+        float s11 = 0f;
+        float s12 = 0f;
+        float s22 = 0f;
+        float r1 = 0f;
+        float r2 = 0f;
+        for (float t : OFF_T) {
+            float u = 1f - t;
+            float b0 = u * u * u;
+            float b1 = 3f * u * u * t;
+            float b2 = 3f * u * t * t;
+            float b3 = t * t * t;
+            float dx = 3f * (u * u * (p[2] - p[0]) + 2f * u * t * (p[4] - p[2]) + t * t * (p[6] - p[4]));
+            float dy = 3f * (u * u * (p[3] - p[1]) + 2f * u * t * (p[5] - p[3]) + t * t * (p[7] - p[5]));
+            float dl = (float) Math.sqrt(dx * dx + dy * dy);
+            if (dl < 1e-6f) {
+                continue;
+            }
+            float ox = b0 * p[0] + b1 * p[2] + b2 * p[4] + b3 * p[6] - d * dy / dl;
+            float oy = b0 * p[1] + b1 * p[3] + b2 * p[5] + b3 * p[7] + d * dx / dl;
+            float rx = ox - ((b0 + b1) * q0x + (b2 + b3) * q3x);
+            float ry = oy - ((b0 + b1) * q0y + (b2 + b3) * q3y);
+            float cax = b1 * t0x;
+            float cay = b1 * t0y;
+            float cbx = -b2 * t3x;
+            float cby = -b2 * t3y;
+            s11 += cax * cax + cay * cay;
+            s12 += cax * cbx + cay * cby;
+            s22 += cbx * cbx + cby * cby;
+            r1 += cax * rx + cay * ry;
+            r2 += cbx * rx + cby * ry;
+        }
+        float det = s11 * s22 - s12 * s12;
+        float chord = (float) Math.sqrt((q3x - q0x) * (q3x - q0x) + (q3y - q0y) * (q3y - q0y));
+        float a = -1f;
+        float b = -1f;
+        if (Math.abs(det) > 1e-4f * s11 * s22) {
+            a = (r1 * s22 - r2 * s12) / det;
+            b = (s11 * r2 - s12 * r1) / det;
+        }
+        if (!(a >= 0f && b >= 0f && a <= 3f * chord + 1f && b <= 3f * chord + 1f)) {
+            // Parallel end tangents (or a degenerate fit): keep the original handle lengths.
+            a = (float) Math.hypot(p[2] - p[0], p[3] - p[1]);
+            b = (float) Math.hypot(p[6] - p[4], p[7] - p[5]);
+        }
+        out[0] = q0x;
+        out[1] = q0y;
+        out[2] = q0x + a * t0x;
+        out[3] = q0y + a * t0y;
+        out[4] = q3x - b * t3x;
+        out[5] = q3y - b * t3y;
+        out[6] = q3x;
+        out[7] = q3y;
+    }
+
+    /**
+     * The outline of a round-capped stroke of {@code p}, {@code hw} each side, as a closed path
+     * to fill: the two offset sides (split once at {@code split}, or not when it is 0) and a
+     * half-circle cap at each end, one cubic each. 8 verbs split, 6 not - shapes the GPU
+     * tessellates itself, where the stroker's own outline of a curve runs to dozens of verbs and
+     * is rasterised on the CPU. It is one closed shape, so a translucent stroke still blends
+     * once, as the stroker's outline did.
+     */
+    private void cubicOutline(Path out, float[] p, float hw, float split) {
+        boolean two = split > 0f && split < 1f;
+        if (two) {
+            splitCubic(p, split, cubA, cubB);
+        } else {
+            System.arraycopy(p, 0, cubA, 0, 8);
+        }
+        float k = hw * (4f / 3f);
+        out.rewind();
+        offsetCubic(cubA, hw, offQ);
+        float sx = offQ[0];
+        float sy = offQ[1];
+        out.moveTo(sx, sy);
+        out.cubicTo(offQ[2], offQ[3], offQ[4], offQ[5], offQ[6], offQ[7]);
+        float[] end = cubA;
+        if (two) {
+            offsetCubic(cubB, hw, offQ);
+            out.cubicTo(offQ[2], offQ[3], offQ[4], offQ[5], offQ[6], offQ[7]);
+            end = cubB;
+        }
+        float ex = offQ[6];
+        float ey = offQ[7];
+        offsetCubic(end, -hw, offR);
+        out.cubicTo(ex + offT3x * k, ey + offT3y * k, offR[6] + offT3x * k, offR[7] + offT3y * k,
+                offR[6], offR[7]);
+        out.cubicTo(offR[4], offR[5], offR[2], offR[3], offR[0], offR[1]);
+        if (two) {
+            offsetCubic(cubA, -hw, offR);
+            out.cubicTo(offR[4], offR[5], offR[2], offR[3], offR[0], offR[1]);
+        }
+        out.cubicTo(offR[0] - offT0x * k, offR[1] - offT0y * k, sx - offT0x * k, sy - offT0y * k,
+                sx, sy);
+        out.close();
     }
 
     /** The lip itself, over the rider: glass lit from behind, water racing over it, spray off it. */
@@ -2924,37 +3645,59 @@ final class WaveRiderGame extends GameView {
             c.drawPath(lipPath, paint);
         }
         paint.setShader(null);
-        c.save();
-        c.clipPath(lipPath);
-        Fx.glow(c, lipX - lipT * 0.3f, crestY - lift - lipH * 0.8f, dp(90f), 0x66FFE9C0);
-        c.restore();
+        // The glow inside the lip: a radial gradient filling it (it was a glow under a clipPath).
+        fillGlow(c, lipPath, lipGlowGrad, lipX - lipT * 0.3f, crestY - lift - lipH * 0.8f);
         c.restore();
         lipPath.offset(0f, lift);
-        // Feathering foam along the leading edge.
-        paint.setStyle(Paint.Style.STROKE);
+        // Feathering foam along the leading edge: the rim's two strokes as filled outlines of
+        // them (8 verbs each, where the stroker's outline was a CPU mask the size of the curl).
+        paint.setStyle(Paint.Style.FILL);
         paint.setStrokeCap(Paint.Cap.ROUND);
-        paint.setStrokeJoin(Paint.Join.ROUND);
-        paint.setStrokeWidth(dp(12f));
+        paint.setStrokeJoin(Paint.Join.ROUND);   // as before: later strokes inherit it
+        setCubic(cubS, lipX, crestY, lc1x, lc1y, lc2x, lc2y, lEx, lEy);
+        cubicOutline(rimOutline, cubS, dp(6f), 0.3f);
         paint.setColor(alpha(glassLight, 0x70));
-        c.drawPath(rimPath, paint);
-        paint.setStrokeWidth(dp(4.5f));
+        c.drawPath(rimOutline, paint);
+        cubicOutline(rimOutline, cubS, dp(2.25f), 0.3f);
         paint.setColor(0xE8FFFFFF);
-        c.drawPath(rimPath, paint);
+        c.drawPath(rimOutline, paint);
         // Water racing up the face and over the lip: bright dashes running the length of the curl.
+        // Each is the rim between two fractions of its length (from a 24-step length table),
+        // outlined like the rim.
         lipMeasure.setPath(rimPath, false);
         float len = lipMeasure.getLength();
         float run = (float) ((sessionSeconds * (0.8 + speed * 0.1)) % 1.0);
-        paint.setStrokeWidth(dp(5f));
+        float tot = 0f;
+        float qx = lipX;
+        float qy = crestY;
+        rimLut[0] = 0f;
+        for (int i = 1; i <= RIM_LUT; i++) {
+            float t = i / (float) RIM_LUT;
+            float u = 1f - t;
+            float ex = u * u * u * cubS[0] + 3f * u * u * t * cubS[2] + 3f * u * t * t * cubS[4]
+                    + t * t * t * cubS[6];
+            float ey = u * u * u * cubS[1] + 3f * u * u * t * cubS[3] + 3f * u * t * t * cubS[5]
+                    + t * t * t * cubS[7];
+            tot += (float) Math.sqrt((ex - qx) * (ex - qx) + (ey - qy) * (ey - qy));
+            rimLut[i] = tot;
+            qx = ex;
+            qy = ey;
+        }
         paint.setColor(0xC8FFFFFF);
         for (int k = 0; k < 5; k++) {
-            float st = ((k / 5f + run) % 1f) * len;
-            segPath.rewind();
-            if (lipMeasure.getSegment(st, Math.min(len, st + len * 0.11f), segPath, true)) {
-                c.save();
-                c.translate(-dp(3f), dp(8f));
-                c.drawPath(segPath, paint);
-                c.restore();
+            float f0 = (k / 5f + run) % 1f;
+            float t0 = rimT(f0 * tot);
+            float t1 = rimT(Math.min(1f, f0 + 0.11f) * tot);
+            if (t1 - t0 < 1e-4f) {
+                continue;
             }
+            subCubic(cubS, t0, t1, cubC);
+            for (int i = 0; i < 8; i += 2) {
+                cubC[i] -= dp(3f);
+                cubC[i + 1] += dp(8f);
+            }
+            cubicOutline(strokeOutline, cubC, dp(2.5f), 0f);
+            c.drawPath(strokeOutline, paint);
         }
         paint.setStrokeCap(Paint.Cap.BUTT);
         paint.setStyle(Paint.Style.FILL);
@@ -3008,6 +3751,18 @@ final class WaveRiderGame extends GameView {
         }
         mist.step(dt, 0f);
         mist.draw(c);
+    }
+
+    /** The parameter on the rim cubic at arc length {@code s}, from the table in drawLip. */
+    private float rimT(float s) {
+        for (int i = 1; i <= RIM_LUT; i++) {
+            if (rimLut[i] >= s) {
+                float seg = rimLut[i] - rimLut[i - 1];
+                float f = seg > 1e-6f ? (s - rimLut[i - 1]) / seg : 0f;
+                return (i - 1 + f) / RIM_LUT;
+            }
+        }
+        return 1f;
     }
 
     /** You: paddling back out, riding, flying, tumbling or sitting up after a kick-out. */

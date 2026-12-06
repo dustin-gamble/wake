@@ -16,6 +16,10 @@ Reading it:
            so it reads ~0-2 ms even when frames are slow. A high render p90 means CPU work in the
            game (allocation, maths, too many calls); high gaps with low render means the draw
            itself is too heavy for the GPU (too many paths, glows, full-screen layers).
+  issue/swap (3.29+, Android FrameMetrics) split that renderer side: issue90 is the render thread
+           turning the frame into GPU commands - big anti-aliased/concave paths are rasterised in
+           software here, so a path-heavy game reads high. swap90 is waiting on the GPU itself -
+           high swap with low issue means fill rate (stacked full-screen layers).
 """
 import json
 import sys
@@ -75,23 +79,28 @@ def main(argv):
         n = sum(r.get("frames", 0) for r in rows)
         return sum(r.get(key, 0) * r.get("frames", 0) for r in rows) / n if n else 0
 
+    def fm(rows, key):
+        have = [r for r in rows if key in r]
+        return ("%5.1f" % wavg(have, key)) if have else "    -"
+
     table = []
     for game, rows in visits.items():
         table.append((
             wavg(rows, "jankPct"), game, len(rows), sum(r.get("frames", 0) for r in rows),
             wavg(rows, "fps"), wavg(rows, "gapP50"), wavg(rows, "gapP90"), wavg(rows, "gapP99"),
             wavg(rows, "renderP50"), wavg(rows, "renderP90"), max(r.get("renderMax", 0) for r in rows),
-            max(r["_at"] for r in rows)[:16], rows[-1]["_version"]))
+            max(r["_at"] for r in rows)[:16], rows[-1]["_version"],
+            fm(rows, "issueP90"), fm(rows, "swapP90")))
     table.sort(reverse=True)
 
-    print("%-20s %6s %7s %5s %6s %6s %6s %6s %7s %7s %6s  %-16s %s" % (
+    print("%-20s %6s %7s %5s %6s %6s %6s %6s %7s %7s %6s %7s %6s  %-16s %s" % (
         "game", "visits", "frames", "fps", "gap50", "gap90", "gap99", "jank%",
-        "rend50", "rend90", "rmax", "last", "version"))
-    for (jank, game, n, frames, fps, g50, g90, g99, r50, r90, rmax, last, ver) in table:
+        "rend50", "rend90", "rmax", "issue90", "swap90", "last", "version"))
+    for (jank, game, n, frames, fps, g50, g90, g99, r50, r90, rmax, last, ver, i90, s90) in table:
         flag = "  <- stutters" if jank >= 10 else ("  <- borderline" if jank >= 5 else "")
-        print("%-20s %6d %7d %5.1f %6.1f %6.1f %6.1f %6.1f %7.1f %7.1f %6d  %-16s %s%s" % (
+        print("%-20s %6d %7d %5.1f %6.1f %6.1f %6.1f %6.1f %7.1f %7.1f %6d %7s %6s  %-16s %s%s" % (
             game.replace("Game", ""), n, frames, fps, g50, g90, g99, jank, r50, r90, rmax,
-            last, ver, flag))
+            i90, s90, last, ver, flag))
 
 
 if __name__ == "__main__":

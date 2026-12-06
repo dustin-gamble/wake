@@ -335,6 +335,9 @@ final class StrokeCoachGame extends GameView {
         super(context);
         this.bests = bests;
         bitmapPaint.setFilterBitmap(false);
+        // render() paints every pixel (the baked backdrop is opaque), so a view background would
+        // only be one more full-screen fill for the GPU.
+        setBackground(null);
         // Heat ramp for the consistency map: navy, blue, teal, then warm at full power.
         int[] stops = {0xFF0B1220, 0xFF26407A, 0xFF6F8CFF, 0xFF35D0BA, 0xFFF0E27A};
         for (int i = 0; i < heat.length; i++) {
@@ -442,6 +445,15 @@ final class StrokeCoachGame extends GameView {
         }
         week[6] += (float) (activeSeconds / 60.0);
         saveWeek();
+        // 3.29: let the baked layers go with the screen; they are rebuilt on the next visit.
+        backdrop = null;
+        backdropCanvas = null;
+        glassBakedCount = -1;
+        for (int i = 0; i < 2; i++) {
+            replayChrome[i].drop();
+            replayReveal[i].drop();
+        }
+        traceLayer.drop();
     }
 
     @Override
@@ -1377,7 +1389,9 @@ final class StrokeCoachGame extends GameView {
     private float hU = 1f;
     private float heroHandleX = Float.NaN;
     private float heroHandleY;
-    private final Path ghostPath = new Path();
+    /** The strap's curve as STRAP_SEG straight lines, x0 y0 x1 y1 each. */
+    private static final int STRAP_SEG = 10;
+    private final float[] strapPts = new float[STRAP_SEG * 4];
     private int celebratedFixes;
 
     // The score flies from the handle to its card when a stroke is scored.
@@ -1655,6 +1669,23 @@ final class StrokeCoachGame extends GameView {
 
     /** Floor, spotlight and the contact shadows that move with the seat. */
     private void drawStage(Canvas c, float l, float r, float figT, float b) {
+        // 3.29: the spotlight, the lit floor and the machine's shadow never move: baked into the
+        // backdrop straight after the hero panel, which is where they were drawn before.
+        if (!inBackdrop(BAKE_STAGE, l, r, hOx, hOy, hU)) {
+            drawStageStatic(c, l, r);
+        }
+        float floorY = sy(0f);
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        // The seat's shadow slides with it.
+        paint.setColor(0x40000000);
+        float hx = you[HIP_X];
+        ovalRect.set(sx(hx - 22f), floorY - hU * 1.2f, sx(hx + 22f), floorY + hU * 3f);
+        c.drawOval(ovalRect, paint);
+    }
+
+    /** The stage's fixed part: spotlight, floor strip and the machine's contact shadow. */
+    private void drawStageStatic(Canvas c, float l, float r) {
         float floorY = sy(0f);
         Fx.glow(c, sx(30f), sy(70f), hU * 120f, 0x1435D0BA);
         // Floor: a lit strip fading away from the machine.
@@ -1668,11 +1699,6 @@ final class StrokeCoachGame extends GameView {
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(0x30000000);
         ovalRect.set(sx(-120f), floorY - hU * 1.5f, sx(138f), floorY + hU * 4f);
-        c.drawOval(ovalRect, paint);
-        // The seat's shadow slides with it.
-        paint.setColor(0x40000000);
-        float hx = you[HIP_X];
-        ovalRect.set(sx(hx - 22f), floorY - hU * 1.2f, sx(hx + 22f), floorY + hU * 3f);
         c.drawOval(ovalRect, paint);
     }
 
@@ -1819,20 +1845,17 @@ final class StrokeCoachGame extends GameView {
             float extra = pass == 0 ? u * 3f : 0f;
             paint.setColor(pass == 0 ? GHOST_RIM : GHOST_FILL);
             paint.setStyle(Paint.Style.STROKE);
-            ghostPath.rewind();
-            ghostPath.moveTo(sx(g[HIP_X]), sy(g[HIP_Yi]));
-            ghostPath.lineTo(sx(g[KNEE_X]), sy(g[KNEE_Y]));
-            ghostPath.lineTo(sx(ANKLE_X), sy(ANKLE_Y));
+            // 3.29: each limb as two round-capped lines rather than one round-joined polyline.
+            // Opaque, so the result is the same shape - but each line is a convex shape the GPU
+            // draws directly, where the polyline went through a software mask every frame.
             paint.setStrokeWidth(u * 9f + extra);
-            c.drawPath(ghostPath, paint);
+            c.drawLine(sx(g[HIP_X]), sy(g[HIP_Yi]), sx(g[KNEE_X]), sy(g[KNEE_Y]), paint);
+            c.drawLine(sx(g[KNEE_X]), sy(g[KNEE_Y]), sx(ANKLE_X), sy(ANKLE_Y), paint);
             paint.setStrokeWidth(u * 14f + extra);
             c.drawLine(sx(g[HIP_X]), sy(g[HIP_Yi]), sx(g[SH_X]), sy(g[SH_Y]), paint);
-            ghostPath.rewind();
-            ghostPath.moveTo(sx(g[SH_X]), sy(g[SH_Y]));
-            ghostPath.lineTo(sx(g[EL_X]), sy(g[EL_Y]));
-            ghostPath.lineTo(sx(g[HD_X]), sy(g[HD_Y]));
             paint.setStrokeWidth(u * 6f + extra);
-            c.drawPath(ghostPath, paint);
+            c.drawLine(sx(g[SH_X]), sy(g[SH_Y]), sx(g[EL_X]), sy(g[EL_Y]), paint);
+            c.drawLine(sx(g[EL_X]), sy(g[EL_Y]), sx(g[HD_X]), sy(g[HD_Y]), paint);
             paint.setStyle(Paint.Style.FILL);
             c.drawCircle(sx(g[HEAD_X]), sy(g[HEAD_Y]), u * 10f + extra / 2f, paint);
         }
@@ -1943,22 +1966,38 @@ final class StrokeCoachGame extends GameView {
         float pyS = sy(PULLEY_Y);
         float midX = (pxS + hdX) / 2f;
         float midY = (pyS + hdY) / 2f + slack * u * Math.min(7f, Math.abs(hdX - pxS) / u * 0.06f);
-        path.rewind();
-        path.moveTo(pxS, pyS);
-        path.quadTo(midX, midY, hdX, hdY);
+        // 3.29: the same quadratic curve as ten short straight lines. Each line is a convex shape
+        // the GPU draws directly, where the stroked curve went through a software mask, three
+        // times a frame. The opaque passes keep round caps (overlaps are invisible when opaque);
+        // the translucent glow uses butt caps so the joints do not double up into beads.
+        float qx = pxS;
+        float qy = pyS;
+        for (int i = 1, n = 0; i <= STRAP_SEG; i++) {
+            float q = i / (float) STRAP_SEG;
+            float iq = 1f - q;
+            float x = iq * iq * pxS + 2f * iq * q * midX + q * q * hdX;
+            float y = iq * iq * pyS + 2f * iq * q * midY + q * q * hdY;
+            strapPts[n++] = qx;
+            strapPts[n++] = qy;
+            strapPts[n++] = x;
+            strapPts[n++] = y;
+            qx = x;
+            qy = y;
+        }
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeWidth(u * 2.6f);
         paint.setColor(0xFF0A0F18);
-        c.drawPath(path, paint);
+        c.drawLines(strapPts, paint);
         paint.setStrokeWidth(u * 1.5f);
         paint.setColor(mix(0xFF7F8FA6, ACCENT, effort));
-        c.drawPath(path, paint);
+        c.drawLines(strapPts, paint);
         if (effort > 0.05f) {
+            paint.setStrokeCap(Paint.Cap.BUTT);
             paint.setColor(ACCENT);
             paint.setAlpha((int) (70 * effort));
             paint.setStrokeWidth(u * 5f);
-            c.drawPath(path, paint);
+            c.drawLines(strapPts, paint);
             paint.setAlpha(255);
         }
         paint.setStrokeCap(Paint.Cap.BUTT);
@@ -2459,6 +2498,53 @@ final class StrokeCoachGame extends GameView {
      * brighter 1px top edge where the light catches it. Every card on this screen uses it.
      */
     private void glass(Canvas c, float l, float t, float r, float b, float rad) {
+        // 3.29: the panels never move, so they live in the baked backdrop. A panel is drawn live
+        // only when it is not in the bake (first frame, or after a layout change), and then the
+        // backdrop is rebaked at the end of the frame.
+        if (!inBackdrop(BAKE_GLASS, l, t, r, b, rad)) {
+            glassLive(c, l, t, r, b, rad);
+        }
+    }
+
+    private static final int BAKE_GLASS = 0;
+    private static final int BAKE_STAGE = 1;
+
+    /**
+     * Records one static backdrop item, in draw order, and says whether the baked backdrop already
+     * holds it in the same place. When it does not, the caller draws it live this frame and the
+     * backdrop is rebaked from this frame's list.
+     */
+    private boolean inBackdrop(int kind, float a, float b, float cc, float d, float e) {
+        int i = glassNowCount;
+        if (i >= GLASS_MAX) {
+            return false;
+        }
+        int o = i * 6;
+        glassNow[o] = kind;
+        glassNow[o + 1] = a;
+        glassNow[o + 2] = b;
+        glassNow[o + 3] = cc;
+        glassNow[o + 4] = d;
+        glassNow[o + 5] = e;
+        glassNowCount = i + 1;
+        if (backdropValid && i < glassBakedCount) {
+            boolean same = true;
+            for (int k = 0; k < 6; k++) {
+                if (glassBaked[o + k] != glassNow[o + k]) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) {
+                return true;
+            }
+        }
+        glassStale = true;
+        return false;
+    }
+
+    /** {@link #glass}, drawn now: used by the bake, and by the cue card, which slides. */
+    private void glassLive(Canvas c, float l, float t, float r, float b, float rad) {
         paint.setShader(null);
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(0x50000000);
@@ -2606,11 +2692,17 @@ final class StrokeCoachGame extends GameView {
         paint.setShader(null);
         paint.setStyle(Paint.Style.FILL);
         paint.setAlpha(255);
-        // Deep backdrop: a top-lit gradient and two faint pools of light behind the glass panels.
-        c.drawRect(0, 0, w, h, shaded(gradient(GRAD_THREE, 0, 0, 0, h, 0xFF0B1422, 0xFF070D16, 0xFF04080E)));
-        unshade();
-        Fx.glow(c, w * 0.28f, h * 0.10f, w * 0.42f, 0x1035D0BA);
-        Fx.glow(c, w * 0.82f, h * 0.88f, w * 0.36f, 0x106F8CFF);
+        // 3.29: the backdrop, every glass panel and the metric dividers are one baked, opaque
+        // bitmap - one textured quad instead of three full-screen fills and ~35 panel draws.
+        glassNowCount = 0;
+        glassStale = false;
+        backdropValid = backdrop != null && backdropW == (int) w && backdropH == (int) h;
+        if (backdropValid) {
+            c.drawBitmap(backdrop, 0f, 0f, null);
+        } else {
+            drawBackdrop(c, w, h);
+            glassStale = true;
+        }
 
         float pad = dp(20f);
         float gapX = dp(14f);
@@ -2641,13 +2733,9 @@ final class StrokeCoachGame extends GameView {
         refreshMetrics(s);
         float col = (right - rx) / 4f;
         float gy = dp(150f);
-        // Hairline dividers between the metric columns, fading out top and bottom.
-        Shader divider = gradient(GRAD_THREE, 0, gy - dp(22f), 0, gy + dp(74f), 0x00FFFFFF, 0x1CFFFFFF, 0x00FFFFFF);
-        for (int i = 1; i < 4; i++) {
-            float dx = rx + i * col - dp(14f);
-            c.drawRect(dx, gy - dp(22f), dx + dp(1f), gy + dp(74f), shaded(divider));
+        if (!backdropValid) {
+            drawDividers(c, rx, gy, col);
         }
-        unshade();
         metric(c, rx, gy, metricText[0], "SHAPE MATCH");
         metric(c, rx + col, gy, metricText[1], "CONSISTENCY");
         metric(c, rx + 2 * col, gy, metricText[2], "RATIO (AIM 1:2)");
@@ -2714,6 +2802,152 @@ final class StrokeCoachGame extends GameView {
         confetti.draw(c);
         drawScoreFlight(c, dt);
         drawBadgeBanner(c, w, h, dt);
+
+        if (glassStale || glassNowCount != glassBakedCount) {
+            bakeBackdrop(w, h, rx, gy, col);
+        }
+    }
+
+    /* ---------- 3.29 perf: static layers baked once, blitted every frame ---------- */
+
+    /** Bitmaps wider or taller than this are not baked: old mobile GPUs cap textures at 2048. */
+    private static final int BAKE_MAX = 2048;
+    private static final int GLASS_MAX = 16;
+    private final float[] glassNow = new float[GLASS_MAX * 6];
+    private final float[] glassBaked = new float[GLASS_MAX * 6];
+    private int glassNowCount;
+    private int glassBakedCount = -1;
+    private boolean glassStale;
+    private boolean backdropValid;
+    private Bitmap backdrop;
+    private Canvas backdropCanvas;
+    private int backdropW;
+    private int backdropH;
+
+    /** Deep backdrop: a top-lit gradient and two faint pools of light behind the glass panels. */
+    private void drawBackdrop(Canvas c, float w, float h) {
+        c.drawRect(0, 0, w, h, shaded(gradient(GRAD_THREE, 0, 0, 0, h, 0xFF0B1422, 0xFF070D16, 0xFF04080E)));
+        unshade();
+        Fx.glow(c, w * 0.28f, h * 0.10f, w * 0.42f, 0x1035D0BA);
+        Fx.glow(c, w * 0.82f, h * 0.88f, w * 0.36f, 0x106F8CFF);
+    }
+
+    /** Hairline dividers between the metric columns, fading out top and bottom. */
+    private void drawDividers(Canvas c, float rx, float gy, float col) {
+        Shader divider = gradient(GRAD_THREE, 0, gy - dp(22f), 0, gy + dp(74f), 0x00FFFFFF, 0x1CFFFFFF, 0x00FFFFFF);
+        for (int i = 1; i < 4; i++) {
+            float dx = rx + i * col - dp(14f);
+            c.drawRect(dx, gy - dp(22f), dx + dp(1f), gy + dp(74f), shaded(divider));
+        }
+        unshade();
+    }
+
+    /** Bakes the backdrop, this frame's panels and the dividers. Runs on a layout change only. */
+    private void bakeBackdrop(float w, float h, float rx, float gy, float col) {
+        int bw = (int) w;
+        int bh = (int) h;
+        if (bw <= 0 || bh <= 0 || bw > BAKE_MAX || bh > BAKE_MAX) {
+            backdrop = null;
+            backdropCanvas = null;
+            return;
+        }
+        if (backdrop == null || backdrop.getWidth() != bw || backdrop.getHeight() != bh) {
+            backdrop = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+            backdropCanvas = new Canvas(backdrop);
+        }
+        Canvas bc = backdropCanvas;
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setAlpha(255);
+        drawBackdrop(bc, w, h);
+        for (int i = 0; i < glassNowCount; i++) {
+            int o = i * 6;
+            if (glassNow[o] == BAKE_GLASS) {
+                glassLive(bc, glassNow[o + 1], glassNow[o + 2], glassNow[o + 3], glassNow[o + 4], glassNow[o + 5]);
+            } else if (glassNow[o] == BAKE_STAGE) {
+                float ox = hOx;
+                float oy = hOy;
+                float ou = hU;
+                hOx = glassNow[o + 3];
+                hOy = glassNow[o + 4];
+                hU = glassNow[o + 5];
+                drawStageStatic(bc, glassNow[o + 1], glassNow[o + 2]);
+                hOx = ox;
+                hOy = oy;
+                hU = ou;
+            }
+        }
+        drawDividers(bc, rx, gy, col);
+        backdrop.setHasAlpha(false);
+        backdrop.prepareToDraw();
+        System.arraycopy(glassNow, 0, glassBaked, 0, glassNowCount * 6);
+        glassBakedCount = glassNowCount;
+        backdropW = bw;
+        backdropH = bh;
+    }
+
+    /** One bitmap-backed layer: its own canvas, and where it sits on screen in whole pixels. */
+    private static final class Layer {
+        Bitmap bmp;
+        Canvas canvas;
+        int x;
+        int y;
+        long key = Long.MIN_VALUE;
+        Object ref;
+
+        /**
+         * Sizes the layer to cover l..r, t..b, cleared, with its canvas translated into screen
+         * coordinates. Returns null when it cannot be baked (empty, or too big for a texture).
+         */
+        Canvas begin(float l, float t, float r, float b) {
+            int x0 = (int) Math.floor(l);
+            int y0 = (int) Math.floor(t);
+            int bw = (int) Math.ceil(r) - x0;
+            int bh = (int) Math.ceil(b) - y0;
+            if (bw <= 0 || bh <= 0 || bw > BAKE_MAX || bh > BAKE_MAX) {
+                bmp = null;
+                canvas = null;
+                return null;
+            }
+            if (bmp == null || bmp.getWidth() != bw || bmp.getHeight() != bh) {
+                bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+                canvas = new Canvas(bmp);
+            } else {
+                bmp.eraseColor(0);
+            }
+            x = x0;
+            y = y0;
+            canvas.save();
+            canvas.translate(-x0, -y0);
+            return canvas;
+        }
+
+        void end() {
+            canvas.restore();
+            bmp.prepareToDraw();
+        }
+
+        void drop() {
+            bmp = null;
+            canvas = null;
+            key = Long.MIN_VALUE;
+            ref = null;
+        }
+    }
+
+    private static long mixKey(long k, int v) {
+        return k * 1000003L ^ v;
+    }
+
+    private static long mixKey(long k, float v) {
+        return k * 1000003L ^ Float.floatToIntBits(v);
+    }
+
+    private static long mixCurve(long k, float[] curve) {
+        for (float v : curve) {
+            k = k * 31L + Float.floatToIntBits(v);
+        }
+        return k;
     }
 
     /**
@@ -2883,7 +3117,7 @@ final class StrokeCoachGame extends GameView {
         float slide = smooth(cueArrive) * dp(26f);
         c.save();
         c.translate(slide, 0);
-        glass(c, l, t, r, b, dp(14f));
+        glassLive(c, l, t, r, b, dp(14f));
         // The cue's colour washes in from the left edge, stronger once a fault is fixed.
         c.drawRoundRect(l, t, r, b, dp(14f), dp(14f), shaded(gradient(GRAD_TWO, l, 0, l + (r - l) * 0.6f, 0,
                 (color & 0x00FFFFFF) | (fixed ? 0x34000000 : 0x1C000000), color & 0x00FFFFFF, 0)));
@@ -2990,7 +3224,6 @@ final class StrokeCoachGame extends GameView {
         boolean have = isBest ? hasBest : recentCount > 0;
         float[] curve = isBest ? best : recent[0];
         float drive = isBest ? bestDriveSec : lastDriveSec;
-        label(c, isBest ? "YOUR BEST STROKE" : "LATEST STROKE", l + dp(14f), t + dp(22f), 11f, color, Paint.Align.LEFT);
         if (have) {
             if (captionsDirty) {
                 captionsDirty = false;
@@ -3000,6 +3233,113 @@ final class StrokeCoachGame extends GameView {
                         + String.format(Locale.US, "%.2f s", lastDriveSec)
                         + (!Float.isNaN(lastLength) ? "  ·  " + Math.round(lastLength * 100) + " cm" : "");
             }
+        }
+        float cl = l + dp(16f);
+        float cr = r - dp(16f);
+        float ct = t + dp(40f);
+        float cb = b - dp(30f);
+        // 3.29: everything that only changes when a stroke lands is baked - the chart and its
+        // afterglow (chrome), and the whole stroke's fill and glow (reveal), which the playhead
+        // uncovers with a clipRect. Only the playhead, its bead and the clock are drawn live.
+        Layer chrome = replayChrome[isBest ? 0 : 1];
+        Layer reveal = replayReveal[isBest ? 0 : 1];
+        String caption = have ? (isBest ? captionBest : captionLatest) : null;
+        long key = mixKey(mixKey(mixKey(mixKey(isBest ? 1L : 2L, l), t), r), b);
+        key = mixKey(key, have ? 1 : 0);
+        long revealKey = key;
+        if (have) {
+            key = mixCurve(key, curve);
+            revealKey = mixCurve(revealKey, curve);
+            if (!isBest) {
+                int ghosts = Math.min(recentCount, 4);
+                key = mixKey(key, ghosts);
+                for (int k = 1; k < ghosts; k++) {
+                    key = mixCurve(key, recent[k]);
+                }
+                key = mixKey(key, hasBest ? 1 : 0);
+                if (hasBest) {
+                    key = mixCurve(key, best);
+                }
+                key = mixKey(key, hasBestSession ? 1 : 0);
+                if (hasBestSession) {
+                    key = mixCurve(key, bestSessionShape);
+                }
+            }
+        }
+        if (chrome.bmp == null || chrome.key != key || chrome.ref != caption) {
+            Canvas bc = chrome.begin(l, t, r, b);
+            if (bc != null) {
+                replayChrome(bc, l, t, r, b, isBest);
+                chrome.end();
+                chrome.key = key;
+                chrome.ref = caption;
+                restorePaint();
+            }
+        }
+        if (chrome.bmp != null) {
+            c.drawBitmap(chrome.bmp, chrome.x, chrome.y, null);
+        } else {
+            replayChrome(c, l, t, r, b, isBest);
+        }
+        if (!have) {
+            return;
+        }
+        float f = drive > 0 ? clamp01(replayClock / drive) : 1f;
+        float px = cl + (cr - cl) * f;
+        float py = cb - (cb - ct) * sample(curve, f);
+        if (reveal.bmp == null || reveal.key != revealKey) {
+            Canvas bc = reveal.begin(l, t, r, b);
+            if (bc != null) {
+                replayFill(bc, curve, cl, ct, cr, cb, 1f, color);
+                reveal.end();
+                reveal.key = revealKey;
+                restorePaint();
+            }
+        }
+        if (reveal.bmp != null) {
+            c.save();
+            c.clipRect(l, t, px, b);
+            c.drawBitmap(reveal.bmp, reveal.x, reveal.y, null);
+            c.restore();
+        } else {
+            replayFill(c, curve, cl, ct, cr, cb, f, color);
+        }
+        // Playhead: a column of light that fades out at both ends, and a lit bead on the curve.
+        c.drawRect(px - dp(1f), ct, px + dp(1f), cb,
+                shaded(gradient(GRAD_THREE, 0, ct, 0, cb, 0x00E6EDF7, 0x80E6EDF7, 0x10E6EDF7)));
+        unshade();
+        Fx.glow(c, px, py, dp(26f), (color & 0x00FFFFFF) | 0x70000000);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(color);
+        c.drawCircle(px, py, dp(8f), paint);
+        paint.setColor(0xFFE6EDF7);
+        c.drawCircle(px, py, dp(4f), paint);
+        paint.setColor(0xFFFFFFFF);
+        c.drawCircle(px - dp(1.2f), py - dp(1.2f), dp(1.6f), paint);
+        bold(c, centis(Math.min(replayClock, drive)), cr, ct + dp(20f), 16f,
+                f >= 1f ? color : TEXT, Paint.Align.RIGHT);
+    }
+
+    private final Layer[] replayChrome = {new Layer(), new Layer()};
+    private final Layer[] replayReveal = {new Layer(), new Layer()};
+
+    /** Paint back to the state the live draws expect after a bake. */
+    private void restorePaint() {
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setAlpha(255);
+        paint.setStrokeCap(Paint.Cap.BUTT);
+        paint.setStrokeJoin(Paint.Join.ROUND);
+        unshade();
+    }
+
+    /** A replay panel's static part: titles, chart well, grid, earlier strokes and outlines. */
+    private void replayChrome(Canvas c, float l, float t, float r, float b, boolean isBest) {
+        int color = isBest ? BLUE : ACCENT;
+        boolean have = isBest ? hasBest : recentCount > 0;
+        float[] curve = isBest ? best : recent[0];
+        label(c, isBest ? "YOUR BEST STROKE" : "LATEST STROKE", l + dp(14f), t + dp(22f), 11f, color, Paint.Align.LEFT);
+        if (have) {
             label(c, isBest ? captionBest : captionLatest, r - dp(14f), t + dp(22f), 10f, DIM, Paint.Align.RIGHT);
         }
         float cl = l + dp(16f);
@@ -3100,10 +3440,12 @@ final class StrokeCoachGame extends GameView {
         paint.setAlpha(64);
         c.drawPath(path, paint);
         paint.setAlpha(255);
-        float f = drive > 0 ? clamp01(replayClock / drive) : 1f;
+    }
+
+    /** The stroke up to fraction {@code f}: colour pooled under the line, then the glowing line. */
+    private void replayFill(Canvas c, float[] curve, float cl, float ct, float cr, float cb, float f, int color) {
         curvePath(curve, cl, ct, cr, cb, f);
         float px = cl + (cr - cl) * f;
-        float py = cb - (cb - ct) * sample(curve, f);
         path.lineTo(px, cb);
         path.lineTo(cl, cb);
         path.close();
@@ -3113,20 +3455,6 @@ final class StrokeCoachGame extends GameView {
         unshade();
         curvePath(curve, cl, ct, cr, cb, f);
         glowStroke(c, path, color, dp(3.5f));
-        // Playhead: a column of light that fades out at both ends, and a lit bead on the curve.
-        c.drawRect(px - dp(1f), ct, px + dp(1f), cb,
-                shaded(gradient(GRAD_THREE, 0, ct, 0, cb, 0x00E6EDF7, 0x80E6EDF7, 0x10E6EDF7)));
-        unshade();
-        Fx.glow(c, px, py, dp(26f), (color & 0x00FFFFFF) | 0x70000000);
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(color);
-        c.drawCircle(px, py, dp(8f), paint);
-        paint.setColor(0xFFE6EDF7);
-        c.drawCircle(px, py, dp(4f), paint);
-        paint.setColor(0xFFFFFFFF);
-        c.drawCircle(px - dp(1.2f), py - dp(1.2f), dp(1.6f), paint);
-        bold(c, centis(Math.min(replayClock, drive)), cr, ct + dp(20f), 16f,
-                f >= 1f ? color : TEXT, Paint.Align.RIGHT);
     }
 
     private boolean captionsDirty = true;
@@ -3941,6 +4269,42 @@ final class StrokeCoachGame extends GameView {
             traceCount = Math.min(trace.length, traceCount + 1);
         }
         glass(c, l, t, r, b, dp(14f));
+        // 3.29: the trace only moves when a sample lands (20 times a second), so it is baked then
+        // and blitted in between; the frame no longer strokes a 300-point path five times.
+        long key = mixKey(mixKey(mixKey(mixKey(mixKey(mixKey(7L, l), t), r), b), traceHead), traceCount);
+        key = mixKey(key, traceMax);
+        if (traceLayer.bmp == null || traceLayer.key != key) {
+            Canvas bc = traceLayer.begin(l, t, r, b);
+            if (bc != null) {
+                traceBody(bc, l, t, r, b);
+                traceLayer.end();
+                traceLayer.key = key;
+                restorePaint();
+            }
+        }
+        if (traceLayer.bmp != null) {
+            c.drawBitmap(traceLayer.bmp, traceLayer.x, traceLayer.y, null);
+        } else {
+            traceBody(c, l, t, r, b);
+        }
+        if (traceCount < 2 || traceMax <= 1f) {
+            return;
+        }
+        // The pen: where the paddle is right now.
+        float top = t + dp(30f);
+        float bottom = b - dp(14f);
+        float gl = l + dp(14f);
+        float step = (r - l - dp(28f)) / (trace.length - 1f);
+        int last = (traceHead - 1 + trace.length) % trace.length;
+        float headX = gl + (traceCount - 1) * step;
+        float headY = bottom - (bottom - top) * Math.min(1f, trace[last] / traceMax);
+        litDot(c, headX, headY, dp(5f), ACCENT);
+    }
+
+    private final Layer traceLayer = new Layer();
+
+    /** The trace panel without its pen: title, graticule, the filled and glowing paddle line. */
+    private void traceBody(Canvas c, float l, float t, float r, float b) {
         label(c, "PADDLE  ·  LAST 15 SECONDS", l + dp(14f), t + dp(20f), 10f, FAINT, Paint.Align.LEFT);
         float top = t + dp(30f);
         float bottom = b - dp(14f);
@@ -3966,15 +4330,11 @@ final class StrokeCoachGame extends GameView {
         float step = (r - l - dp(28f)) / (trace.length - 1f);
         path.rewind();
         path.moveTo(gl, bottom);
-        float headX = gl;
-        float headY = bottom;
         for (int i = 0; i < traceCount; i++) {
             int idx = (traceHead - traceCount + i + trace.length) % trace.length;
             float x = gl + i * step;
             float y = bottom - (bottom - top) * Math.min(1f, trace[idx] / traceMax);
             path.lineTo(x, y);
-            headX = x;
-            headY = y;
         }
         path.lineTo(gl + (traceCount - 1) * step, bottom);
         path.close();
@@ -3997,8 +4357,6 @@ final class StrokeCoachGame extends GameView {
         c.drawRect(gl - dp(4f), top - dp(4f), gl + fade, bottom + dp(1f),
                 shaded(gradient(GRAD_TWO, gl - dp(4f), 0, gl + fade, 0, 0xF00D1522, 0x000D1522, 0)));
         unshade();
-        // The pen: where the paddle is right now.
-        litDot(c, headX, headY, dp(5f), ACCENT);
     }
 
     // Metric text, rebuilt when a stroke lands rather than formatted every frame.

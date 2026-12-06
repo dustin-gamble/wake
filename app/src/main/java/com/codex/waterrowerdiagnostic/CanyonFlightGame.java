@@ -1,10 +1,13 @@
 package com.codex.waterrowerdiagnostic;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.view.MotionEvent;
 
@@ -175,9 +178,6 @@ final class CanyonFlightGame extends GameView {
 
     /* ---------- 3.25.0 graphics: cached light, rebuilt with the sky ---------- */
 
-    /** Scratch paths, so layered rock is a handful of multi-contour draws and nothing allocates. */
-    private final Path path2 = new Path();
-    private final Path path3 = new Path();
     /** Haze over the far layers, and the lit gradients of each rock layer. */
     private LinearGradient hazeFar;
     private LinearGradient hazeNear;
@@ -360,7 +360,6 @@ final class CanyonFlightGame extends GameView {
     private final Path ridgeBody = new Path();
     private final Path ridgeRim = new Path();
     private final Path ridgeLit = new Path();
-    private final Path crackPath = new Path();
     private final float[] ptX = new float[600];
     private final float[] ptY = new float[600];
     private LinearGradient midLitShader;
@@ -393,6 +392,9 @@ final class CanyonFlightGame extends GameView {
     private float camBase = 1f;
     /** Scenery lift in px (negative is up), from this rower's typical altitude. Drawing only. */
     private float sceneShift;
+    /** The off-screen rival's gap, formatted only when the whole metres change. */
+    private long chevronKey = Long.MIN_VALUE;
+    private String chevronText = "";
     private double tauntSeenUntil = -1;
     private double tauntShownAt = -10;
 
@@ -509,6 +511,8 @@ final class CanyonFlightGame extends GameView {
         nextForkAt = 380f;
         rng.setSeed(77);
         resetMotion();
+        // The corridor and fork tiles are this run's (its profile, its forks): bake them afresh.
+        runGen++;
     }
 
     /* ---------- the canyon's shape ---------- */
@@ -798,7 +802,8 @@ final class CanyonFlightGame extends GameView {
      * {@link Gate#resolvedAt}, which the rules set at the moment they judge the ring.
      */
     private void drawGates(Canvas c, float w, float youX, float ppm, float band, boolean front) {
-        for (Gate g : gates) {
+        for (int gi = 0; gi < gates.size(); gi++) {
+            Gate g = gates.get(gi);
             float gx = youX + (g.at - (float) x) * ppm;
             if (gx < -dp(140f) || gx > w + dp(140f)) {
                 continue;
@@ -897,7 +902,8 @@ final class CanyonFlightGame extends GameView {
      */
     private void drawRingPreview(Canvas c, float w, float youX, float ppm, float band) {
         Gate next = null;
-        for (Gate g : gates) {
+        for (int gi = 0; gi < gates.size(); gi++) {
+            Gate g = gates.get(gi);
             if (!g.resolved && !g.skipped) {
                 next = g;
                 break;
@@ -952,6 +958,8 @@ final class CanyonFlightGame extends GameView {
     /**
      * The narrowing canyon: a rock roof and a rock floor, following {@link #corridor}, jagged by
      * a hash of world position so the rock stays put as you fly past it.
+     * 3.29.0: drawn from world tiles baked by {@link #bakeCorridor} - the same rock, strata and lit
+     * edge the live path drew, without a path or a clip mask to rasterise every frame.
      */
     private void drawCorridor(Canvas c, float w, float h, float youX, float ppm, float dusk) {
         float stepPx = dp(36f);
@@ -959,115 +967,113 @@ final class CanyonFlightGame extends GameView {
         double left = x - youX / ppm - stepM;
         double right = x + (w - youX) / ppm + stepM;
         long k0 = (long) Math.floor(left / stepM);
-        for (int side = 0; side < 2; side++) {
-            path.reset();
-            // Far past the frame: the camera follows the plane up and down, so the rock has to
-            // reach well beyond what the old fixed view showed.
-            float edgeY = side == 0 ? -h * 0.5f : h * 1.5f;
-            path.moveTo(-dp(40f), edgeY);
-            boolean visible = false;
-            for (long k = k0; k * stepM <= right; k++) {
-                double m = k * stepM;
-                corridor(m);
-                float px = youX + (float) (m - x) * ppm;
-                int hash = (int) ((k * 2654435761L) >>> 7) & 7;
-                float jag = hash * dp(2f);
-                float py = side == 0 ? yOf(cCeil) + jag : yOf(cFloor) - jag;
-                if (side == 0 ? py > 0 : py < h) {
-                    visible = true;
-                }
-                path.lineTo(px, py);
-            }
-            path.lineTo(w + dp(40f), edgeY);
-            path.close();
-            if (!visible) {
-                continue;
-            }
-            // The floor is lit from above along its edge; the roof only catches warm light bounced
-            // up off the sunlit floor. Both carry the same level strata as the scenery.
-            drawRockBody(c, w, h, side == 0 ? roofShader : floorShader, side == 0 ? roofRimCol : floorRimCol,
-                    side == 0 ? 0f : h * 0.5f);
+        // The live drawing's own test: a side is drawn once any of its columns is on screen.
+        boolean roof = false;
+        boolean floor = false;
+        for (long k = k0; k * stepM <= right && !(roof && floor); k++) {
+            double m = k * stepM;
+            corridor(m);
+            float jag = ((int) ((k * 2654435761L) >>> 7) & 7) * dp(2f);
+            roof |= yOf(cCeil) + jag > 0;
+            floor |= yOf(cFloor) - jag < h;
+        }
+        double s = x * ppm - youX;
+        if (roof) {
+            drawCorridorSide(c, T_ROOF, s, w, h);
+        }
+        if (floor) {
+            drawCorridorSide(c, T_FLOOR, s, w, h);
         }
     }
 
     /**
-     * Fills {@link #path} as solid rock: a lit gradient, level strata and a lit band just inside
-     * its edge. The edge band is a wide stroke clipped to the rock, so only its inner half shows -
-     * one clip, four draws, no layer.
+     * One side of the corridor from its tiles. Beyond the join line the rock is solid all the way
+     * across, so it is one gradient rect; the tiles carry the jagged edge. Strata are split at the
+     * same line: a plain band on the solid side, the band through the rock's mask on the tile side.
      */
-    private void drawRockBody(Canvas c, float w, float h, LinearGradient body, int rim, float strataFrom) {
+    private void drawCorridorSide(Canvas c, int set, double s, float w, float h) {
+        TileSet ts = tileSets[set];
+        boolean roof = set == T_ROOF;
+        float m = dp(40f);
+        long i0 = (long) Math.floor((s - m) / TILE_W);
+        int n = visibleTiles(set, i0, (long) Math.floor((s + w + m) / TILE_W), 0f);
+        float join = roof ? -Float.MAX_VALUE : Float.MAX_VALUE;
+        for (int k = 0; k < n; k++) {
+            int slot = visSlot[k];
+            if (slot >= 0) {
+                join = roof ? Math.max(join, ts.top[slot]) : Math.min(join, ts.top[slot] + ts.rows[slot]);
+            }
+        }
+        if (join == Float.MAX_VALUE || join == -Float.MAX_VALUE) {
+            return;
+        }
+        // One row into the tiles, where every tile is solid rock: no seam can show at the join.
+        join += roof ? 1f : -1f;
+        LinearGradient body = roof ? roofShader : floorShader;
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
         paint.setShader(body);
-        c.drawPath(path, paint);
-        paint.setShader(null);
-        c.save();
-        c.clipPath(path);
-        for (int j = 0; j < 7; j++) {
-            float sy = strataFrom + h * 0.07f * j + dp(8f);
-            paint.setColor((j & 1) == 0 ? strataDark : strataLight);
-            c.drawRect(-dp(40f), sy, w + dp(40f), sy + dp(5f + (j % 3) * 4f), paint);
+        if (roof) {
+            c.drawRect(-m, -h * 0.5f, w + m, join, paint);
+        } else {
+            c.drawRect(-m, join, w + m, h * 1.5f, paint);
         }
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeJoin(Paint.Join.ROUND);
-        paint.setStrokeWidth(dp(16f));
-        paint.setColor((rim & 0x00FFFFFF) | 0x66000000);
-        c.drawPath(path, paint);
-        paint.setStrokeWidth(dp(5f));
-        paint.setColor(rim);
-        c.drawPath(path, paint);
-        paint.setStrokeJoin(Paint.Join.MITER);
-        paint.setStyle(Paint.Style.FILL);
-        c.restore();
+        paint.setShader(null);
+        bmp.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
+        bmp.setShader(body);
+        drawTiles(c, ts, i0, n, s, 0, -Float.MAX_VALUE, Float.MAX_VALUE);
+        bmp.setShader(null);
+        float from = roof ? 0f : h * 0.5f;
+        for (int j = 0; j < 7; j++) {
+            float sy = from + h * 0.07f * j + dp(8f);
+            float sb = sy + dp(5f + (j % 3) * 4f);
+            int col = (j & 1) == 0 ? strataDark : strataLight;
+            float solidA = roof ? sy : Math.max(sy, join);
+            float solidB = roof ? Math.min(sb, join) : sb;
+            float maskA = roof ? Math.max(sy, join) : sy;
+            float maskB = roof ? sb : Math.min(sb, join);
+            if (solidB > solidA) {
+                paint.setColor(col);
+                boolean whole = solidA == sy && solidB == sb;
+                if (!whole) {
+                    c.save();
+                    c.clipRect(-m, solidA, w + m, solidB);
+                }
+                c.drawRect(-m, sy, w + m, sb, paint);
+                if (!whole) {
+                    c.restore();
+                }
+            }
+            if (maskB > maskA) {
+                c.save();
+                c.clipRect(-m, maskA, w + m, maskB);
+                bmp.setColor(col);
+                drawTiles(c, ts, i0, n, s, 0, maskA, maskB);
+                c.restore();
+            }
+        }
+        bmp.setColor(roof ? roofRimCol : floorRimCol);
+        drawTiles(c, ts, i0, n, s, 1, -Float.MAX_VALUE, Float.MAX_VALUE);
+        prefetch(set, i0 + n, 0);
     }
 
     /** The spire (or the pair of them) that splits a fork, and the road signs at its mouth. */
     private void drawForks(Canvas c, float w, float youX, float ppm, float dusk) {
         double left = x - youX / ppm;
         double right = x + (w - youX) / ppm;
+        boolean any = false;
+        for (int i = 0; i < forks.size() && !any; i++) {
+            Fork f = forks.get(i);
+            any = !(f.end < left || f.start > right + 40);
+        }
+        if (!any) {
+            return;
+        }
+        drawForkTiles(c, w, youX, ppm);
         for (int i = 0; i < forks.size(); i++) {
             Fork f = forks.get(i);
             if (f.end < left || f.start > right + 40) {
                 continue;
-            }
-            // Sample points snapped to a world grid, so the jag pattern stays on the rock instead
-            // of crawling with the camera.
-            double step = 3.0;
-            double a = Math.max(f.start, Math.floor((left - 4) / step) * step);
-            double b = Math.min(f.end, Math.ceil((right + 4) / step) * step);
-            int bands = f.slot ? 2 : 1;
-            for (int band = 0; band < bands && b > a; band++) {
-                path.reset();
-                // Top edge forward, bottom edge back.
-                boolean first = true;
-                for (double m = a; m <= b + 0.001; m += step) {
-                    corridor(m);
-                    if (rockCount <= band) {
-                        continue;
-                    }
-                    int hash = (int) ((Math.round(m / step) * 40503L) >>> 3) & 3;
-                    float px = youX + (float) (m - x) * ppm;
-                    float py = yOf(rockHi[band]) - hash * dp(2f);
-                    if (first) {
-                        path.moveTo(px, py);
-                        first = false;
-                    } else {
-                        path.lineTo(px, py);
-                    }
-                }
-                if (first) {
-                    continue;
-                }
-                for (double m = b; m >= a - 0.001; m -= step) {
-                    corridor(m);
-                    if (rockCount <= band) {
-                        continue;
-                    }
-                    int hash = (int) ((Math.round(m / step) * 7919L) >>> 3) & 3;
-                    path.lineTo(youX + (float) (m - x) * ppm, yOf(rockLo[band]) + hash * dp(2f));
-                }
-                path.close();
-                drawRockBody(c, w, getHeight(), floorShader, floorRimCol, skyTopY);
             }
             if (f.chosen < 0) {
                 // Signs at the fork mouth, one per road.
@@ -1086,6 +1092,36 @@ final class CanyonFlightGame extends GameView {
                     c.drawCircle(sx, yOf((rockLo[0] + rockHi[0]) / 2f), dp(4f), paint);
                 }
             }
+        }
+    }
+
+    /** The fork spires from their tiles: the floor's lit rock, its strata and its lit edge. */
+    private void drawForkTiles(Canvas c, float w, float youX, float ppm) {
+        TileSet ts = tileSets[T_FORK];
+        double s = x * ppm - youX;
+        float m = dp(40f);
+        float h = getHeight();
+        long i0 = (long) Math.floor((s - m) / TILE_W);
+        int n = visibleTiles(T_FORK, i0, (long) Math.floor((s + w + m) / TILE_W), ppm);
+        paint.setStyle(Paint.Style.FILL);
+        bmp.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
+        bmp.setShader(floorShader);
+        drawTiles(c, ts, i0, n, s, 0, -Float.MAX_VALUE, Float.MAX_VALUE);
+        bmp.setShader(null);
+        for (int j = 0; j < 7; j++) {
+            float sy = skyTopY + h * 0.07f * j + dp(8f);
+            float sb = sy + dp(5f + (j % 3) * 4f);
+            c.save();
+            c.clipRect(-m, sy, w + m, sb);
+            bmp.setColor((j & 1) == 0 ? strataDark : strataLight);
+            drawTiles(c, ts, i0, n, s, 0, sy, sb);
+            c.restore();
+        }
+        bmp.setColor(floorRimCol);
+        drawTiles(c, ts, i0, n, s, 1, -Float.MAX_VALUE, Float.MAX_VALUE);
+        int ahead = forkTag(i0 + n, ppm);
+        if (ahead != 0) {
+            prefetch(T_FORK, i0 + n, ahead);
         }
     }
 
@@ -1556,7 +1592,12 @@ final class CanyonFlightGame extends GameView {
             path.lineTo(ex - dir * dp(10f), ey + dp(13f));
             path.close();
             c.drawPath(path, paint);
-            bold(c, Math.round(Math.abs(rivalX - x)) + " m", ex, ey + dp(30f), 11f, 0xFFE8557F, Paint.Align.CENTER);
+            long gap = Math.round(Math.abs(rivalX - x));
+            if (gap != chevronKey) {
+                chevronKey = gap;
+                chevronText = gap + " m";
+            }
+            bold(c, chevronText, ex, ey + dp(30f), 11f, 0xFFE8557F, Paint.Align.CENTER);
         }
         if (sessionSeconds < rivalTauntUntil) {
             float bx = onScreen ? rx : (rivalX > x ? pivX + (w - pivX) / camZoom - dp(200f)
@@ -1871,14 +1912,15 @@ final class CanyonFlightGame extends GameView {
     }
 
     /**
-     * One scenery layer: segments of mixed silhouettes (mesas, buttes, needles, hoodoos, ridges,
-     * arches, saddles) chosen by a hash of their world index. The body is one path, every face that
-     * looks right toward the sun is lit as a strip, and the sun-facing edges carry a rim. Four
-     * draws a layer however many shapes are on screen, plus strata when asked.
+     * One scenery layer's paths: segments of mixed silhouettes (mesas, buttes, needles, hoodoos,
+     * ridges, arches, saddles) chosen by a hash of their world index. The body goes into
+     * {@link #ridgeBody}, every face that looks right toward the sun into {@link #ridgeLit} as a
+     * strip, and the sun-facing edges into {@link #ridgeRim}. {@code scroll} is the world pixel at
+     * x = 0 and {@code span} how far right to build. 3.29.0: only ever drawn into a tile bake
+     * ({@link #bakeRidge}); the screen draws the baked tiles.
      */
-    private void ridge(Canvas c, float w, double scroll, float step, float valley, float amp, float bottom,
-                       int salt, int[] kinds, LinearGradient body, int bodyCol, LinearGradient lit,
-                       int rimCol, float rimW, boolean strata, float h) {
+    private boolean buildRidge(double scroll, float span, float step, float valley, float amp, float bottom,
+                               int salt, int[] kinds, boolean lit) {
         double segs = Math.floor(scroll / step);
         float off = (float) (scroll - segs * step);
         long base = (long) segs;
@@ -1886,14 +1928,14 @@ final class CanyonFlightGame extends GameView {
         ridgeBody.rewind();
         ridgeRim.rewind();
         ridgeLit.rewind();
-        for (int k = -1; k * step - off <= w + step && n < ptX.length - 16; k++) {
+        for (int k = -1; k * step - off <= span + step && n < ptX.length - 16; k++) {
             long seg = base + k;
             int hs = hash(seg, salt);
             int kind = kinds[hs % kinds.length];
             float a = amp * shapeHeight(hs);
             float cell = k * step - off;
-            float span = step * shapeSpan(hs, kind);
-            float x0 = cell + (step - span) * shapeOffset(hs);
+            float sspan = step * shapeSpan(hs, kind);
+            float x0 = cell + (step - sspan) * shapeOffset(hs);
             float[] sx = SHAPE_X[kind];
             float[] sy = SHAPE_Y[kind];
             // Flat valley from the cell's edge to where its shape starts, so spacing varies.
@@ -1903,14 +1945,14 @@ final class CanyonFlightGame extends GameView {
                 n++;
             }
             for (int i = 0; i < sx.length; i++) {
-                ptX[n] = x0 + sx[i] * span;
+                ptX[n] = x0 + sx[i] * sspan;
                 ptY[n] = valley - sy[i] * a;
                 n++;
             }
             if (kind == SH_ARCH) {
                 // The opening, cut by the even-odd fill: you see the far canyon through it.
-                float l = x0 + 0.3f * span;
-                float r = x0 + 0.72f * span;
+                float l = x0 + 0.3f * sspan;
+                float r = x0 + 0.72f * sspan;
                 float top = valley - a * 0.62f;
                 float foot = valley + dp(3f);
                 float shoulder = (r - l) * 0.35f;
@@ -1923,7 +1965,7 @@ final class CanyonFlightGame extends GameView {
             }
         }
         if (n < 2) {
-            return;
+            return false;
         }
         ridgeBody.moveTo(ptX[0], bottom);
         for (int i = 0; i < n; i++) {
@@ -1937,7 +1979,7 @@ final class CanyonFlightGame extends GameView {
             if (dx <= 0.5f) {
                 continue;
             }
-            if (lit != null && dy > dp(3f)) {
+            if (lit && dy > dp(3f)) {
                 ridgeLit.moveTo(ptX[i], ptY[i]);
                 ridgeLit.lineTo(ptX[i + 1], ptY[i + 1]);
                 ridgeLit.lineTo(ptX[i + 1], bottom);
@@ -1950,40 +1992,7 @@ final class CanyonFlightGame extends GameView {
                 ridgeRim.lineTo(ptX[i + 1], ptY[i + 1]);
             }
         }
-        paint.setStyle(Paint.Style.FILL);
-        if (body != null) {
-            paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
-            paint.setShader(body);
-        } else {
-            paint.setColor(bodyCol);
-        }
-        c.drawPath(ridgeBody, paint);
-        paint.setShader(null);
-        if (lit != null) {
-            paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
-            paint.setShader(lit);
-            c.drawPath(ridgeLit, paint);
-            paint.setShader(null);
-        }
-        if (strata) {
-            c.save();
-            c.clipPath(ridgeBody);
-            for (int j = 0; j < 6; j++) {
-                float sy = valley - amp * 1.1f + j * amp * 0.32f;
-                paint.setColor((j & 1) == 0 ? strataDark : strataLight);
-                c.drawRect(-dp(20f), sy, w + dp(20f), sy + dp(5f + (j % 3) * 4f), paint);
-            }
-            c.restore();
-        }
-        if (rimW > 0f) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeWidth(rimW);
-            paint.setColor(rimCol);
-            c.drawPath(ridgeRim, paint);
-            paint.setStrokeCap(Paint.Cap.BUTT);
-            paint.setStyle(Paint.Style.FILL);
-        }
+        return true;
     }
 
     /** A segment's height as a share of its layer's: from a low lump to the full height. */
@@ -2031,19 +2040,673 @@ final class CanyonFlightGame extends GameView {
         return ridgeY(x * ppm * F_NEAR, dp(150f), h * NEAR_VALLEY, h * NEAR_AMP, 37, NEAR_KINDS, sx) + sceneShift;
     }
 
-    /** The farthest layer: a low range of buttes, mostly haze. */
-    private void drawRange(Canvas c, float w, float h, float ppm) {
+    /* ---------- 3.29.0: the rock baked into world tiles, so the GPU draws textures, not paths ---------- */
+
+    /*
+     * On the tablet's GPU every large antialiased path that is not convex is rasterised on the CPU
+     * and uploaded as a texture, every frame, and so is every clipPath mask. Each rock layer was
+     * four such paths plus a clip, the corridor two more each side, the mesas six: FLY ran at
+     * 17 fps with 2 ms of render(). But every rock silhouette is a pure function of where it is in
+     * the world (a hash of the segment index), so it is drawn once into alpha-only tiles anchored to
+     * the world, 512 px wide, and each frame draws those tiles with the layer's colour or gradient
+     * (an alpha bitmap takes the paint's shader). Nothing repeats: a tile holds exactly the rock the
+     * live path drew at that place. Light is applied at draw time, so the day moving toward dusk
+     * never rebakes anything. Tiles are pooled per layer, least recently used goes first, and at most
+     * one tile ahead of the view is baked per frame before it is needed.
+     */
+    private static final int TILE_W = 512;
+    /** Real neighbouring rock on each side of a tile, so filtering at a seam blends true pixels. */
+    private static final int TILE_PAD = 2;
+    private static final int TILE_BW = TILE_W + 2 * TILE_PAD;
+    private static final int T_RANGE = 0;
+    private static final int T_FAR = 1;
+    private static final int T_MID = 2;
+    private static final int T_NEAR = 3;
+    private static final int T_FORE = 4;
+    private static final int T_ROOF = 5;
+    private static final int T_FLOOR = 6;
+    private static final int T_FORK = 7;
+
+    /** A pool of baked tiles for one layer: alpha masks plus where each sits. */
+    private static final class TileSet {
+        final Bitmap[][] masks;
+        final long[] index;
+        final int[] tag;
+        final long[] used;
+        /** Layer y of each tile's first row, and how many rows it holds. */
+        final float[] top;
+        final int[] rows;
+        final int bh;
+
+        TileSet(int count, int maskCount, int bh) {
+            this.bh = bh;
+            masks = new Bitmap[count][maskCount];
+            index = new long[count];
+            tag = new int[count];
+            used = new long[count];
+            top = new float[count];
+            rows = new int[count];
+            for (int i = 0; i < count; i++) {
+                index[i] = Long.MIN_VALUE;
+                used[i] = -1;
+                for (int m = 0; m < maskCount; m++) {
+                    masks[i][m] = Bitmap.createBitmap(TILE_BW, bh, Bitmap.Config.ALPHA_8);
+                }
+            }
+        }
+
+        void invalidate() {
+            for (int i = 0; i < index.length; i++) {
+                index[i] = Long.MIN_VALUE;
+                used[i] = -1;
+            }
+        }
+    }
+
+    private final TileSet[] tileSets = new TileSet[8];
+    private int sceneryW;
+    private int sceneryH;
+    /** Bumped by onStart: the corridor and the forks depend on this run's profile and forks. */
+    private int runGen;
+    private int corridorGen = -1;
+    /** How far past its own lowest roof (highest floor) a corridor tile reaches: see ensureCorridor. */
+    private float corridorR;
+    private long frameNo;
+    private int bakeBudget;
+    private final int[] visSlot = new int[16];
+    private final int[] visTag = new int[16];
+    private final Canvas bake = new Canvas();
+    private final Paint bakePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** Draws the baked tiles: filtered, never antialiased, so tiles meet edge to edge with no seam. */
+    private final Paint bmp = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Rect tileSrc = new Rect();
+    private final RectF tileDst = new RectF();
+    private final double[] forkM = new double[64];
+    /* The pillar layer, recorded and then drawn pass by pass as convex pieces. */
+    private static final int MAX_COLS = 96;
+    private final float[] colL = new float[MAX_COLS];
+    private final float[] colR = new float[MAX_COLS];
+    private final float[] colTop = new float[MAX_COLS];
+    private final float[] colFoot = new float[MAX_COLS];
+    private final float[] colSl = new float[MAX_COLS];
+    private final float[] colSr = new float[MAX_COLS];
+    private final float[] colNotch = new float[MAX_COLS];
+    private final int[] colSeed = new int[MAX_COLS];
+    private int colCount;
+    private static final int MAX_CAPS = 32;
+    private final float[] capX = new float[MAX_CAPS];
+    private final float[] capBase = new float[MAX_CAPS];
+    private final float[] capW = new float[MAX_CAPS];
+    private final float[] capH = new float[MAX_CAPS];
+    private int capCount;
+    private final float[] crackPts = new float[MAX_COLS * 2 * 4 * 4];
+    /* One rock layer's shape, as its live drawing had it: set by ridgeSpec. */
+    private float specStep;
+    private float specValley;
+    private float specAmp;
+    private float specBottom;
+    private float specRimW;
+    private int specSalt;
+    private int[] specKinds;
+    private boolean specLit;
+
+    private void ridgeSpec(int layer, float h) {
+        specLit = layer == T_FAR || layer == T_MID || layer == T_NEAR;
+        switch (layer) {
+            case T_RANGE:
+                specStep = dp(170f);
+                specValley = h * 0.62f;
+                specAmp = 0f;
+                specBottom = h * 1.5f;
+                specRimW = 0f;
+                specSalt = 5;
+                specKinds = null;
+                break;
+            case T_FAR:
+                specStep = dp(150f);
+                specValley = h * 0.68f;
+                specAmp = h * 0.2f;
+                specBottom = h * 1.5f;
+                specRimW = dp(1.5f);
+                specSalt = 11;
+                specKinds = FAR_KINDS;
+                break;
+            case T_MID:
+                specStep = dp(190f);
+                specValley = h * 0.78f;
+                specAmp = h * 0.24f;
+                specBottom = h * 1.5f;
+                specRimW = dp(2f);
+                specSalt = 23;
+                specKinds = MID_KINDS;
+                break;
+            case T_NEAR:
+                specStep = dp(150f);
+                specValley = h * NEAR_VALLEY;
+                specAmp = h * NEAR_AMP;
+                specBottom = h * 1.5f;
+                specRimW = dp(2.5f);
+                specSalt = 37;
+                specKinds = NEAR_KINDS;
+                break;
+            default:
+                specStep = dp(230f);
+                specValley = h * 0.98f;
+                specAmp = h * 0.2f;
+                specBottom = h * 1.6f;
+                specRimW = dp(2f);
+                specSalt = 53;
+                specKinds = FORE_KINDS;
+                break;
+        }
+    }
+
+    /**
+     * Makes the tile pools for this view size (once; again only if the size changes). Each rock
+     * layer's band runs from above its tallest possible peak (and rim) to just past its valley -
+     * or to where its lit gradient has faded out - and everything below the band is solid rock,
+     * drawn as one rect.
+     */
+    private void ensureScenery(float w, float h) {
+        int iw = (int) w;
+        int ih = (int) h;
+        if (iw == sceneryW && ih == sceneryH && tileSets[T_RANGE] != null) {
+            return;
+        }
+        sceneryW = iw;
+        sceneryH = ih;
+        corridorGen = -1;
+        // Every tile a view can touch (an interval of w + 80 px crosses at most ceil(...) + 1 of
+        // them), plus the one being baked ahead.
+        int count = (int) Math.ceil((w + 2f * dp(40f)) / TILE_W) + 2;
+        for (int layer = T_RANGE; layer <= T_FORE; layer++) {
+            ridgeSpec(layer, h);
+            float top;
+            float bottom;
+            if (layer == T_RANGE) {
+                top = h * 0.47f - 3f;
+                bottom = specValley + 3f;
+            } else {
+                // SHAPE_Y peaks at 1.25 (the needles); shapeHeight is at most 1.
+                top = specValley - 1.25f * specAmp - specRimW - 3f;
+                bottom = specValley + dp(6f);
+                if (layer == T_FAR) {
+                    bottom = Math.max(bottom, h * 0.72f + 2f);   // farRidgeLit has faded out
+                } else if (layer == T_MID) {
+                    bottom = Math.max(bottom, h * 0.8f + 2f);    // midLitShader has faded out
+                }
+            }
+            top = (float) Math.floor(top);
+            int rows = (int) Math.ceil(bottom - top);
+            int masks = layer == T_RANGE ? 1 : specLit ? 3 : 2;
+            TileSet ts = new TileSet(count, masks, rows);
+            for (int i = 0; i < count; i++) {
+                ts.top[i] = top;
+                ts.rows[i] = rows;
+            }
+            tileSets[layer] = ts;
+        }
+        // The spires: the widest fork (a slot, both spires) spans 0.374 of the sky's speed range,
+        // which is 0.76 h tall, plus the jag and the trend across a tile.
+        tileSets[T_FORK] = new TileSet(count, 2, (int) Math.ceil(0.4f * (h * 0.76f)) + (int) dp(48f));
+        tileSets[T_ROOF] = null;
+        tileSets[T_FLOOR] = null;
+    }
+
+    /**
+     * The corridor tiles for this run. The roof and floor trend runs in a straight line across the
+     * narrowing, so its steepest slope is known: a tile reaches {@link #corridorR} past its own
+     * extreme, which is more than the trend moves across everything on screen, so every visible
+     * tile overlaps one common join line with solid rock on the far side of it.
+     */
+    private void ensureCorridor(float w, float ppm) {
+        if (corridorGen == runGen && tileSets[T_ROOF] != null) {
+            return;
+        }
+        corridorGen = runGen;
+        float roofRun = Math.abs(yOf(maxSpeed + 0.6f) - yOf((float) profile.highSpeed() + 0.3f));
+        float floorRun = Math.abs(yOf(minSpeed - 0.6f) - yOf((float) profile.lowSpeed() - 0.3f));
+        float slope = Math.max(roofRun, floorRun) / (NARROW_SPAN * ppm);
+        corridorR = dp(24f) + (float) Math.ceil(slope * (w + 4f * TILE_W));
+        float margin = dp(64f) + dp(36f);
+        int need = (int) Math.ceil(corridorR + dp(14f) + slope * (TILE_BW + 2f * margin) + 12f);
+        int count = tileSets[T_FORE].index.length;
+        if (tileSets[T_ROOF] == null || tileSets[T_ROOF].bh < need) {
+            tileSets[T_ROOF] = new TileSet(count, 2, need + 16);
+            tileSets[T_FLOOR] = new TileSet(count, 2, need + 16);
+        } else {
+            tileSets[T_ROOF].invalidate();
+            tileSets[T_FLOOR].invalidate();
+        }
+        tileSets[T_FORK].invalidate();
+    }
+
+    /** Lets the tiles go when the game leaves the screen; they are made again if it comes back. */
+    @Override
+    protected void onStop() {
+        for (int i = 0; i < tileSets.length; i++) {
+            tileSets[i] = null;
+        }
+        sceneryW = 0;
+        sceneryH = 0;
+        corridorGen = -1;
+    }
+
+    /** The slot holding tile {@code idx} of a set, or -1. Marks it used this frame. */
+    private int findTile(TileSet ts, long idx, int tag) {
+        for (int i = 0; i < ts.index.length; i++) {
+            if (ts.index[i] == idx && ts.tag[i] == tag) {
+                ts.used[i] = frameNo;
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Bakes tile {@code idx} into the least recently used slot not drawn this frame. */
+    private int bakeTile(int set, long idx, int tag) {
+        TileSet ts = tileSets[set];
+        int victim = -1;
+        long oldest = Long.MAX_VALUE;
+        for (int i = 0; i < ts.index.length; i++) {
+            if (ts.used[i] != frameNo && ts.used[i] < oldest) {
+                oldest = ts.used[i];
+                victim = i;
+            }
+        }
+        if (victim < 0) {
+            return -1;
+        }
+        ts.index[victim] = idx;
+        ts.tag[victim] = tag;
+        ts.used[victim] = frameNo;
+        Bitmap[] masks = ts.masks[victim];
+        // eraseColor also marks the pixels changed, so the GPU copy is replaced on the next frame.
+        for (int m = 0; m < masks.length; m++) {
+            masks[m].eraseColor(0);
+        }
+        bakePaint.setStyle(Paint.Style.FILL);
+        bakePaint.setColor(0xFFFFFFFF);
+        if (set <= T_FORE) {
+            bakeRidge(set, victim, idx);
+        } else if (set == T_FORK) {
+            bakeForks(victim, idx);
+        } else {
+            bakeCorridor(set, victim, idx);
+        }
+        return victim;
+    }
+
+    /** Looks up the visible tiles of a set into {@link #visSlot}, baking any that are missing. */
+    private int visibleTiles(int set, long i0, long i1, float forkPpm) {
+        TileSet ts = tileSets[set];
+        int n = (int) Math.max(0, Math.min(visSlot.length, i1 - i0 + 1));
+        // Hits first, so a bake never evicts a tile this frame is about to draw.
+        for (int k = 0; k < n; k++) {
+            int tag = set == T_FORK ? forkTag(i0 + k, forkPpm) : 0;
+            visTag[k] = tag;
+            visSlot[k] = set == T_FORK && tag == 0 ? -2 : findTile(ts, i0 + k, tag);
+        }
+        for (int k = 0; k < n; k++) {
+            if (visSlot[k] == -1) {
+                visSlot[k] = bakeTile(set, i0 + k, visTag[k]);
+            }
+        }
+        return n;
+    }
+
+    /** Bakes the next tile ahead before it is needed, at most one bake a frame across every layer. */
+    private void prefetch(int set, long idx, int tag) {
+        if (bakeBudget > 0 && findTile(tileSets[set], idx, tag) < 0) {
+            bakeBudget--;
+            bakeTile(set, idx, tag);
+        }
+    }
+
+    /**
+     * Draws mask {@code mask} of the visible tiles in place: each tile exactly 512 px wide, edge to
+     * edge. Tiles whose rows miss [{@code yA}, {@code yB}] are skipped.
+     */
+    private void drawTiles(Canvas c, TileSet ts, long i0, int n, double scroll, int mask, float yA, float yB) {
+        for (int k = 0; k < n; k++) {
+            int slot = visSlot[k];
+            if (slot < 0 || ts.rows[slot] <= 0) {
+                continue;
+            }
+            float top = ts.top[slot];
+            float bottom = top + ts.rows[slot];
+            if (bottom <= yA || top >= yB) {
+                continue;
+            }
+            // Both edges from the same expression, so neighbouring tiles share them exactly.
+            float x0 = (float) ((i0 + k) * (double) TILE_W - scroll);
+            float x1 = (float) ((i0 + k + 1) * (double) TILE_W - scroll);
+            tileSrc.set(TILE_PAD, 0, TILE_PAD + TILE_W, ts.rows[slot]);
+            tileDst.set(x0, top, x1, bottom);
+            c.drawBitmap(ts.masks[slot][mask], tileSrc, tileDst, bmp);
+        }
+    }
+
+    /** Paints a ridge tile's masks: body, lit faces (if the layer has them) and rim. */
+    private void bakeRidge(int layer, int slot, long idx) {
+        TileSet ts = tileSets[layer];
+        float h = sceneryH;
+        ridgeSpec(layer, h);
+        float top = ts.top[slot];
+        double scroll = idx * (double) TILE_W - TILE_PAD;
+        if (layer == T_RANGE) {
+            buildRange(scroll, TILE_BW, h);
+            bakeInto(ts.masks[slot][0], path, top);
+            return;
+        }
+        if (!buildRidge(scroll, TILE_BW, specStep, specValley, specAmp, top + ts.bh + dp(8f), specSalt,
+                specKinds, specLit)) {
+            return;
+        }
+        bakeInto(ts.masks[slot][0], ridgeBody, top);
+        int rim = 1;
+        if (specLit) {
+            bakeInto(ts.masks[slot][1], ridgeLit, top);
+            rim = 2;
+        }
+        bakePaint.setStyle(Paint.Style.STROKE);
+        bakePaint.setStrokeCap(Paint.Cap.ROUND);
+        bakePaint.setStrokeWidth(specRimW);
+        bakeInto(ts.masks[slot][rim], ridgeRim, top);
+        bakePaint.setStrokeCap(Paint.Cap.BUTT);
+        bakePaint.setStyle(Paint.Style.FILL);
+    }
+
+    private void bakeInto(Bitmap b, Path p, float top) {
+        bake.setBitmap(b);
+        bake.translate(0f, -top);
+        bake.drawPath(p, bakePaint);
+        bake.setBitmap(null);
+    }
+
+    /**
+     * Paints a corridor tile: the rock polygon from the same columns and jag the live drawing used,
+     * and its lit edge - a wide soft stroke and a narrow bright one, clipped to the rock so only
+     * their inner halves show - into one mask that the rim colour paints. Over an opaque rim colour
+     * that is exactly the two strokes the live drawing made.
+     */
+    private void bakeCorridor(int set, int slot, long idx) {
+        TileSet ts = tileSets[set];
+        boolean roof = set == T_ROOF;
+        float ppm = sceneryW / 60f;
+        float stepPx = dp(36f);
+        float stepM = stepPx / ppm;
+        float margin = dp(64f) + stepPx;
+        double u0 = idx * (double) TILE_W - TILE_PAD;
+        long kA = (long) Math.floor((u0 - margin) / stepPx);
+        long kB = (long) Math.ceil((u0 + TILE_BW + margin) / stepPx);
+        float lo = Float.MAX_VALUE;
+        float hi = -Float.MAX_VALUE;
+        float elo = Float.MAX_VALUE;
+        float ehi = -Float.MAX_VALUE;
+        for (long k = kA; k <= kB; k++) {
+            double m = k * stepM;
+            corridor(m);
+            float trend = yOf(roof ? cCeil : cFloor);
+            float jag = ((int) ((k * 2654435761L) >>> 7) & 7) * dp(2f);
+            float py = roof ? trend + jag : trend - jag;
+            lo = Math.min(lo, trend);
+            hi = Math.max(hi, trend);
+            elo = Math.min(elo, py);
+            ehi = Math.max(ehi, py);
+        }
+        float top;
+        float bottom;
+        if (roof) {
+            top = (float) Math.floor(lo - corridorR);
+            bottom = (float) Math.ceil(ehi) + 3f;
+        } else {
+            top = (float) Math.floor(elo) - 3f;
+            bottom = (float) Math.ceil(hi + corridorR);
+        }
+        int rows = (int) Math.min(ts.bh, bottom - top);
+        ts.top[slot] = top;
+        ts.rows[slot] = rows;
+        // Closed well outside the bitmap, so neither the closing edges nor their strokes reach it.
+        float edge = roof ? -dp(400f) : ts.bh + dp(400f);
+        path.rewind();
+        float lastX = 0f;
+        for (long k = kA; k <= kB; k++) {
+            double m = k * stepM;
+            corridor(m);
+            float jag = ((int) ((k * 2654435761L) >>> 7) & 7) * dp(2f);
+            float py = roof ? yOf(cCeil) + jag : yOf(cFloor) - jag;
+            float px = (float) (m * ppm - u0);
+            if (k == kA) {
+                path.moveTo(px, edge);
+            }
+            path.lineTo(px, py - top);
+            lastX = px;
+        }
+        path.lineTo(lastX, edge);
+        path.close();
+        bakeRock(ts.masks[slot]);
+    }
+
+    /** Body and lit edge of a rock polygon in {@link #path}, in tile coordinates. */
+    private void bakeRock(Bitmap[] masks) {
+        bakeInto(masks[0], path, 0f);
+        bake.setBitmap(masks[1]);
+        bake.clipPath(path);
+        bakePaint.setStyle(Paint.Style.STROKE);
+        bakePaint.setStrokeJoin(Paint.Join.ROUND);
+        bakePaint.setStrokeWidth(dp(16f));
+        bakePaint.setColor(0x66FFFFFF);
+        bake.drawPath(path, bakePaint);
+        bakePaint.setStrokeWidth(dp(5f));
+        bakePaint.setColor(0xFFFFFFFF);
+        bake.drawPath(path, bakePaint);
+        bakePaint.setStrokeJoin(Paint.Join.MITER);
+        bakePaint.setStyle(Paint.Style.FILL);
+        bake.setBitmap(null);
+    }
+
+    /** Which forks a fork tile holds, as a tag (0: none), so a tile is rebaked if that changes. */
+    private int forkTag(long idx, float ppm) {
+        double u0 = idx * (double) TILE_W - TILE_PAD;
+        double mA = (u0 - dp(64f)) / ppm - 3.0;
+        double mB = (u0 + TILE_BW + dp(64f)) / ppm + 3.0;
+        int tag = 0;
+        for (int i = 0; i < forks.size(); i++) {
+            Fork f = forks.get(i);
+            if (f.end >= mA && f.start <= mB) {
+                tag = tag * 31 + 1 + (int) (f.start * 4f) + (f.slot ? 7 : 0);
+            }
+        }
+        return tag;
+    }
+
+    /**
+     * A fork's sample points across a tile: the 3 m world grid the live drawing snapped to, plus the
+     * fork's exact start so its tip is where the fork begins. Into {@link #forkM}; returns how many.
+     */
+    private int forkSamples(Fork f, double mA, double mB) {
+        double gA = Math.floor(mA / 3.0) * 3.0;
+        double gB = Math.ceil(mB / 3.0) * 3.0;
+        int n = 0;
+        if (f.start >= gA && f.start <= gB) {
+            forkM[n++] = f.start;
+        }
+        double end = Math.min(gB, f.end) + 0.001;
+        for (double m = Math.max(gA, Math.floor(f.start / 3.0) * 3.0 + 3.0); m <= end && n < forkM.length; m += 3.0) {
+            forkM[n++] = m;
+        }
+        return n;
+    }
+
+    /** Paints a fork tile: every spire crossing it, body and lit edge, as the live drawing shaped them. */
+    private void bakeForks(int slot, long idx) {
+        TileSet ts = tileSets[T_FORK];
+        float ppm = sceneryW / 60f;
+        double u0 = idx * (double) TILE_W - TILE_PAD;
+        double mA = (u0 - dp(64f)) / ppm;
+        double mB = (u0 + TILE_BW + dp(64f)) / ppm;
+        float lo = Float.MAX_VALUE;
+        float hi = -Float.MAX_VALUE;
+        for (int i = 0; i < forks.size(); i++) {
+            Fork f = forks.get(i);
+            if (f.end < mA - 3.0 || f.start > mB + 3.0) {
+                continue;
+            }
+            int n = forkSamples(f, mA, mB);
+            for (int q = 0; q < n; q++) {
+                double m = forkM[q];
+                corridor(m);
+                long g = Math.round(m / 3.0);
+                for (int band = 0; band < rockCount; band++) {
+                    lo = Math.min(lo, yOf(rockHi[band]) - (((int) ((g * 40503L) >>> 3) & 3) * dp(2f)));
+                    hi = Math.max(hi, yOf(rockLo[band]) + (((int) ((g * 7919L) >>> 3) & 3) * dp(2f)));
+                }
+            }
+        }
+        if (lo > hi) {
+            ts.rows[slot] = 0;
+            return;
+        }
+        float top = (float) Math.floor(lo) - 3f;
+        int rows = (int) Math.min(ts.bh, Math.ceil(hi) + 3f - top);
+        ts.top[slot] = top;
+        ts.rows[slot] = rows;
+        path.rewind();
+        for (int i = 0; i < forks.size(); i++) {
+            Fork f = forks.get(i);
+            if (f.end < mA - 3.0 || f.start > mB + 3.0) {
+                continue;
+            }
+            int n = forkSamples(f, mA, mB);
+            if (n < 2) {
+                continue;
+            }
+            for (int band = 0; band < (f.slot ? 2 : 1); band++) {
+                // Top edge forward, bottom edge back - the live drawing's outline.
+                for (int q = 0; q < n; q++) {
+                    double m = forkM[q];
+                    corridor(m);
+                    long g = Math.round(m / 3.0);
+                    float px = (float) (m * ppm - u0);
+                    float py = yOf(rockHi[band]) - (((int) ((g * 40503L) >>> 3) & 3) * dp(2f)) - top;
+                    if (q == 0) {
+                        path.moveTo(px, py);
+                    } else {
+                        path.lineTo(px, py);
+                    }
+                }
+                for (int q = n - 1; q >= 0; q--) {
+                    double m = forkM[q];
+                    corridor(m);
+                    long g = Math.round(m / 3.0);
+                    path.lineTo((float) (m * ppm - u0),
+                            yOf(rockLo[band]) + (((int) ((g * 7919L) >>> 3) & 3) * dp(2f)) - top);
+                }
+                path.close();
+            }
+        }
+        bakeRock(ts.masks[slot]);
+    }
+
+    /**
+     * Draws one rock layer from its tiles, in the live drawing's order: body (the solid rock under
+     * the band as one rect), lit faces, strata (near only), rim.
+     */
+    private void drawRidgeLayer(Canvas c, int layer, double scroll, float w, float h, LinearGradient body,
+                                int bodyCol, LinearGradient lit, int rimCol) {
+        TileSet ts = tileSets[layer];
+        ridgeSpec(layer, h);
+        float m = dp(40f);
+        long i0 = (long) Math.floor((scroll - m) / TILE_W);
+        int n = visibleTiles(layer, i0, (long) Math.floor((scroll + w + m) / TILE_W), 0f);
+        float bandBottom = ts.top[0] + ts.bh;
+        paint.setStyle(Paint.Style.FILL);
+        tint(paint, body, bodyCol);
+        // One row into the band, where the rock is solid everywhere.
+        c.drawRect(-m, bandBottom - 1f, w + m, specBottom, paint);
+        paint.setShader(null);
+        tint(bmp, body, bodyCol);
+        drawTiles(c, ts, i0, n, scroll, 0, -Float.MAX_VALUE, Float.MAX_VALUE);
+        int rimMask = 1;
+        if (specLit) {
+            rimMask = 2;
+            tint(bmp, lit, 0);
+            drawTiles(c, ts, i0, n, scroll, 1, -Float.MAX_VALUE, Float.MAX_VALUE);
+            if (layer == T_NEAR) {
+                // The near rock's lit gradient never fades, so its lit faces run on down as vertical
+                // stripes: the band's last row, stretched to the bottom of the layer.
+                for (int k = 0; k < n; k++) {
+                    int slot = visSlot[k];
+                    if (slot < 0) {
+                        continue;
+                    }
+                    float x0 = (float) ((i0 + k) * (double) TILE_W - scroll);
+                    float x1 = (float) ((i0 + k + 1) * (double) TILE_W - scroll);
+                    tileSrc.set(TILE_PAD, ts.bh - 1, TILE_PAD + TILE_W, ts.bh);
+                    tileDst.set(x0, bandBottom, x1, specBottom);
+                    c.drawBitmap(ts.masks[slot][1], tileSrc, tileDst, bmp);
+                }
+            }
+        }
+        bmp.setShader(null);
+        if (layer == T_NEAR) {
+            // Strata, clipped to the rock: through the body mask inside the band, plain below it.
+            for (int j = 0; j < 6; j++) {
+                float sy = specValley - specAmp * 1.1f + j * specAmp * 0.32f;
+                float sb = sy + dp(5f + (j % 3) * 4f);
+                int col = (j & 1) == 0 ? strataDark : strataLight;
+                if (sy < bandBottom) {
+                    c.save();
+                    c.clipRect(-dp(20f), sy, w + dp(20f), Math.min(sb, bandBottom));
+                    bmp.setColor(col);
+                    drawTiles(c, ts, i0, n, scroll, 0, -Float.MAX_VALUE, Float.MAX_VALUE);
+                    c.restore();
+                }
+                if (sb > bandBottom) {
+                    paint.setColor(col);
+                    boolean split = sy < bandBottom;
+                    if (split) {
+                        c.save();
+                        c.clipRect(-dp(20f), bandBottom, w + dp(20f), sb);
+                    }
+                    c.drawRect(-dp(20f), sy, w + dp(20f), sb, paint);
+                    if (split) {
+                        c.restore();
+                    }
+                }
+            }
+        }
+        if (specRimW > 0f) {
+            bmp.setColor(rimCol);
+            drawTiles(c, ts, i0, n, scroll, rimMask, -Float.MAX_VALUE, Float.MAX_VALUE);
+        }
+        prefetch(layer, i0 + n, 0);
+    }
+
+    private static void tint(Paint p, LinearGradient shader, int col) {
+        if (shader != null) {
+            p.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
+            p.setShader(shader);
+        } else {
+            p.setShader(null);
+            p.setColor(col);
+        }
+    }
+
+    /** The farthest layer's outline: a low range of buttes. World-anchored, from {@code scroll}. */
+    private void buildRange(double scroll, float span, float h) {
         float step = dp(170f);
-        double scroll = x * ppm * F_RANGE;
-        float off = (float) (scroll % step);
-        int base = (int) Math.floor(scroll / step);
+        double segs = Math.floor(scroll / step);
+        float off = (float) (scroll - segs * step);
+        long base = (long) segs;
         float valley = h * 0.62f;
         float bottom = h * 1.5f;
         path.rewind();
         path.moveTo(-off - step, bottom);
         path.lineTo(-off - step, valley);
         float end = -off;
-        for (int n = -1; n * step - off <= w + step; n++) {
+        for (int n = -1; n * step - off <= span + step; n++) {
             float px = n * step - off;
             int seed = hash(base + n, 5);
             float top = h * (0.47f + (seed & 3) * 0.022f);
@@ -2057,16 +2720,17 @@ final class CanyonFlightGame extends GameView {
         }
         path.lineTo(end, bottom);
         path.close();
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(rangeCol);
-        c.drawPath(path, paint);
+    }
+
+    /** The farthest layer: a low range of buttes, mostly haze. */
+    private void drawRange(Canvas c, float w, float h, float ppm) {
+        drawRidgeLayer(c, T_RANGE, x * ppm * F_RANGE, w, h, null, rangeCol, null, 0);
     }
 
     /** The far wall: buttes and needles, hazy, at a sixth of your speed. */
     private void drawFar(Canvas c, float w, float h, float ppm) {
-        ridge(c, w, x * ppm * F_FAR, dp(150f), h * 0.68f, h * 0.2f, h * 1.5f, 11, FAR_KINDS,
-                null, farShadowCol, farRidgeLit, (nearRimCol & 0x00FFFFFF) | ((nearRimCol >>> 25) << 24),
-                dp(1.5f), false, h);
+        drawRidgeLayer(c, T_FAR, x * ppm * F_FAR, w, h, null, farShadowCol, farRidgeLit,
+                (nearRimCol & 0x00FFFFFF) | ((nearRimCol >>> 25) << 24));
     }
 
     /**
@@ -2076,8 +2740,7 @@ final class CanyonFlightGame extends GameView {
     private void drawMid(Canvas c, float w, float h, float ppm) {
         float valley = h * 0.78f;
         double scroll = x * ppm * F_MID;
-        ridge(c, w, scroll, dp(190f), valley, h * 0.24f, h * 1.5f, 23, MID_KINDS,
-                null, midShadowCol, midLitShader, nearRimCol, dp(2f), false, h);
+        drawRidgeLayer(c, T_MID, scroll, w, h, null, midShadowCol, midLitShader, nearRimCol);
         // The river: sky reflected in a ribbon of water, with sun glints drifting downstream.
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(0x55200814);
@@ -2108,11 +2771,11 @@ final class CanyonFlightGame extends GameView {
     /** The near rock you fly over: hoodoos, needles, ledges, with strata - the shadow lands here. */
     private void drawNear(Canvas c, float w, float h, float ppm) {
         float valley = h * NEAR_VALLEY;
-        ridge(c, w, x * ppm * F_NEAR, dp(150f), valley, h * NEAR_AMP, h * 1.5f, 37, NEAR_KINDS,
-                nearShadowShader, 0, nearLitShader, nearRimCol, dp(2.5f), true, h);
+        drawRidgeLayer(c, T_NEAR, x * ppm * F_NEAR, w, h, nearShadowShader, 0, nearLitShader, nearRimCol);
         // The canyon floor in front of the near rock: rows of sun-flecked scrub and stones that
         // move faster the nearer they are, from the rock's pace toward the foreground's - the
         // floor rushes past in perspective rather than sitting as a flat dark band.
+        paint.setStyle(Paint.Style.FILL);
         float floorTop = valley + dp(10f);
         float floorBot = h * 1.3f;
         for (int row = 0; row < 7; row++) {
@@ -2141,8 +2804,8 @@ final class CanyonFlightGame extends GameView {
 
     /** Dark rock that whips past in front of everything, faster than the plane: the ground rush. */
     private void drawFore(Canvas c, float w, float h, float ppm) {
-        ridge(c, w, x * ppm * F_FORE, dp(230f), h * 0.98f, h * 0.2f, h * 1.6f, 53, FORE_KINDS,
-                null, foreCol, null, (nearRimCol & 0x00FFFFFF) | 0x55000000, dp(2f), false, h);
+        drawRidgeLayer(c, T_FORE, x * ppm * F_FORE, w, h, null, foreCol, null,
+                (nearRimCol & 0x00FFFFFF) | 0x55000000);
     }
 
     /**
@@ -2150,8 +2813,11 @@ final class CanyonFlightGame extends GameView {
      * flat-topped boxes with the same stripes; each is now one of seven kinds from a hash of its
      * world index - a stepped mesa, a notched butte, a hoodoo with a rounded cap on a neck, a
      * balanced rock, a pair of needles, a plain tapered column, or nothing (a gap) - with its own
-     * width, taper, shadow flank, strata spacing and cracks. Still a handful of draws for the layer:
-     * every pillar goes into the same six paths.
+     * width, taper, shadow flank, strata spacing and cracks.
+     * 3.29.0: the same pieces, drawn pass by pass as separate convex shapes (quads, ovals, rects,
+     * lines) instead of six full-screen multi-contour paths. Every piece is one the GPU draws
+     * itself; only a notched butte's body is concave, and at eight verbs that is tessellated on the
+     * GPU too.
      */
     private void drawMesas(Canvas c, float w, float h, float ppm) {
         // Cells of 300 dp grouped in fours: each group of four holds a run of 1-3 pillars and then
@@ -2162,12 +2828,8 @@ final class CanyonFlightGame extends GameView {
         float off = (float) (scroll - segs * step);
         long base = (long) segs;
         float hb = h * 1.5f;
-        path.rewind();
-        path2.rewind();
-        path3.rewind();
-        ridgeLit.rewind();
-        ridgeRim.rewind();
-        crackPath.rewind();
+        colCount = 0;
+        capCount = 0;
         for (int k = -1; k * step - off <= w + step; k++) {
             long idx = base + k;
             // Floor division without Math.floorDiv, which is API 24 (minSdk is 23).
@@ -2244,116 +2906,199 @@ final class CanyonFlightGame extends GameView {
             }
         }
         paint.setStyle(Paint.Style.FILL);
+        // Bodies, and the cap stones.
         paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
         paint.setShader(mesaShader);
-        c.drawPath(path, paint);
+        for (int i = 0; i < colCount; i++) {
+            float l = colL[i];
+            float r = colR[i];
+            float top = colTop[i];
+            float foot = colFoot[i];
+            float notch = colNotch[i];
+            float tall = foot - top;
+            float mx = l + (r - l) * (0.4f + 0.2f * ((colSeed[i] >>> 5) & 7) / 7f);
+            path.rewind();
+            path.moveTo(l - colSl[i] * tall, foot);
+            path.lineTo(l, top);
+            if (notch > 0f) {
+                path.lineTo(mx - notch, top);
+                path.lineTo(mx, top + notch * 1.1f);
+                path.lineTo(mx + notch * 0.8f, top);
+            }
+            path.lineTo(r, top);
+            path.lineTo(r + colSr[i] * tall, foot);
+            path.close();
+            c.drawPath(path, paint);
+        }
+        for (int i = 0; i < capCount; i++) {
+            float hw = capW[i] / 2f;
+            c.drawOval(capX[i] - hw, capBase[i] - capH[i], capX[i] + hw, capBase[i] + capH[i] * 0.35f, paint);
+        }
         paint.setShader(null);
+        // Shadow flanks (each its own share of the width, widening toward the foot), the notch's
+        // left wall, which faces away from the sun, and the shade under each cap.
         paint.setColor(mesaShadowCol);
-        c.drawPath(path2, paint);
+        for (int i = 0; i < colCount; i++) {
+            float l = colL[i];
+            float r = colR[i];
+            float top = colTop[i];
+            float foot = colFoot[i];
+            int seed = colSeed[i];
+            float fl = l - colSl[i] * (foot - top);
+            float sw = (r - l) * (0.12f + 0.26f * ((seed >>> 8) & 15) / 15f);
+            quad(c, l, top, l + sw, top, fl + sw * 1.4f, foot, fl, foot);
+            float notch = colNotch[i];
+            if (notch > 0f) {
+                float mx = l + (r - l) * (0.4f + 0.2f * ((seed >>> 5) & 7) / 7f);
+                path.rewind();
+                path.moveTo(mx - notch, top);
+                path.lineTo(mx, top + notch * 1.1f);
+                path.lineTo(mx - notch * 0.4f, top + notch * 1.6f);
+                path.close();
+                c.drawPath(path, paint);
+            }
+        }
+        for (int i = 0; i < capCount; i++) {
+            float hw = capW[i] / 2f;
+            c.drawOval(capX[i] - hw * 0.92f, capBase[i] - capH[i] * 0.05f, capX[i] + hw * 0.92f,
+                    capBase[i] + capH[i] * 0.38f, paint);
+        }
+        // Strata: dark bands, then light.
         paint.setColor(0x38200814);
-        c.drawPath(ridgeLit, paint);
+        mesaStrata(c, h, 0);
         paint.setColor(strataLight);
-        c.drawPath(ridgeRim, paint);
+        mesaStrata(c, h, 1);
+        // Sunlit right edges, the lit tops (split around a notch) and the light on each cap.
         paint.setColor(mesaHiCol);
-        c.drawPath(path3, paint);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(1.6f));
-        paint.setStrokeJoin(Paint.Join.ROUND);
-        paint.setColor(0x66200814);
-        c.drawPath(crackPath, paint);
-        paint.setStrokeJoin(Paint.Join.MITER);
-        paint.setStyle(Paint.Style.FILL);
-    }
-
-    /**
-     * One tapered column into the pillar paths: body, a shadow flank of its own width, a sunlit
-     * right edge, a lit top (split around a notch if {@code notch} > 0), strata at its own spacing,
-     * and a crack or two. {@code sl}/{@code sr}: how far each side leans out per pixel of height.
-     */
-    private void column(float l, float r, float top, float foot, float sl, float sr, int seed, float h, float notch) {
-        float tall = foot - top;
-        float fl = l - sl * tall;
-        float fr = r + sr * tall;
-        float wide = r - l;
-        float m = l + wide * (0.4f + 0.2f * ((seed >>> 5) & 7) / 7f);
-        path.moveTo(fl, foot);
-        path.lineTo(l, top);
-        if (notch > 0f) {
-            path.lineTo(m - notch, top);
-            path.lineTo(m, top + notch * 1.1f);
-            path.lineTo(m + notch * 0.8f, top);
+        for (int i = 0; i < colCount; i++) {
+            float l = colL[i];
+            float r = colR[i];
+            float top = colTop[i];
+            float foot = colFoot[i];
+            int seed = colSeed[i];
+            float fr = r + colSr[i] * (foot - top);
+            float hw = dp(3f + 7f * ((seed >>> 12) & 7) / 7f);
+            quad(c, r - hw, top, r, top, fr, foot, fr - hw * 1.6f, foot);
+            float notch = colNotch[i];
+            if (notch > 0f) {
+                float mx = l + (r - l) * (0.4f + 0.2f * ((seed >>> 5) & 7) / 7f);
+                c.drawRect(l - dp(1f), top - dp(1.5f), mx - notch, top + dp(2f), paint);
+                c.drawRect(mx + notch * 0.8f, top - dp(1.5f), r + dp(1f), top + dp(2f), paint);
+            } else {
+                c.drawRect(l - dp(1f), top - dp(1.5f), r + dp(1f), top + dp(2f), paint);
+            }
         }
-        path.lineTo(r, top);
-        path.lineTo(fr, foot);
-        path.close();
-        // Shadow flank: its own share of the width, widening toward the foot.
-        float sw = wide * (0.12f + 0.26f * ((seed >>> 8) & 15) / 15f);
-        path2.moveTo(l, top);
-        path2.lineTo(l + sw, top);
-        path2.lineTo(fl + sw * 1.4f, foot);
-        path2.lineTo(fl, foot);
-        path2.close();
-        if (notch > 0f) {
-            // The notch's left wall faces away from the sun.
-            path2.moveTo(m - notch, top);
-            path2.lineTo(m, top + notch * 1.1f);
-            path2.lineTo(m - notch * 0.4f, top + notch * 1.6f);
-            path2.close();
+        for (int i = 0; i < capCount; i++) {
+            float hw = capW[i] / 2f;
+            c.drawOval(capX[i] + hw * 0.1f, capBase[i] - capH[i] * 0.95f, capX[i] + hw * 0.78f,
+                    capBase[i] - capH[i] * 0.45f, paint);
         }
-        // Sunlit right edge and the lit top.
-        float hw = dp(3f + 7f * ((seed >>> 12) & 7) / 7f);
-        path3.moveTo(r - hw, top);
-        path3.lineTo(r, top);
-        path3.lineTo(fr, foot);
-        path3.lineTo(fr - hw * 1.6f, foot);
-        path3.close();
-        if (notch > 0f) {
-            path3.addRect(l - dp(1f), top - dp(1.5f), m - notch, top + dp(2f), Path.Direction.CW);
-            path3.addRect(m + notch * 0.8f, top - dp(1.5f), r + dp(1f), top + dp(2f), Path.Direction.CW);
-        } else {
-            path3.addRect(l - dp(1f), top - dp(1.5f), r + dp(1f), top + dp(2f), Path.Direction.CW);
-        }
-        if (tall < h * 0.08f) {
-            return;
-        }
-        // Strata: 2-5 bands at this column's own spacing and thickness, light and dark.
-        int bands = 2 + (seed >>> 15) % 4;
-        float y = top + h * (0.02f + 0.03f * ((seed >>> 17) & 3));
-        for (int j = 0; j < bands && y < top + h * 0.5f; j++) {
-            int bj = (seed >>> (j * 3)) & 7;
-            float th = dp(3f + bj * 1.2f);
-            float ya = y;
-            float yb = y + th;
-            Path band = ((seed >>> (20 + j)) & 1) == 0 ? ridgeLit : ridgeRim;
-            band.moveTo(l - sl * (ya - top), ya);
-            band.lineTo(r + sr * (ya - top), ya);
-            band.lineTo(r + sr * (yb - top), yb);
-            band.lineTo(l - sl * (yb - top), yb);
-            band.close();
-            y = yb + h * (0.025f + 0.012f * bj);
-        }
-        // A crack or two, jagged, running down from the cap.
-        if (wide > dp(40f)) {
+        // A crack or two in each wide, tall column, jagged, running down from the cap: one batch
+        // of short lines.
+        int nc = 0;
+        for (int i = 0; i < colCount; i++) {
+            float l = colL[i];
+            float wide = colR[i] - l;
+            float top = colTop[i];
+            int seed = colSeed[i];
+            if (colFoot[i] - top < h * 0.08f || wide <= dp(40f)) {
+                continue;
+            }
             int cracks = 1 + ((seed >>> 23) & 1);
             for (int q = 0; q < cracks; q++) {
                 float cx = l + wide * (0.3f + 0.45f * (((seed >>> (24 + q * 2)) & 3) / 3f));
                 float cy = top + dp(6f);
-                crackPath.moveTo(cx, cy);
-                for (int z = 0; z < 4; z++) {
+                for (int z = 0; z < 4 && nc + 4 <= crackPts.length; z++) {
+                    crackPts[nc++] = cx;
+                    crackPts[nc++] = cy;
                     cx += ((z & 1) == 0 ? 1 : -1) * dp(3f + ((seed >>> (z + q)) & 3) * 2f);
                     cy += h * (0.035f + 0.015f * ((seed >>> (z * 2 + q)) & 3));
-                    crackPath.lineTo(cx, cy);
+                    crackPts[nc++] = cx;
+                    crackPts[nc++] = cy;
                 }
+            }
+        }
+        if (nc > 0) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.BUTT);
+            paint.setStrokeWidth(dp(1.6f));
+            paint.setColor(0x66200814);
+            c.drawLines(crackPts, 0, nc, paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
+    }
+
+    /** One convex quad, filled with the paint as it stands. */
+    private void quad(Canvas c, float ax, float ay, float bx, float by, float cx, float cy, float dx, float dy) {
+        path.rewind();
+        path.moveTo(ax, ay);
+        path.lineTo(bx, by);
+        path.lineTo(cx, cy);
+        path.lineTo(dx, dy);
+        path.close();
+        c.drawPath(path, paint);
+    }
+
+    /** A pillar's strata bands of one shade ({@code which} 0 dark, 1 light), at its own spacing. */
+    private void mesaStrata(Canvas c, float h, int which) {
+        for (int i = 0; i < colCount; i++) {
+            float l = colL[i];
+            float r = colR[i];
+            float top = colTop[i];
+            if (colFoot[i] - top < h * 0.08f) {
+                continue;
+            }
+            int seed = colSeed[i];
+            float sl = colSl[i];
+            float sr = colSr[i];
+            // Strata: 2-5 bands at this column's own spacing and thickness, light and dark.
+            int bands = 2 + (seed >>> 15) % 4;
+            float y = top + h * (0.02f + 0.03f * ((seed >>> 17) & 3));
+            for (int j = 0; j < bands && y < top + h * 0.5f; j++) {
+                int bj = (seed >>> (j * 3)) & 7;
+                float th = dp(3f + bj * 1.2f);
+                float ya = y;
+                float yb = y + th;
+                if (((seed >>> (20 + j)) & 1) == which) {
+                    quad(c, l - sl * (ya - top), ya, r + sr * (ya - top), ya, r + sr * (yb - top), yb,
+                            l - sl * (yb - top), yb);
+                }
+                y = yb + h * (0.025f + 0.012f * bj);
             }
         }
     }
 
-    /** A rounded cap stone (hoodoo cap or balanced boulder) on the pillar paths, shaded beneath. */
+    /**
+     * Records one tapered column for {@link #drawMesas}: body, a shadow flank of its own width, a
+     * sunlit right edge, a lit top (split around a notch if {@code notch} > 0), strata at its own
+     * spacing, and a crack or two. {@code sl}/{@code sr}: how far each side leans out per pixel of
+     * height.
+     */
+    private void column(float l, float r, float top, float foot, float sl, float sr, int seed, float h, float notch) {
+        if (colCount >= MAX_COLS) {
+            return;
+        }
+        int i = colCount++;
+        colL[i] = l;
+        colR[i] = r;
+        colTop[i] = top;
+        colFoot[i] = foot;
+        colSl[i] = sl;
+        colSr[i] = sr;
+        colSeed[i] = seed;
+        colNotch[i] = notch;
+    }
+
+    /** Records a rounded cap stone (hoodoo cap or balanced boulder), shaded beneath. */
     private void capStone(float cx, float baseY, float capW, float capH) {
-        float hw = capW / 2f;
-        path.addOval(cx - hw, baseY - capH, cx + hw, baseY + capH * 0.35f, Path.Direction.CW);
-        path2.addOval(cx - hw * 0.92f, baseY - capH * 0.05f, cx + hw * 0.92f, baseY + capH * 0.38f, Path.Direction.CW);
-        path3.addOval(cx + hw * 0.1f, baseY - capH * 0.95f, cx + hw * 0.78f, baseY - capH * 0.45f, Path.Direction.CW);
+        if (capCount >= MAX_CAPS) {
+            return;
+        }
+        int i = capCount++;
+        capX[i] = cx;
+        capBase[i] = baseY;
+        this.capW[i] = capW;
+        this.capH[i] = capH;
     }
 
     /**
@@ -2404,7 +3149,8 @@ final class CanyonFlightGame extends GameView {
         rivalX += rivalSpeed * dt;
         // It flies the next ring's height.
         float wanted = altFor((float) profile.typicalSpeed());
-        for (Gate g : gates) {
+        for (int gi = 0; gi < gates.size(); gi++) {
+            Gate g = gates.get(gi);
             if (g.at >= rivalX && !g.skipped) {
                 wanted = altFor(g.speed);
                 break;
@@ -2463,6 +3209,8 @@ final class CanyonFlightGame extends GameView {
         if (w == 0 || h == 0) {
             return;
         }
+        frameNo++;
+        bakeBudget = 1;
         float speed = boat.value();
         boolean live = started && !over && !finished;
         if (live) {
@@ -2520,7 +3268,8 @@ final class CanyonFlightGame extends GameView {
         float youY = skyBottom - (skyBottom - skyTop) * altitude;
         float band = (skyBottom - skyTop) * RING_BAND;
         // Magnet: close to the next ring and roughly lined up, drift toward its centre.
-        for (Gate g : gates) {
+        for (int gi = 0; gi < gates.size(); gi++) {
+            Gate g = gates.get(gi);
             if (g.resolved) {
                 continue;
             }
@@ -2559,7 +3308,8 @@ final class CanyonFlightGame extends GameView {
                 if (forksTaken < forkChoices.length) {
                     forkChoices[forksTaken++] = bestRoad;
                 }
-                for (Gate g : gates) {
+                for (int gi = 0; gi < gates.size(); gi++) {
+                    Gate g = gates.get(gi);
                     if (g.fork == f && g.branch != f.chosen) {
                         g.resolved = true;
                         g.skipped = true;
@@ -2573,7 +3323,8 @@ final class CanyonFlightGame extends GameView {
                     banner("LOW ROAD  -  EASY PACE, STAY UNDER THE SPIRE", ACCENT);
                 }
             }
-            for (Gate g : gates) {
+            for (int gi = 0; gi < gates.size(); gi++) {
+                Gate g = gates.get(gi);
                 if (g.resolved || g.at > x) {
                     continue;
                 }
@@ -2726,6 +3477,8 @@ final class CanyonFlightGame extends GameView {
                     Shader.TileMode.CLAMP);
             buildLight(h, dayT);
         }
+        ensureScenery(w, h);
+        ensureCorridor(w, ppm);
         // Opaque first: a shader is drawn at the paint's alpha, and the HUD leaves it at 20%.
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(0xFFFFFFFF);
@@ -2870,7 +3623,8 @@ final class CanyonFlightGame extends GameView {
         }
         drawTokens(c, w, dt);
         Gate next = null;
-        for (Gate g : gates) {
+        for (int gi = 0; gi < gates.size(); gi++) {
+            Gate g = gates.get(gi);
             if (!g.resolved) {
                 next = g;
                 break;
@@ -3013,7 +3767,8 @@ final class CanyonFlightGame extends GameView {
         // Honest near anything that is judged: within ~35 m of a ring or a fork, or close to rock,
         // the lift fades to nothing, so the plane is drawn exactly where the rules see it.
         float honest = 0f;
-        for (Gate g : gates) {
+        for (int gi = 0; gi < gates.size(); gi++) {
+            Gate g = gates.get(gi);
             if (g.resolved) {
                 continue;
             }
@@ -3067,7 +3822,8 @@ final class CanyonFlightGame extends GameView {
         float camT = (planeY - h * 0.5f) * 0.4f;
         camY += (camT - camY) * Math.min(1f, dt * 2.2f);
         float ringNear = 0f;
-        for (Gate g : gates) {
+        for (int gi = 0; gi < gates.size(); gi++) {
+            Gate g = gates.get(gi);
             if (g.resolved) {
                 continue;
             }

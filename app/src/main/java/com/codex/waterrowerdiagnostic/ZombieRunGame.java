@@ -1,6 +1,7 @@
 package com.codex.waterrowerdiagnostic;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
@@ -8,6 +9,8 @@ import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.RadialGradient;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Region;
 import android.graphics.Shader;
 import android.view.MotionEvent;
@@ -148,7 +151,6 @@ final class ZombieRunGame extends GameView {
     private final PersonalBests bests;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
-    private final Path darkPath = new Path();
 
     private float hordePaceSec = 150f;    // 2:30 /500
     private Phase phase = Phase.READY;
@@ -369,7 +371,6 @@ final class ZombieRunGame extends GameView {
     private float beamLen;
     private static final double BEAM_SPREAD = 0.26;
     private static final float GLOSS_UNIT = 100f;
-    private final float[] fenceLines = new float[4 * 220];
     /* Distance each part of the horde has walked, so their legs move with their own pace, not yours. */
     private float walkStride;
     private float bruteStride;
@@ -470,13 +471,86 @@ final class ZombieRunGame extends GameView {
     /** Silhouettes in the mass behind the pack. */
     private static final int MASS = 9;
 
+    /*
+     * 3.29.0, the tablet's GPU. Measured on the tablet: 21.5 fps, frames 46 ms apart, while
+     * render() itself took 2 ms - so the cost was in the renderer (Android 9's HWUI, Skia on GL),
+     * not in this code. The scene asked it for things it is slow at:
+     *  - big antialiased paths rebuilt every frame (the ridge and hills, 1,900 px wide) and every
+     *    dead tree drawn under the camera's ever-changing zoom: the renderer can only draw those by
+     *    rasterising an alpha mask on the CPU and uploading it as a texture, for every one of them,
+     *    every frame - about a million and a half pixels of software rasterising per frame;
+     *  - several hundred tiny scenery draws (railing bars, pebbles, tufts, gravestones), each of
+     *    them an op the render thread has to build;
+     *  - full-screen blended passes stacked up (the vignette over everything).
+     * The static layers are now baked ONCE into bitmaps ("strips") that repeat horizontally and are
+     * scrolled at the same parallax: one or two textured quads a layer instead of dozens or hundreds
+     * of draws. Trees, bats and the gap chevrons are bitmaps too. Nothing that moves, animates or
+     * is read by the chase was baked, and every strip was drawn by the very code that used to draw
+     * the layer live, so it looks the same - only the random pattern now repeats, every 1,900 px
+     * or more of the layer, which at its parallax is tens of metres of rowing.
+     */
+    /**
+     * Bitmap pixels per pre-zoom pixel. The camera zooms 1.16x at rest, ~1.46x when the horde is
+     * close and 1.5x when caught, so bake at 1.5 and the railing and road stay crisp at every zoom.
+     * On a dense screen (above 1.5 px per dp) it is lowered, as the detail is in dp, not in pixels.
+     */
+    private static final float STRIP_S = 1.5f;
+    private float stripS = STRIP_S;
+    /** Textures wider than this are split; old mobile GPUs cap textures at 2048 or 4096 px. */
+    private static final int STRIP_MAX_PX = 2048;
+    private static final int L_RIDGE = 0;
+    private static final int L_HILLS = 1;
+    private static final int L_WOOD = 2;
+    private static final int L_GRAVES = 3;
+    private static final int L_FENCE = 4;
+    private static final int L_LANE0 = 5;   // + lane index, three lanes
+    /** Repeats of each hash-driven layer: items per period. */
+    private static final int WOOD_N = 8;
+    private static final int GRAVE_N = 16;
+    private static final int FENCE_BARS = 126;   // a multiple of 9 (gap groups) and 7 (posts)
+    private static final int[] LANE_N = {32, 25, 21};
+
+    /** One repeating band of baked scenery: chunks side by side make one period. */
+    private static final class Strip {
+        Bitmap[] chunks;
+        float period;
+        float chunkW;
+        float top;
+        float height;
+        boolean alphaOnly;
+    }
+
+    private final Strip[] strips = new Strip[L_LANE0 + 3];
+    /** Draws baked bitmaps: filtered, never antialiased (a seam between tiles must not blend). */
+    private final Paint bmp = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final RectF stripDst = new RectF();
+    /** Period of the far ridge in pre-zoom pixels: two of its long waves. Set in bakeScenery. */
+    private float ridgeP = 3267f;
+    /* Dead trees as alpha bitmaps at twice their size, for the near row and the foreground. */
+    private static final float TREE_S = 2f;
+    private final Bitmap[] treeBmp = new Bitmap[3];
+    private final RectF[] treeDst = new RectF[3];
+    /* Bats: a sheet of wing poses. Gap chevrons: one sprite each way. */
+    private static final int BAT_POSES = 11;
+    private Bitmap batSheet;
+    private Bitmap chevSheet;
+    private final Rect spriteSrc = new Rect();
+    private final RectF spriteDst = new RectF();
+    /* Night: one clip per light hole, each a shape the renderer can clip analytically. */
+    private final Path beamHole = new Path();
+    private final Path[] holes = {new Path(), new Path(), new Path(), new Path(), new Path(), new Path()};
+
     ZombieRunGame(Context context, PersonalBests bests) {
         super(context);
         this.bests = bests;
         limb.setStyle(Paint.Style.STROKE);
         limb.setStrokeCap(Paint.Cap.ROUND);
         limb.setStrokeJoin(Paint.Join.ROUND);
+        // ADD is a plain fixed-function blend (one, one) on the GPU - no layer, no read-back. Kept.
         light.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.ADD));
+        // 3.29.0: render() paints every pixel of this view every frame (sky, then the ground), so
+        // the base class's flat background was one more full-view fill underneath it for nothing.
+        setBackground(null);
     }
 
     void setHordePace(float secondsPer500) {
@@ -691,21 +765,27 @@ final class ZombieRunGame extends GameView {
         float by = Math.max(dp(4f), headY - dp(22f) - bh);
         float br = bx + tw + padX * 2;
         float tailX = Math.max(bx + dp(16f), Math.min(br - dp(16f), headX));
+        // 3.29.0: the body is a plain rounded rect and the tail its own small triangle. As one
+        // combined path (rounded rect plus tail) it was a shape the renderer could only draw by
+        // rasterising it on the CPU - twice a frame, shadow and fill. The tail tucks 1dp under the
+        // body so no seam shows where they meet; it starts on the straight bottom edge, clear of
+        // the corners (tailX is kept 16dp from each end, the tail is 9dp either side).
         path.rewind();
-        path.addRoundRect(bx, by, br, by + bh, dp(16f), dp(16f), Path.Direction.CW);
-        path.moveTo(tailX - dp(9f), by + bh - dp(2f));
+        path.moveTo(tailX - dp(9f), by + bh - dp(1f));
         path.lineTo(headX, headY - dp(6f));
-        path.lineTo(tailX + dp(9f), by + bh - dp(2f));
+        path.lineTo(tailX + dp(9f), by + bh - dp(1f));
         path.close();
         c.save();
         c.scale(pop, pop, headX, headY);
         c.save();
         c.translate(dp(3f), dp(4f));
         paint.setColor(0x000000 | ((int) (90 * alpha) << 24));
+        c.drawRoundRect(bx, by, br, by + bh, dp(16f), dp(16f), paint);
         c.drawPath(path, paint);
         c.restore();
         paint.setColor(0xFFFFFFFF);
         paint.setAlpha((int) (240 * alpha));
+        c.drawRoundRect(bx, by, br, by + bh, dp(16f), dp(16f), paint);
         c.drawPath(path, paint);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(dp(2f));
@@ -2373,34 +2453,39 @@ final class ZombieRunGame extends GameView {
                            double sinceFlare, float burstY) {
         float lx = lampX >= 0 ? lampX : youX;
         float ly = lampX >= 0 ? lampY : groundY - 40f * FIGURE_SCALE * dp(1f);
-        darkPath.reset();
-        darkPath.setFillType(Path.FillType.WINDING);
-        buildBeam(darkPath, lx, ly, beamLen);
-        darkPath.addCircle(youX, groundY - dp(60f), dp(105f), Path.Direction.CW);
+        // 3.29.0: one clip per light hole instead of one path holding all of them. The holes and
+        // their union are exactly as before (successive DIFFERENCE clips cut the union). But a
+        // single path of circles plus the beam is a complex shape the renderer can only clip with
+        // a full-screen mask rasterised every frame; a lone circle or a triangle it can clip
+        // analytically in the shader. That holds for up to about four holes; the rare frame with
+        // more falls back to a mask, which is no worse than before.
+        c.save();
+        beamHole.rewind();
+        buildBeam(beamHole, lx, ly, beamLen);
+        c.clipPath(beamHole, Region.Op.DIFFERENCE);
+        int hole = 0;
+        clipHole(c, hole++, youX, groundY - dp(60f), dp(105f));
         // Light holes sized to the props, which are drawn at the figures' scale since 3.25.0.
         if (houseX >= 0) {
-            darkPath.addCircle(houseX, groundY - dp(60f), dp(150f), Path.Direction.CW);
+            clipHole(c, hole++, houseX, groundY - dp(60f), dp(150f));
         }
         if (survX >= 0) {
-            darkPath.addCircle(survX, groundY - dp(150f), dp(140f), Path.Direction.CW);
+            clipHole(c, hole++, survX, groundY - dp(150f), dp(140f));
         }
         if (nightDropX >= 0) {
             // The crate burns a beacon, and the parachute is white against the sky.
-            darkPath.addCircle(nightDropX, Math.min(groundY - dp(50f), nightDropY - dp(30f)),
-                    dp(130f), Path.Direction.CW);
+            clipHole(c, hole++, nightDropX, Math.min(groundY - dp(50f), nightDropY - dp(30f)), dp(130f));
         }
         if (nightWallX >= 0) {
-            darkPath.addCircle(nightWallX, groundY - dp(50f), dp(120f), Path.Direction.CW);
+            clipHole(c, hole++, nightWallX, groundY - dp(50f), dp(120f));
         }
         float flareLight = 0f;
         if (sinceFlare >= FLARE_FLIGHT && sinceFlare < FLARE_FLIGHT + 3.0) {
             flareLight = (float) (1 - (sinceFlare - FLARE_FLIGHT) / 3.0);
-            darkPath.addCircle(flareToX, burstY, dp(80f) + dp(520f) * flareLight, Path.Direction.CW);
+            clipHole(c, hole++, flareToX, burstY, dp(80f) + dp(520f) * flareLight);
         }
         double sinceFlash = sessionSeconds - lightningAt;
         int darkAlpha = sinceFlash >= 0 && sinceFlash < 0.5 ? 120 : 240;
-        c.save();
-        c.clipPath(darkPath, Region.Op.DIFFERENCE);
         paint.setColor((darkAlpha << 24) | 0x030509);
         c.drawRect(-dp(40f), -dp(40f), w + dp(40f), h + dp(40f), paint);
         c.restore();
@@ -2422,6 +2507,14 @@ final class ZombieRunGame extends GameView {
             paint.setColor(0xFFFF4A4A);
             c.drawCircle(eyeX[i], eyeY[i], dp(3.2f), paint);
         }
+    }
+
+    /** Cuts one round light hole out of the night; each hole is its own path, a lone circle. */
+    private void clipHole(Canvas c, int i, float x, float y, float r) {
+        Path p = holes[i];
+        p.rewind();
+        p.addCircle(x, y, r, Path.Direction.CW);
+        c.clipPath(p, Region.Op.DIFFERENCE);
     }
 
     /** The torch cone: forward along the ground, swinging back over your shoulder when something closes. */
@@ -2931,6 +3024,350 @@ final class ZombieRunGame extends GameView {
                     new int[] {tone(skins[k], 1.35f), skins[k], tone(skins[k], 0.5f)},
                     new float[] {0f, 0.45f, 1f}, clamp);
         }
+        bakeScenery();
+    }
+
+    /* ---------- 3.29.0: baked scenery (see the note on STRIP_S) ---------- */
+
+    /** Bat sprite cell, in dp about the bat's body: half its width, and how far up and down. */
+    private static final float BAT_HALF_W = 17f;
+    private static final float BAT_UP = 15f;
+    private static final float BAT_DOWN = 11f;
+    /** Chevron sprite cell, in dp either side of its centre. */
+    private static final float CHEV_HALF = 9f;
+
+    /** {@code j} mod {@code n}, never negative (Math.floorMod is API 24; this app runs on 23). */
+    private static int wrap(int j, int n) {
+        int m = j % n;
+        return m < 0 ? m + n : m;
+    }
+
+    /**
+     * Bakes every static layer for this view size. Runs from ensureScene, so once per game screen;
+     * it allocates, which is fine here and nowhere in the frame loop. A few hundred milliseconds
+     * on the tablet, inside the first frame, while the district map is up.
+     */
+    private void bakeScenery() {
+        if (strips[L_RIDGE] != null) {
+            return;   // nothing baked depends on the view size, only on dp: once per game
+        }
+        stripS = STRIP_S / Math.max(1f, dp(1f) / 1.5f);
+        // Bake-only paints, so the live ones keep whatever state the frame loop expects.
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Paint ln = new Paint(Paint.ANTI_ALIAS_FLAG);
+        ln.setStyle(Paint.Style.STROKE);
+        ln.setStrokeCap(Paint.Cap.ROUND);
+        ln.setStrokeJoin(Paint.Join.ROUND);
+
+        ridgeP = Math.round(4.0 * Math.PI * dp(260f));
+        strips[L_RIDGE] = bakeStrip(L_RIDGE, ridgeP, -dp(178f), dp(182f), true, p, ln);
+        strips[L_HILLS] = bakeStrip(L_HILLS, (float) (3.0 * Math.PI * dp(160f)), -dp(93f), dp(97f), true, p, ln);
+
+        // The far wood: as tall as its largest tree (0.55 x 1.25 of the shape), standing 2dp up.
+        RectF all = new RectF();
+        RectF one = new RectF();
+        for (int k = 0; k < 3; k++) {
+            treeShape[k].computeBounds(one, true);
+            if (k == 0) {
+                all.set(one);
+            } else {
+                all.union(one);
+            }
+        }
+        float woodK = 0.55f * 1.25f;
+        float woodTop = -dp(2f) + all.top * woodK - dp(4f);
+        float woodBottom = -dp(2f) + Math.max(0f, all.bottom) * woodK + dp(4f);
+        strips[L_WOOD] = bakeStrip(L_WOOD, WOOD_N * dp(240f), woodTop, woodBottom - woodTop, true, p, ln);
+
+        strips[L_GRAVES] = bakeStrip(L_GRAVES, GRAVE_N * dp(118f), -dp(90f), dp(97f), false, p, ln);
+        strips[L_FENCE] = bakeStrip(L_FENCE, FENCE_BARS * dp(15f), -dp(50f), dp(52f), false, p, ln);
+        for (int lane = 0; lane < 3; lane++) {
+            float laneY = dp(3f + 9f * lane);
+            strips[L_LANE0 + lane] = bakeStrip(L_LANE0 + lane, LANE_N[lane] * dp(60f + 16f * lane),
+                    laneY - dp(22f), dp(38f), false, p, ln);
+        }
+        bakeTrees(p);
+        bakeSprites(p, ln);
+    }
+
+    /**
+     * One period of a layer, drawn by {@link #paintLayer} into bitmaps no wider than
+     * {@link #STRIP_MAX_PX}. Coordinates are pre-zoom pixels with the road's edge at y = 0.
+     */
+    private Strip bakeStrip(int layer, float period, float top, float height, boolean alphaOnly, Paint p, Paint ln) {
+        Strip st = new Strip();
+        st.period = period;
+        st.top = top;
+        st.height = height;
+        st.alphaOnly = alphaOnly;
+        int totalPx = (int) Math.ceil(period * stripS);
+        int n = Math.max(1, (totalPx + STRIP_MAX_PX - 1) / STRIP_MAX_PX);
+        st.chunkW = period / n;
+        int bw = Math.max(1, (int) Math.ceil(st.chunkW * stripS));
+        int bh = Math.max(1, (int) Math.ceil(height * stripS));
+        st.chunks = new Bitmap[n];
+        for (int i = 0; i < n; i++) {
+            Bitmap b = Bitmap.createBitmap(bw, bh, alphaOnly ? Bitmap.Config.ALPHA_8 : Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(b);
+            // Exactly one chunk's width onto exactly the bitmap, so the tiles meet without a seam.
+            cv.scale(bw / st.chunkW, bh / height);
+            cv.translate(-i * st.chunkW, -top);
+            paintLayer(cv, layer, period, p, ln);
+            b.prepareToDraw();
+            st.chunks[i] = b;
+        }
+        return st;
+    }
+
+    /**
+     * Scrolls a baked layer: the same offset arithmetic the live layer used, so it sits and moves
+     * exactly where the live one did. Tiles are drawn edge to edge with a filtered, non-antialiased
+     * paint, so every pixel belongs to exactly one tile and no seam can blend in.
+     */
+    private void drawStrip(Canvas c, Strip st, double offsetPx, float groundY, int colour, float left, float right) {
+        if (st == null) {
+            return;
+        }
+        float off = (float) (offsetPx % st.period);
+        if (off < 0f) {
+            off += st.period;
+        }
+        float x0 = -off;
+        while (x0 > left) {
+            x0 -= st.period;
+        }
+        bmp.setColor(st.alphaOnly ? colour : 0xFFFFFFFF);
+        float top = groundY + st.top;
+        float bottom = top + st.height;
+        for (; x0 < right; x0 += st.period) {
+            for (int i = 0; i < st.chunks.length; i++) {
+                float cx = x0 + i * st.chunkW;
+                if (cx + st.chunkW < left || cx > right) {
+                    continue;
+                }
+                stripDst.set(cx, top, cx + st.chunkW, bottom);
+                c.drawBitmap(st.chunks[i], null, stripDst, bmp);
+            }
+        }
+    }
+
+    /** The nearer hills' height above the road at strip position {@code u}; repeats every pi x 160dp. */
+    private float hillsLocal(float u) {
+        return -dp(40f) - (float) Math.abs(Math.sin(u / dp(160f)) * dp(50f));
+    }
+
+    /**
+     * Draws one period of a layer for baking, by the code that used to draw it live every frame,
+     * with each hash-driven index taken modulo the layer's repeat. Items just outside the period
+     * are drawn too, so whatever crosses a tile's edge is whole on both sides of the seam. Alpha
+     * layers are drawn in opaque black: only their coverage is kept, the colour comes at draw time.
+     */
+    private void paintLayer(Canvas cv, int layer, float period, Paint p, Paint ln) {
+        p.setStyle(Paint.Style.FILL);
+        if (layer == L_RIDGE || layer == L_HILLS) {
+            // A polyline at about the live path's 40dp step, which now divides the period exactly.
+            int n = Math.max(1, Math.round(period / dp(40f)));
+            float step = period / n;
+            Path outline = new Path();
+            outline.moveTo(-step, dp(4f));
+            for (int i = -1; i <= n + 1; i++) {
+                float u = i * step;
+                outline.lineTo(u, layer == L_RIDGE ? ridgeLocal(u) : hillsLocal(u));
+            }
+            outline.lineTo((n + 1) * step, dp(4f));
+            outline.close();
+            p.setColor(0xFF000000);
+            cv.drawPath(outline, p);
+        } else if (layer == L_WOOD) {
+            float gap = dp(240f);
+            int seed = 101;
+            float base = -dp(2f);
+            p.setColor(0xFF000000);
+            for (int j = -2; j < WOOD_N + 2; j++) {
+                int k = wrap(j, WOOD_N);
+                if (hash(k * 7 + seed) < 0.25f) {
+                    continue;
+                }
+                float jx = j * gap + (hash(k * 13 + seed) - 0.5f) * gap * 0.6f;
+                float sc = 0.55f * (0.8f + 0.45f * hash(k * 5 + seed));
+                Path shape = treeShape[Math.min(2, (int) (hash(k * 3 + seed) * 3))];
+                cv.save();
+                cv.translate(jx, base);
+                cv.scale(hash(k * 11 + seed) < 0.5f ? -sc : sc, sc);
+                cv.drawPath(shape, p);
+                cv.restore();
+            }
+        } else if (layer == L_GRAVES) {
+            float sGap = dp(118f);
+            for (int j = -1; j <= GRAVE_N; j++) {
+                int k = wrap(j, GRAVE_N);
+                float sx = j * sGap + (hash(k * 17 + 5) - 0.5f) * dp(50f);
+                float sc = 0.85f + 0.4f * hash(k * 19 + 3);
+                float tilt = (hash(k * 23 + 9) - 0.5f) * 12f;
+                int type = Math.min(3, (int) (hash(k * 29 + 1) * 4));
+                float base = -dp(3f) + hash(k * 31) * dp(4f);
+                p.setColor(0x55000000);
+                cv.drawOval(sx - dp(20f) * sc, base - dp(3f), sx + dp(24f) * sc, base + dp(3f), p);
+                cv.save();
+                cv.translate(sx, base);
+                cv.rotate(tilt);
+                cv.scale(sc, sc);
+                cv.translate(dp(2.4f), -dp(1.4f));
+                p.setColor(0xFF4E5B72);
+                cv.drawPath(stoneShape[type], p);
+                cv.translate(-dp(2.4f), dp(1.4f));
+                p.setColor(0xFF262F3E);
+                cv.drawPath(stoneShape[type], p);
+                cv.restore();
+                if (hash(k * 37 + 2) < 0.16f) {
+                    // The candle's stick; its flame and glow flicker live in drawBackdrop.
+                    float fx = sx + dp(22f) * sc;
+                    p.setColor(0xFFD8CFB0);
+                    cv.drawRect(fx - dp(1.6f), base - dp(9f), fx + dp(1.6f), base, p);
+                }
+            }
+        } else if (layer == L_FENCE) {
+            float bar = dp(15f);
+            float fb = -dp(1f);
+            float ft = -dp(36f);
+            ln.setStrokeWidth(dp(2.2f));
+            ln.setColor(0xFF0A0E16);
+            for (int j = -1; j <= FENCE_BARS; j++) {
+                // The fallen sections: whole groups of nine bars missing, as before.
+                if (hash(wrap(j, FENCE_BARS) / 9 * 13 + 5) < 0.12f) {
+                    continue;
+                }
+                cv.drawLine(j * bar, fb, j * bar, ft, ln);
+            }
+            p.setColor(0xFF0A0E16);
+            cv.drawRect(-bar, ft + dp(5f), period + bar, ft + dp(8f), p);
+            cv.drawRect(-bar, fb - dp(9f), period + bar, fb - dp(6f), p);
+            p.setColor(0x4A5A6E8E);
+            cv.drawRect(-bar, ft + dp(5f), period + bar, ft + dp(6f), p);
+            float pGap = bar * 7;
+            for (int m = -1; m <= FENCE_BARS / 7; m++) {
+                float x = m * pGap;
+                p.setColor(0xFF0A0E16);
+                cv.drawRect(x - dp(3.5f), ft - dp(4f), x + dp(3.5f), fb, p);
+                cv.drawCircle(x, ft - dp(7f), dp(4.5f), p);
+                p.setColor(0x665A6E8E);
+                cv.drawRect(x + dp(2f), ft - dp(4f), x + dp(3.5f), fb, p);
+                cv.drawCircle(x + dp(1.5f), ft - dp(8.5f), dp(1.6f), p);
+            }
+        } else {
+            int lane = layer - L_LANE0;
+            int items = LANE_N[lane];
+            float pg = dp(60f + 16f * lane);
+            float laneY = dp(3f + 9f * lane);
+            float big = 0.85f + 0.3f * lane;
+            ln.setStrokeWidth(dp(2f));
+            ln.setColor(0xFF33452F);
+            for (int j = -1; j <= items; j++) {
+                int k = wrap(j, items) + lane * 7919;
+                float hx = hash(k * 41 + 7);
+                float px = j * pg + hx * pg * 0.8f;
+                float py = laneY + hash(k * 43 + 1) * dp(7f);
+                if (hx < 0.55f) {
+                    float r = (dp(2.5f) + hash(k * 47) * dp(4f)) * big;
+                    p.setColor(0xFF242522);
+                    cv.drawOval(px - r * 1.4f, py - r * 0.8f, px + r * 1.4f, py + r * 0.6f, p);
+                    p.setColor(0xFF575A5C);
+                    cv.drawOval(px - r * 0.5f, py - r * 0.8f, px + r * 1.1f, py - r * 0.15f, p);
+                } else {
+                    cv.drawLine(px, py, px - dp(5f) * big, py - dp(10f) * big, ln);
+                    cv.drawLine(px, py, px + dp(1f), py - dp(13f) * big, ln);
+                    cv.drawLine(px, py, px + dp(6f) * big, py - dp(9f) * big, ln);
+                }
+            }
+        }
+    }
+
+    /** Each dead-tree shape as an alpha bitmap at {@link #TREE_S}x, with the rect it fills. */
+    private void bakeTrees(Paint p) {
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xFF000000);
+        for (int k = 0; k < 3; k++) {
+            RectF b = new RectF();
+            treeShape[k].computeBounds(b, true);
+            b.inset(-dp(2f), -dp(2f));
+            int bw = Math.max(1, (int) Math.ceil(b.width() * TREE_S));
+            int bh = Math.max(1, (int) Math.ceil(b.height() * TREE_S));
+            Bitmap bm = Bitmap.createBitmap(bw, bh, Bitmap.Config.ALPHA_8);
+            Canvas cv = new Canvas(bm);
+            cv.scale(bw / b.width(), bh / b.height());
+            cv.translate(-b.left, -b.top);
+            cv.drawPath(treeShape[k], p);
+            // Near trees draw at about half this size: mip levels keep thin branches from crawling.
+            bm.setHasMipMap(true);
+            bm.prepareToDraw();
+            treeBmp[k] = bm;
+            treeDst[k] = b;
+        }
+    }
+
+    /** The bat wing poses and the two gap chevrons, as alpha sprite sheets at 2x. */
+    private void bakeSprites(Paint p, Paint ln) {
+        float s = 2f;
+        int cw = (int) Math.ceil(dp(2f * BAT_HALF_W) * s);
+        int ch = (int) Math.ceil(dp(BAT_UP + BAT_DOWN) * s);
+        Bitmap sheet = Bitmap.createBitmap(cw * BAT_POSES, ch, Bitmap.Config.ALPHA_8);
+        Canvas cv = new Canvas(sheet);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xFF000000);
+        float sp = dp(15f);
+        for (int i = 0; i < BAT_POSES; i++) {
+            // The live wing, unchanged, at bx = by = 0 and this pose's flap.
+            float flap = dp(8f) * (-1f + 2f * i / (BAT_POSES - 1));
+            batPath.rewind();
+            batPath.moveTo(0, -dp(2f));
+            batPath.quadTo(-sp * 0.5f, -flap - dp(5f), -sp, -flap);
+            batPath.lineTo(-sp * 0.72f, -flap * 0.4f + dp(1f));
+            batPath.lineTo(-sp * 0.45f, -flap * 0.25f + dp(3f));
+            batPath.lineTo(-sp * 0.2f, dp(1.5f));
+            batPath.lineTo(0, dp(3f));
+            batPath.lineTo(sp * 0.2f, dp(1.5f));
+            batPath.lineTo(sp * 0.45f, -flap * 0.25f + dp(3f));
+            batPath.lineTo(sp * 0.72f, -flap * 0.4f + dp(1f));
+            batPath.lineTo(sp, -flap);
+            batPath.quadTo(sp * 0.5f, -flap - dp(5f), 0, -dp(2f));
+            batPath.close();
+            cv.save();
+            cv.translate(i * cw, 0);
+            cv.scale(cw / dp(2f * BAT_HALF_W), ch / dp(BAT_UP + BAT_DOWN));
+            cv.translate(dp(BAT_HALF_W), dp(BAT_UP));
+            cv.drawPath(batPath, p);
+            cv.drawCircle(0, 0, dp(3.2f), p);
+            cv.restore();
+        }
+        sheet.setHasMipMap(true);
+        sheet.prepareToDraw();
+        batSheet = sheet;
+
+        int cc = (int) Math.ceil(dp(2f * CHEV_HALF) * s);
+        Bitmap chev = Bitmap.createBitmap(cc * 2, cc, Bitmap.Config.ALPHA_8);
+        cv = new Canvas(chev);
+        ln.setStrokeWidth(dp(3.5f));
+        ln.setColor(0xFF000000);
+        float hw = dp(5f);
+        float hh = dp(6f);
+        Path one = new Path();
+        for (int cell = 0; cell < 2; cell++) {
+            // Cell 0 points right (closing), cell 1 left (pulling away), as the live stroke did.
+            float dir = cell == 0 ? 1f : -1f;
+            one.rewind();
+            one.moveTo(-hw * dir, -hh);
+            one.lineTo(hw * dir, 0);
+            one.lineTo(-hw * dir, hh);
+            cv.save();
+            cv.translate(cell * cc, 0);
+            cv.scale(cc / dp(2f * CHEV_HALF), cc / dp(2f * CHEV_HALF));
+            cv.translate(dp(CHEV_HALF), dp(CHEV_HALF));
+            cv.drawPath(one, ln);
+            cv.restore();
+        }
+        chev.setHasMipMap(true);
+        chev.prepareToDraw();
+        chevSheet = chev;
     }
 
     /** One figure unit in pixels: the brute is half as big again, survivors a little smaller. */
@@ -3024,10 +3461,16 @@ final class ZombieRunGame extends GameView {
         stoneShape[3] = p3;
     }
 
-    /** Torsos in hip-local coordinates (up is -y, the direction of travel +x), per figure kind. */
+    /**
+     * Torsos in hip-local coordinates (up is -y, the direction of travel +x), per figure kind.
+     * 3.29.0: built in figure units and scaled by the canvas when drawn. A path whose own
+     * coordinates stay small (here under 20 units) is one the renderer caches once as a distance
+     * field and reuses at any size and angle; the brute's torso, built in pixels, was over that
+     * limit and was re-rasterised on the CPU every frame it leaned.
+     */
     private void buildTorsos() {
         for (int k = 0; k < 5; k++) {
-            float s = figureUnit(k);
+            float s = 1f;
             Path p = new Path();
             if (k == K_YOU || k == K_SURVIVOR) {
                 p.moveTo(-4.4f * s, 0.5f * s);
@@ -3092,7 +3535,10 @@ final class ZombieRunGame extends GameView {
         }
         paint.setColor(0xFFFFFFFF); // a shader draws at the paint's alpha
         paint.setShader(skyShader);
-        c.drawRect(0, 0, w, h, paint);
+        // 3.29.0: down to just past the road, not the whole view. The ground is drawn over
+        // everything below groundY anyway; 100dp covers the camera's roll (+-4 deg, ~66 px at the
+        // screen edge) and the shake, so no pixel is ever left unpainted.
+        c.drawRect(0, 0, w, Math.min(h, groundY + dp(100f)), paint);
         paint.setShader(null);
 
         // Stars, fading as the sky reddens.
@@ -3151,9 +3597,18 @@ final class ZombieRunGame extends GameView {
     }
 
     private float ridgeY(float x, double scroll, float ppm, float groundY) {
-        float wx = (float) ((x + scroll * ppm * 0.06) / dp(260f));
-        return groundY - dp(100f) - (0.5f + 0.5f * (float) Math.sin(wx)) * dp(55f)
-                - (0.5f + 0.5f * (float) Math.sin(wx * 2.3f + 1.3f)) * dp(20f);
+        return groundY + ridgeLocal((x + scroll * ppm * 0.06) % ridgeP);
+    }
+
+    /**
+     * Height of the far ridge above the road at strip position {@code u}. 3.29.0: periodic in
+     * {@link #ridgeP} (two long waves) so it can be baked into a repeating strip; the second wave
+     * runs 2.5x the first instead of 2.3x, which is what makes it repeat. Same heights, same feel.
+     */
+    private float ridgeLocal(double u) {
+        double wx = u * (4.0 * Math.PI) / ridgeP;
+        return -dp(100f) - (0.5f + 0.5f * (float) Math.sin(wx)) * dp(55f)
+                - (0.5f + 0.5f * (float) Math.sin(wx * 2.5 + 1.3)) * dp(20f);
     }
 
     /**
@@ -3164,8 +3619,10 @@ final class ZombieRunGame extends GameView {
     private void drawBackdrop(Canvas c, float w, float h, float groundY, float ppm, double scroll, float dt) {
         float t = (float) sessionSeconds;
 
-        // Bats.
-        paint.setColor(0xFF04060B);
+        // Bats. 3.29.0: each wing pose is a cell of one baked sheet, so the five bats are five
+        // quads of one texture (one batched draw) instead of a new path every frame.
+        bmp.setColor(0xFF04060B);
+        float batCellW = batSheet.getWidth() / (float) BAT_POSES;
         for (int i = 0; i < batX.length; i++) {
             batX[i] -= batSpeed[i] * dt;
             if (batX[i] < -0.05f) {
@@ -3174,36 +3631,17 @@ final class ZombieRunGame extends GameView {
             }
             float bx = batX[i] * w;
             float by = batY[i] * h + (float) Math.sin(t * 2 + i) * dp(10f);
-            float flap = (float) Math.sin(t * 14 + i * 2) * dp(8f);
-            float sp = dp(15f);
-            batPath.rewind();
-            batPath.moveTo(bx, by - dp(2f));
-            batPath.quadTo(bx - sp * 0.5f, by - flap - dp(5f), bx - sp, by - flap);
-            batPath.lineTo(bx - sp * 0.72f, by - flap * 0.4f + dp(1f));
-            batPath.lineTo(bx - sp * 0.45f, by - flap * 0.25f + dp(3f));
-            batPath.lineTo(bx - sp * 0.2f, by + dp(1.5f));
-            batPath.lineTo(bx, by + dp(3f));
-            batPath.lineTo(bx + sp * 0.2f, by + dp(1.5f));
-            batPath.lineTo(bx + sp * 0.45f, by - flap * 0.25f + dp(3f));
-            batPath.lineTo(bx + sp * 0.72f, by - flap * 0.4f + dp(1f));
-            batPath.lineTo(bx + sp, by - flap);
-            batPath.quadTo(bx + sp * 0.5f, by - flap - dp(5f), bx, by - dp(2f));
-            batPath.close();
-            c.drawPath(batPath, paint);
-            c.drawCircle(bx, by, dp(3.2f), paint);
+            float flapK = (float) Math.sin(t * 14 + i * 2);
+            int pose = Math.round((flapK + 1f) * 0.5f * (BAT_POSES - 1));
+            spriteSrc.set(Math.round(pose * batCellW), 0, Math.round((pose + 1) * batCellW), batSheet.getHeight());
+            spriteDst.set(bx - dp(BAT_HALF_W), by - dp(BAT_UP), bx + dp(BAT_HALF_W), by + dp(BAT_DOWN));
+            c.drawBitmap(batSheet, spriteSrc, spriteDst, bmp);
         }
 
-        // Far ridge, palest: it sits deepest in the haze.
-        float step = dp(40f);
-        path.rewind();
-        path.moveTo(-step, groundY);
-        for (float x = -step; x <= w + step; x += step) {
-            path.lineTo(x, ridgeY(x, scroll, ppm, groundY));
-        }
-        path.lineTo(w + step, groundY);
-        path.close();
-        paint.setColor(0xFF19233A);
-        c.drawPath(path, paint);
+        // Far ridge, palest: it sits deepest in the haze. Baked (3.29.0).
+        float stripL = -dp(120f);
+        float stripR = w + dp(120f);
+        drawStrip(c, strips[L_RIDGE], scroll * ppm * 0.06, groundY, 0xFF19233A, stripL, stripR);
         float churchGap = dp(1900f);
         float cOff = (float) ((scroll * ppm * 0.06) % churchGap);
         for (float cx = dp(700f) - cOff; cx < w + dp(100f); cx += churchGap) {
@@ -3212,17 +3650,8 @@ final class ZombieRunGame extends GameView {
             }
         }
 
-        // Nearer hills.
-        path.rewind();
-        path.moveTo(-step, groundY);
-        for (float x = -step; x <= w + step; x += step) {
-            float wx = (float) ((x + scroll * ppm * 0.15) / dp(160f));
-            path.lineTo(x, groundY - dp(40f) - (float) Math.abs(Math.sin(wx) * dp(50f)));
-        }
-        path.lineTo(w + step, groundY);
-        path.close();
-        paint.setColor(0xFF111A2A);
-        c.drawPath(path, paint);
+        // Nearer hills. Baked (3.29.0).
+        drawStrip(c, strips[L_HILLS], scroll * ppm * 0.15, groundY, 0xFF111A2A, stripL, stripR);
 
         // Glowing eyes blinking in the dark between the hills.
         for (int i = 0; i < 6; i++) {
@@ -3241,10 +3670,13 @@ final class ZombieRunGame extends GameView {
             }
         }
 
-        // A far wood, hazy.
-        drawTreeRow(c, w, groundY - dp(2f), scroll * ppm * 0.25, dp(240f), 0.55f, 0xFF121A2A, 101, false);
+        // A far wood, hazy. Baked (3.29.0).
+        drawStrip(c, strips[L_WOOD], scroll * ppm * 0.25, groundY, 0xFF121A2A, stripL, stripR);
 
-        // The graveyard: stones of four shapes, leaning, lit on the moon's side, a candle here and there.
+        // The graveyard: stones of four shapes, leaning, lit on the moon's side, a candle here and
+        // there. 3.29.0: the stones and candle sticks are baked; the flames and their glow flicker
+        // live, at the same places (the strip and this loop share one periodic index).
+        drawStrip(c, strips[L_GRAVES], scroll * ppm * 0.3, groundY, 0xFFFFFFFF, stripL, stripR);
         float sGap = dp(118f);
         double so = scroll * ppm * 0.3;
         float sOff = (float) (so % sGap);
@@ -3254,31 +3686,14 @@ final class ZombieRunGame extends GameView {
             if (x > w + sGap) {
                 break;
             }
-            int k = s0 + j;
-            float sx = x + (hash(k * 17 + 5) - 0.5f) * dp(50f);
-            float sc = 0.85f + 0.4f * hash(k * 19 + 3);
-            float tilt = (hash(k * 23 + 9) - 0.5f) * 12f;
-            int type = Math.min(3, (int) (hash(k * 29 + 1) * 4));
-            float base = groundY - dp(3f) + hash(k * 31) * dp(4f);
-            paint.setColor(0x55000000);
-            c.drawOval(sx - dp(20f) * sc, base - dp(3f), sx + dp(24f) * sc, base + dp(3f), paint);
-            c.save();
-            c.translate(sx, base);
-            c.rotate(tilt);
-            c.scale(sc, sc);
-            c.translate(dp(2.4f), -dp(1.4f));
-            paint.setColor(0xFF4E5B72);
-            c.drawPath(stoneShape[type], paint);
-            c.translate(-dp(2.4f), dp(1.4f));
-            paint.setColor(0xFF262F3E);
-            c.drawPath(stoneShape[type], paint);
-            c.restore();
+            int k = wrap(s0 + j, GRAVE_N);
             if (hash(k * 37 + 2) < 0.16f) {
+                float sx = x + (hash(k * 17 + 5) - 0.5f) * dp(50f);
+                float sc = 0.85f + 0.4f * hash(k * 19 + 3);
+                float base = groundY - dp(3f) + hash(k * 31) * dp(4f);
                 float fx = sx + dp(22f) * sc;
-                float flick = 0.7f + 0.3f * (float) Math.sin(t * 9 + k);
+                float flick = 0.7f + 0.3f * (float) Math.sin(t * 9 + s0 + j);
                 Fx.glow(c, fx, base - dp(12f), dp(24f), ((int) (0x70 * flick) << 24) | 0xFFB050);
-                paint.setColor(0xFFD8CFB0);
-                c.drawRect(fx - dp(1.6f), base - dp(9f), fx + dp(1.6f), base, paint);
                 paint.setColor(0xFFFFD27A);
                 c.drawCircle(fx, base - dp(11.5f) - flick * dp(0.8f), dp(1.8f), paint);
             }
@@ -3291,41 +3706,8 @@ final class ZombieRunGame extends GameView {
         drawTreeRow(c, w, groundY + dp(2f), scroll * ppm * 0.45, dp(380f), 1.05f, 0xFF070A11, 211, true);
 
         // The cemetery railing: bars, two rails, posts with ball finials, a gap where it has fallen.
-        float bar = dp(15f);
-        double fo = scroll * ppm * 0.6;
-        float fOff = (float) (fo % bar);
-        int f0 = (int) Math.floor(fo / bar);
-        float fb = groundY - dp(1f);
-        float ft = groundY - dp(36f);
-        int nl = 0;
-        int j0 = 0;
-        for (float x = -fOff; x < w + bar && nl <= fenceLines.length - 4; x += bar, j0++) {
-            if (hash((f0 + j0) / 9 * 13 + 5) < 0.12f) {
-                continue;
-            }
-            fenceLines[nl++] = x;
-            fenceLines[nl++] = fb;
-            fenceLines[nl++] = x;
-            fenceLines[nl++] = ft;
-        }
-        limb.setStrokeWidth(dp(2.2f));
-        limb.setColor(0xFF0A0E16);
-        c.drawLines(fenceLines, 0, nl, limb);
-        paint.setColor(0xFF0A0E16);
-        c.drawRect(-dp(20f), ft + dp(5f), w + dp(20f), ft + dp(8f), paint);
-        c.drawRect(-dp(20f), fb - dp(9f), w + dp(20f), fb - dp(6f), paint);
-        paint.setColor(0x4A5A6E8E);
-        c.drawRect(-dp(20f), ft + dp(5f), w + dp(20f), ft + dp(6f), paint);
-        float pGap = bar * 7;
-        float pOff = (float) (fo % pGap);
-        for (float x = -pOff; x < w + pGap; x += pGap) {
-            paint.setColor(0xFF0A0E16);
-            c.drawRect(x - dp(3.5f), ft - dp(4f), x + dp(3.5f), fb, paint);
-            c.drawCircle(x, ft - dp(7f), dp(4.5f), paint);
-            paint.setColor(0x665A6E8E);
-            c.drawRect(x + dp(2f), ft - dp(4f), x + dp(3.5f), fb, paint);
-            c.drawCircle(x + dp(1.5f), ft - dp(8.5f), dp(1.6f), paint);
-        }
+        // 3.29.0: baked - it was ~125 round-capped bars, each one a path the renderer built.
+        drawStrip(c, strips[L_FENCE], scroll * ppm * 0.6, groundY, 0xFFFFFFFF, stripL, stripR);
 
         // The ground, receding into the dark, and the road you run on.
         shade.setColor(0xFFFFFFFF);
@@ -3342,37 +3724,10 @@ final class ZombieRunGame extends GameView {
 
         // 3.26.0: the road has depth. Pebbles and tufts in three lanes, the far edge (where the
         // houses stand) slowest and the near edge fastest, so the ground streams under your feet.
-        limb.setStrokeWidth(dp(2f));
-        limb.setColor(0xFF33452F);
+        // 3.29.0: each lane is baked (about 200 pebble and tuft draws a frame before).
         for (int lane = 0; lane < 3; lane++) {
-            float par = 1.4f + 0.8f * lane;
-            float pg = dp(60f + 16f * lane);
-            float laneY = groundY + dp(3f + 9f * lane);
-            float big = 0.85f + 0.3f * lane;
-            double po = scroll * ppm * par;
-            float poOff = (float) (po % pg);
-            int p0 = (int) Math.floor(po / pg);
-            for (int j = -1; ; j++) {
-                float x = j * pg - poOff;
-                if (x > w + pg) {
-                    break;
-                }
-                int k = p0 + j + lane * 7919;
-                float hx = hash(k * 41 + 7);
-                float px = x + hx * pg * 0.8f;
-                float py = laneY + hash(k * 43 + 1) * dp(7f);
-                if (hx < 0.55f) {
-                    float r = (dp(2.5f) + hash(k * 47) * dp(4f)) * big;
-                    paint.setColor(0xFF242522);
-                    c.drawOval(px - r * 1.4f, py - r * 0.8f, px + r * 1.4f, py + r * 0.6f, paint);
-                    paint.setColor(0xFF575A5C);
-                    c.drawOval(px - r * 0.5f, py - r * 0.8f, px + r * 1.1f, py - r * 0.15f, paint);
-                } else {
-                    c.drawLine(px, py, px - dp(5f) * big, py - dp(10f) * big, limb);
-                    c.drawLine(px, py, px + dp(1f), py - dp(13f) * big, limb);
-                    c.drawLine(px, py, px + dp(6f) * big, py - dp(9f) * big, limb);
-                }
-            }
+            drawStrip(c, strips[L_LANE0 + lane], scroll * ppm * (1.4f + 0.8f * lane), groundY, 0xFFFFFFFF,
+                    stripL, stripR);
         }
 
         // The field in front of the road, in two bands, each faster than the one behind it: grass
@@ -3428,12 +3783,17 @@ final class ZombieRunGame extends GameView {
         }
     }
 
-    /** A row of dead trees from the cached shapes, mirrored and scaled per tree, with gaps. */
+    /**
+     * A row of dead trees from the cached shapes, mirrored and scaled per tree, with gaps. 3.29.0:
+     * drawn from the baked tree bitmaps - as paths, under the camera's changing zoom and the sway,
+     * each tree was re-rasterised on the CPU and re-uploaded every frame. The far wood row
+     * ({@code sway} false) is baked whole into a strip and no longer comes through here.
+     */
     private void drawTreeRow(Canvas c, float w, float base, double offsetPx, float gap, float scale, int colour,
                              int seed, boolean sway) {
         float off = (float) (offsetPx % gap);
         int k0 = (int) Math.floor(offsetPx / gap);
-        paint.setColor(colour);
+        bmp.setColor(colour);
         for (int j = -1; ; j++) {
             float x = j * gap - off;
             if (x > w + gap) {
@@ -3445,14 +3805,14 @@ final class ZombieRunGame extends GameView {
             }
             float jx = x + (hash(k * 13 + seed) - 0.5f) * gap * 0.6f;
             float sc = scale * (0.8f + 0.45f * hash(k * 5 + seed));
-            Path shape = treeShape[Math.min(2, (int) (hash(k * 3 + seed) * 3))];
+            int shape = Math.min(2, (int) (hash(k * 3 + seed) * 3));
             c.save();
             c.translate(jx, base);
             if (sway) {
                 c.rotate((float) Math.sin(sessionSeconds * 0.7 + k) * 0.8f);
             }
             c.scale(hash(k * 11 + seed) < 0.5f ? -sc : sc, sc);
-            c.drawPath(shape, paint);
+            c.drawBitmap(treeBmp[shape], null, treeDst[shape], bmp);
             c.restore();
         }
     }
@@ -3736,20 +4096,20 @@ final class ZombieRunGame extends GameView {
         if (off < 0) {
             off += sp;
         }
-        float hw = dp(5f);
-        float hh = dp(6f);
-        float dir = closingNow ? 1f : -1f;
-        path.rewind();
+        // 3.29.0: each chevron is a quad of one baked sprite (both directions on one sheet), tinted
+        // like the stroke it replaces. As one stroked path rebuilt every frame across the whole gap,
+        // the renderer had to rasterise it on the CPU and upload it, every frame.
+        int cell = closingNow ? 0 : 1;
+        int cw = chevSheet.getWidth() / 2;
+        spriteSrc.set(cell * cw, 0, (cell + 1) * cw, chevSheet.getHeight());
+        bmp.setColor(col);
+        bmp.setAlpha((int) (90 + 140 * mag));
+        float half = dp(CHEV_HALF);
         for (float x = l + off; x < r; x += sp) {
-            path.moveTo(x - hw * dir, y - hh);
-            path.lineTo(x + hw * dir, y);
-            path.lineTo(x - hw * dir, y + hh);
+            spriteDst.set(x - half, y - half, x + half, y + half);
+            c.drawBitmap(chevSheet, spriteSrc, spriteDst, bmp);
         }
-        limb.setStrokeWidth(dp(3.5f));
-        limb.setColor(col);
-        limb.setAlpha((int) (90 + 140 * mag));
-        c.drawPath(path, limb);
-        limb.setAlpha(255);
+        bmp.setAlpha(255);
     }
 
     /**
@@ -3933,8 +4293,9 @@ final class ZombieRunGame extends GameView {
                 c.translate(fx, h + dp(70f));
                 float sc = 2.1f;
                 c.scale(hash(k * 117) < 0.5f ? -sc : sc, sc);
-                paint.setColor(0xFF03060A);
-                c.drawPath(treeShape[Math.min(2, (int) (hash(k * 109) * 3))], paint);
+                int shape = Math.min(2, (int) (hash(k * 109) * 3));
+                bmp.setColor(0xFF03060A);
+                c.drawBitmap(treeBmp[shape], null, treeDst[shape], bmp);
                 c.restore();
             }
         }
@@ -4318,7 +4679,10 @@ final class ZombieRunGame extends GameView {
         c.translate(x, hipY);
         c.rotate((float) Math.toDegrees(lean));
         paint.setColor(cloth);
+        c.save();
+        c.scale(s, s);
         c.drawPath(torsoShape[kind], paint);
+        c.restore();
         float frontU = kind == K_BRUTE ? 9.2f : kind == K_WALKER ? 5.3f : kind == K_RUNNER ? 4.2f : 5.0f;
         float backU = kind == K_BRUTE ? 8.8f : kind == K_WALKER ? 6.2f : kind == K_RUNNER ? 4.4f : 4.8f;
         limb.setStrokeWidth(1.4f * s);

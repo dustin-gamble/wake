@@ -125,6 +125,12 @@ final class CanyonRouteMap {
     /** Cached "TAKEN: ..." line and the number of forks it was built from. */
     private String takenText;
     private int takenCount = -1;
+    /** 3.29.0: the panel's other lines, built only when what they say changes, not every frame. */
+    private int nextKey = Integer.MIN_VALUE;
+    private String nextText = "";
+    private int goldsKey = Integer.MIN_VALUE;
+    private String goldsText = "";
+    private static final String[] TIER_PTS = {TIER_SCORE[0] + " pts", TIER_SCORE[1] + " pts", TIER_SCORE[2] + " pts"};
     /** The map panel's gradient, cached by its rows (they change only when it is tapped open). */
     private LinearGradient panelShader;
     private float panelTop = -1f;
@@ -221,8 +227,11 @@ final class CanyonRouteMap {
         text(c, "ROUTE", ax, ay + dp(4f), 8.5f, 0xFF8D9BB0, Paint.Align.LEFT, true);
         int open = tiers(bestScore);
         int next = nextTier(bestScore);
-        String right = next < 0 ? "ALL BRANCHES OPEN"
-                : TIER_NAME[next] + " at " + TIER_SCORE[next];
+        if (next != nextKey) {
+            nextKey = next;
+            nextText = next < 0 ? "ALL BRANCHES OPEN" : TIER_NAME[next] + " at " + TIER_SCORE[next];
+        }
+        String right = nextText;
         text(c, right, ax + aw, ay + dp(4f), 8.5f, next < 0 ? 0xFFF5C518 : 0xFF5D6B80, Paint.Align.RIGHT, false);
 
         // The line of the run.
@@ -273,7 +282,11 @@ final class CanyonRouteMap {
             c.drawRect(qx, qy, qx + dp(5f), qy + dp(5f), p);
         }
 
-        text(c, golds + " gold  ·  tap for branches", ax, ay + dp(38f), 8f, 0xFF5D6B80, Paint.Align.LEFT, false);
+        if (golds != goldsKey) {
+            goldsKey = golds;
+            goldsText = golds + " gold  ·  tap for branches";
+        }
+        text(c, goldsText, ax, ay + dp(38f), 8f, 0xFF5D6B80, Paint.Align.LEFT, false);
 
         if (!expanded) {
             return;
@@ -296,7 +309,7 @@ final class CanyonRouteMap {
                 p.setStyle(Paint.Style.FILL);
             }
             text(c, TIER_NAME[i], ax + dp(16f), y - dp(2f), 10f, col, Paint.Align.LEFT, true);
-            text(c, got ? "OPEN" : TIER_SCORE[i] + " pts", ax + aw, y - dp(2f), 9f, col, Paint.Align.RIGHT, false);
+            text(c, got ? "OPEN" : TIER_PTS[i], ax + aw, y - dp(2f), 9f, col, Paint.Align.RIGHT, false);
             text(c, TIER_BLURB[i], ax + dp(16f), y + dp(10f), 8f, 0xFF5D6B80, Paint.Align.LEFT, false);
         }
         y += dp(28f);

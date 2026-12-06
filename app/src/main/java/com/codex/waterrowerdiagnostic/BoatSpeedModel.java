@@ -28,6 +28,13 @@ final class BoatSpeedModel {
     private boolean driving;
     private boolean paddleTurning = true;
     private long lastUpdateMs;
+    /** Paddle-measured speed (3.29) and when it last arrived; 0 when none. */
+    private float measured;
+    private long measuredAtMs;
+    /** How long a measurement stays authoritative without a fresh one. */
+    static final long MEASURED_FRESH_MS = 400;
+    /** Smoothing between ~16 Hz measurements: follows a drive within a frame or two. */
+    static final float MEASURED_TAU_S = 0.12f;
 
     void setDrag(float k) {
         this.drag = Math.max(0f, k);
@@ -49,6 +56,22 @@ final class BoatSpeedModel {
         this.lastUpdateMs = nowMs;
     }
 
+    /**
+     * Speed measured from the paddle's own pulses. While fresh it is shown directly (lightly
+     * smoothed) - the rise through each drive and the real paddle's run-down between strokes -
+     * instead of easing toward the monitor's slow average. When measurements stop (rowing stopped,
+     * pulses gone) the model falls back to {@link #setTarget} and coasts from where it is.
+     */
+    void setMeasured(double metresPerSecond, long nowMs) {
+        this.measured = (float) Math.max(0, metresPerSecond);
+        this.measuredAtMs = nowMs;
+    }
+
+    /** True while a paddle measurement is driving the value. */
+    boolean isMeasured(long nowMs) {
+        return measuredAtMs > 0 && nowMs - measuredAtMs <= MEASURED_FRESH_MS;
+    }
+
     /** Pulses still arriving. Once they stop, the rest of a coast finishes promptly. */
     void setPaddleTurning(boolean turning) {
         this.paddleTurning = turning;
@@ -57,6 +80,11 @@ final class BoatSpeedModel {
     /** Advances the model by {@code dt} seconds. */
     void step(float dt, long nowMs) {
         if (dt <= 0f) {
+            return;
+        }
+        if (isMeasured(nowMs)) {
+            coast.cancel();
+            shown += (measured - shown) * Math.min(1f, dt / MEASURED_TAU_S);
             return;
         }
         boolean stale = lastUpdateMs == 0 || nowMs - lastUpdateMs > 1200;
@@ -95,6 +123,8 @@ final class BoatSpeedModel {
     }
 
     void reset() {
+        measured = 0f;
+        measuredAtMs = 0;
         target = 0f;
         shown = 0f;
         driving = false;

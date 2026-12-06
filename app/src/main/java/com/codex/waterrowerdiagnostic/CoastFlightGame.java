@@ -20,12 +20,12 @@ import android.webkit.WebViewClient;
 import java.util.Locale;
 
 /**
- * Coast Flight: a Cesium globe flown down the California coast by the rower, running inside the
- * app rather than in a browser.
+ * Coast Flight: a bird flown down 840 km of coast by the rower - a procedural low-poly world that
+ * belongs to WAKE, drawn by its own WebGL renderer inside the app.
  *
  * <p>It is a {@link GameView} like every other screen, which is the point: it gets the coasted
  * {@link BoatSpeedModel} speed, the smoothed session distance and the 15-second rowing clock for
- * free, and the shared vitals strip sits above it. The globe itself is WebGL, so the visible part
+ * free, and the shared vitals strip sits above it. The world itself is WebGL, so the visible part
  * is a {@link WebView} stacked on top of this view; this view only draws the pre-load and failure
  * states, which is all the user ever sees of it.
  *
@@ -34,16 +34,15 @@ import java.util.Locale;
  * not the monitor's held average. Persistence goes the other way through {@link Bridge} into
  * SharedPreferences, so the trip accumulates with the laptop switched off.
  *
- * <p>Two things are fetched from the internet and nothing else: the CesiumJS library and map
- * tiles. The user asked for real maps; see CLAUDE.md.
+ * <p>Nothing is fetched from anywhere (3.29). Up to 3.28 this was a CesiumJS globe over satellite
+ * imagery; the rower judged it "not good" and asked for a world of our own, and the tablet ran it
+ * at 30 fps. The page, its renderer and the whole coast are in {@code assets/coastflight/}, the
+ * coast is generated as it is flown, and the WebView refuses network loads outright.
  */
 class CoastFlightGame extends GameView {
 
     /** What the flight needs from the activity. */
     interface Host {
-        /** The Cesium Ion token, or empty - the page then offers OpenStreetMap only. */
-        String ionToken();
-
         /** The page asked to go back. */
         void onFlightHome();
 
@@ -53,11 +52,16 @@ class CoastFlightGame extends GameView {
 
     private static final String PAGE = "file:///android_asset/coastflight/fly.html";
     static final String TRIP_KEY = "flight.along";
-    private static final String MAP_KEY = "flight.map";
     /** Last session's flight, one sample per rowing second, raced as a ghost bird. Not a record. */
     static final String GHOST_KEY = "flight.ghost";
     /** Best stars per postcard stop, "id:stars,id:stars". Not a record; the total is. */
     static final String CARDS_KEY = "flight.cards";
+    /**
+     * The postcard stops the page offers, as in game.js CARD_WINDOWS. Stars from stops of the old
+     * Cesium coast are dropped from the table and never counted again (their record stands).
+     */
+    private static final java.util.Set<String> CARD_IDS = new java.util.HashSet<>(
+            java.util.Arrays.asList("gullgate", "higharch", "silverfall"));
     /** Records: the best stars summed over every postcard stop, and the most ridge lift in a session. */
     static final String POSTCARDS_KEY = "coast.postcards";
     static final String LIFT_KEY = "coast.lift";
@@ -91,7 +95,7 @@ class CoastFlightGame extends GameView {
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private volatile boolean pageReady;
-    private String notice = "Starting the globe…";
+    private String notice = "Building the coast\u2026";
     private boolean loadStarted;
     private boolean failed;
     private long lastPushMs;
@@ -111,16 +115,17 @@ class CoastFlightGame extends GameView {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(true);
-        // The page is our own asset on a file:// origin, but CesiumJS and every map tile come
-        // from https. Without universal access the library cannot fetch its own workers and the
-        // globe stays black. Nothing remote is executed except CesiumJS itself, over TLS.
-        settings.setAllowUniversalAccessFromFileURLs(true);
+        // The page and everything it uses are our own assets on file://, loaded by <script> tags.
+        // It needs no cross-origin access and no network at all, so both are refused: a stray
+        // remote URL fails here instead of reaching the internet.
+        settings.setAllowUniversalAccessFromFileURLs(false);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setBlockNetworkLoads(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setMediaPlaybackRequiresUserGesture(true);
-        // Let the WebView cache keep the 4MB library between entries.
-        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         web.setHorizontalScrollBarEnabled(false);
         web.setVerticalScrollBarEnabled(false);
         web.addJavascriptInterface(new Bridge(this), "WakeNative");
@@ -158,18 +163,6 @@ class CoastFlightGame extends GameView {
         });
     }
 
-    /**
-     * Start the page over. Used when the Ion token arrives after the page loaded without one:
-     * the map tiers are decided at load time, so a reload is what promotes OSM to satellite.
-     */
-    void reloadPage() {
-        pageReady = false;
-        failed = false;
-        notice = "Loading the maps\u2026";
-        web.setVisibility(View.VISIBLE);
-        web.loadUrl(PAGE);
-    }
-
     /** The visible globe. The activity places this above the view in a stack. */
     View webView() {
         return web;
@@ -179,7 +172,7 @@ class CoastFlightGame extends GameView {
     protected void onStart() {
         pageReady = false;
         consoleReports = 0;
-        notice = "Starting the globe…";
+        notice = "Building the coast\u2026";
         web.setVisibility(View.VISIBLE);
         if (!ticking) {
             ticking = true;
@@ -308,18 +301,6 @@ class CoastFlightGame extends GameView {
             this.flight = flight;
         }
 
-        @JavascriptInterface
-        public String token() {
-            String t = flight.host.ionToken();
-            return t == null ? "" : t;
-        }
-
-        @JavascriptInterface
-        public String mapMode() {
-            String m = flight.bests.getString(MAP_KEY);
-            return m == null ? "" : m;
-        }
-
         /** Last session's flight, or empty when there is none yet. */
         @JavascriptInterface
         public String ghost() {
@@ -359,7 +340,7 @@ class CoastFlightGame extends GameView {
          */
         @JavascriptInterface
         public boolean saveCard(String id, int stars) {
-            if (id == null || !id.matches("[a-z]{1,24}") || stars < 0 || stars > 3) {
+            if (id == null || !CARD_IDS.contains(id) || stars < 0 || stars > 3) {
                 return false;
             }
             synchronized (flight.bests) {
@@ -378,6 +359,7 @@ class CoastFlightGame extends GameView {
                         }
                     }
                 }
+                best.keySet().retainAll(CARD_IDS);
                 Integer previous = best.get(id);
                 if (previous != null && previous >= stars) {
                     return false;
@@ -529,11 +511,6 @@ class CoastFlightGame extends GameView {
         }
 
         @JavascriptInterface
-        public void setMapMode(String mode) {
-            flight.bests.putString(MAP_KEY, mode == null ? "" : mode);
-        }
-
-        @JavascriptInterface
         public double trip() {
             return flight.bests.get(TRIP_KEY, 0f);
         }
@@ -550,19 +527,6 @@ class CoastFlightGame extends GameView {
         public void ready() {
             flight.pageReady = true;
             flight.ui.post(flight::postInvalidateOnAnimation);
-        }
-
-        /**
-         * Reload from Java rather than from the page.
-         *
-         * <p>The map tiers need different viewer construction, so switching map means starting
-         * over - but the page's own location.reload() has to pass shouldOverrideUrlLoading, which
-         * this client blocks wholesale to stop a stray link stranding the user in a browser. So
-         * the page asks, and Java reloads.
-         */
-        @JavascriptInterface
-        public void reload() {
-            flight.ui.post(flight::reloadPage);
         }
 
         @JavascriptInterface

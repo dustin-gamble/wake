@@ -329,7 +329,6 @@ final class HeadRaceGame extends GameView {
     private double calloutUntil;
     private double confettiUntil;
     private float cheer;
-    private final android.graphics.Path trace = new android.graphics.Path();
     private final android.graphics.Path shape = new android.graphics.Path();
     private static final int[] CONFETTI = {0xFFF5C518, 0xFFF0655D, 0xFF35D0BA, 0xFF6F8CFF, 0xFFFFFFFF};
 
@@ -387,6 +386,55 @@ final class HeadRaceGame extends GameView {
     private static final float[] HOUSES = {0.17f, 0.49f, 0.81f};
     private final android.graphics.Path trace2 = new android.graphics.Path();
     private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    // ---- 3.29.0 GPU pass. Paths that are re-filled every frame are rasterised or tessellated every
+    // ---- frame; a path left untouched keeps its generation id and Skia reuses its mask. So each
+    // ---- path below is rebuilt only when what it shows changes, and the ridges become bitmaps.
+    /** The ridges (fill and rim) baked into strips at whole pixels: a frame blits them. */
+    private android.graphics.Bitmap ridgeFarBmp;
+    private android.graphics.Bitmap ridgeNearBmp;
+    private float ridgeBmpW = -1f;
+    private float ridgeBmpBank = Float.NaN;
+    private int ridgeFarTop;
+    private int ridgeNearTop;
+    private boolean ridgeBakeFailed;
+    private final android.graphics.RectF ridgeDst = new android.graphics.RectF();
+    private final Paint ridgeBlit = new Paint(Paint.FILTER_BITMAP_FLAG);
+    /** One trace per crew in the gap graph, rebuilt when a sample lands or the scale changes. */
+    private final android.graphics.Path[] gapTrace = {new android.graphics.Path(), new android.graphics.Path(),
+            new android.graphics.Path()};
+    /** What the traces were built from: head, count, scale, plot box and the newest samples. */
+    private final float[] gapTraceKey = new float[10];
+    private final float[] gapTraceNow = new float[10];
+    private boolean gapTraceValid;
+    /** The last drive's fill and line, rebuilt when a new stroke is measured. */
+    private final android.graphics.Path driveFill = new android.graphics.Path();
+    private final android.graphics.Path driveLine = new android.graphics.Path();
+    private PulseMeter.Stroke driveKey;
+    private float driveKeyL = Float.NaN;
+    private float driveKeyT;
+    private float driveKeyR;
+    private float driveKeyB;
+    /** A bend's spit: one half-sine hump in unit space (x 0..1, y 0..1), placed by translate and scale. */
+    private final android.graphics.Path humpPath = new android.graphics.Path();
+    /** A pier's cutwater, relative to its centre; rebuilt only if the lane height changes. */
+    private final android.graphics.Path pierPath = new android.graphics.Path();
+    private float pierHalf = -1f;
+    /** The position plate's chevrons, pointing in from either side, relative to their tip. */
+    private final android.graphics.Path[] chevron = {new android.graphics.Path(), new android.graphics.Path()};
+    /** HUD strings that change a few times a second at most, cached against what they show. */
+    private String recordLineText;
+    private double recordLineTime = Double.NaN;
+    private String recordPaceText;
+    private long recordPaceKey;
+    private String gainText;
+    private long gainKey;
+    /** The marshalling plate's course schematic, rebuilt when the course or its place changes. */
+    private final android.graphics.Path glyphPath = new android.graphics.Path();
+    private int glyphCourse = -1;
+    private float glyphCx = Float.NaN;
+    private float glyphCy;
+    private float glyphW;
 
     /** The crew tags' text, rebuilt only when the number on it changes rather than every frame. */
     private final String[] crewLine1 = new String[3];
@@ -556,6 +604,61 @@ final class HeadRaceGame extends GameView {
     }
 
     /**
+     * Bakes both ridges - fill and lit rim - into strips one tile wide, at the bank's sub-pixel
+     * offset, so drawn at whole pixels they are exactly the paths they replace. Returns false (the
+     * paths are drawn instead) if the strips cannot be made. The boathouse windows stay live.
+     */
+    private boolean ensureRidgeBitmaps(float w, float bankTop) {
+        if (ridgeBakeFailed) {
+            return false;
+        }
+        if (ridgeFarBmp != null && ridgeBmpW == w && ridgeBmpBank == bankTop) {
+            return true;
+        }
+        try {
+            int tw = Math.max(1, Math.round(w));
+            ridgeFarTop = (int) Math.floor(bankTop - dp(56f));
+            int farH = (int) Math.ceil(bankTop + dp(6f)) - ridgeFarTop;
+            ridgeNearTop = (int) Math.floor(bankTop - dp(48f));
+            int nearH = (int) Math.ceil(bankTop + dp(6f)) - ridgeNearTop;
+            android.graphics.Bitmap far = android.graphics.Bitmap.createBitmap(tw, Math.max(1, farH),
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            Canvas bc = new Canvas(far);
+            bc.translate(0f, bankTop - ridgeFarTop);
+            panel.setStyle(Paint.Style.FILL);
+            panel.setColor(0xFF223B5C);
+            bc.drawPath(ridgeFar, panel);
+            panel.setStyle(Paint.Style.STROKE);
+            panel.setStrokeWidth(dp(1.5f));
+            panel.setColor(0x40FFC98A);
+            bc.drawPath(ridgeFarRim, panel);
+            android.graphics.Bitmap near = android.graphics.Bitmap.createBitmap(tw, Math.max(1, nearH),
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            bc = new Canvas(near);
+            bc.translate(0f, bankTop - ridgeNearTop);
+            panel.setStyle(Paint.Style.FILL);
+            panel.setColor(0xFF111E30);
+            bc.drawPath(ridgeNear, panel);
+            panel.setStyle(Paint.Style.STROKE);
+            panel.setStrokeWidth(dp(1.2f));
+            panel.setColor(0x30A9C4E6);
+            bc.drawPath(ridgeNearRim, panel);
+            panel.setStyle(Paint.Style.FILL);
+            ridgeFarBmp = far;
+            ridgeNearBmp = near;
+            ridgeBmpW = w;
+            ridgeBmpBank = bankTop;
+            return true;
+        } catch (OutOfMemoryError | RuntimeException e) {
+            panel.setStyle(Paint.Style.FILL);
+            ridgeBakeFailed = true;
+            ridgeFarBmp = null;
+            ridgeNearBmp = null;
+            return false;
+        }
+    }
+
+    /**
      * The sky above the bank: night overhead, a sun going down behind two ranges of hills, a few
      * stars and slow clouds. Far layers are paler and move least; the near tree line is darkest.
      */
@@ -595,9 +698,15 @@ final class HeadRaceGame extends GameView {
         if (ridgeTile != w) {
             buildRidges(w);
         }
+        boolean baked = ensureRidgeBitmaps(w, bankTop);
         // Whole pixels: a path drawn at the same sub-pixel offset can reuse its rasterised mask.
         float farScroll = Math.round((you * ppm * 0.03) % w);
         for (float x = -farScroll; x < w; x += w) {
+            if (baked) {
+                ridgeDst.set(x, ridgeFarTop, x + ridgeFarBmp.getWidth(), ridgeFarTop + ridgeFarBmp.getHeight());
+                c.drawBitmap(ridgeFarBmp, null, ridgeDst, ridgeBlit);
+                continue;
+            }
             c.save();
             c.translate(x, bankTop);
             panel.setStyle(Paint.Style.FILL);
@@ -614,15 +723,21 @@ final class HeadRaceGame extends GameView {
         vFill(c, G_HAZE, HAZE_COLS, STOPS2, 0f, bankTop - dp(40f), w, bankTop, 0f);
         float nearScroll = Math.round((you * ppm * 0.1) % w);
         for (float x = -nearScroll; x < w; x += w) {
+            if (baked) {
+                ridgeDst.set(x, ridgeNearTop, x + ridgeNearBmp.getWidth(), ridgeNearTop + ridgeNearBmp.getHeight());
+                c.drawBitmap(ridgeNearBmp, null, ridgeDst, ridgeBlit);
+            }
             c.save();
             c.translate(x, bankTop);
-            panel.setStyle(Paint.Style.FILL);
-            panel.setColor(0xFF111E30);
-            c.drawPath(ridgeNear, panel);
-            panel.setStyle(Paint.Style.STROKE);
-            panel.setStrokeWidth(dp(1.2f));
-            panel.setColor(0x30A9C4E6);
-            c.drawPath(ridgeNearRim, panel);
+            if (!baked) {
+                panel.setStyle(Paint.Style.FILL);
+                panel.setColor(0xFF111E30);
+                c.drawPath(ridgeNear, panel);
+                panel.setStyle(Paint.Style.STROKE);
+                panel.setStrokeWidth(dp(1.2f));
+                panel.setColor(0x30A9C4E6);
+                c.drawPath(ridgeNearRim, panel);
+            }
             panel.setStyle(Paint.Style.FILL);
             // Lit boathouse windows, each with a slow flicker.
             for (int hIdx = 0; hIdx < HOUSES.length; hIdx++) {
@@ -688,15 +803,10 @@ final class HeadRaceGame extends GameView {
         float my = base - dp(15f);
         for (int s = -1; s <= 1; s += 2) {
             float ex = cx + s * (bigHalf + dp(14f));
-            shape.rewind();
-            shape.moveTo(ex + s * dp(10f), my - dp(9f));
-            shape.lineTo(ex, my);
-            shape.lineTo(ex + s * dp(10f), my + dp(9f));
-            shape.lineTo(ex + s * dp(14f), my + dp(9f));
-            shape.lineTo(ex + s * dp(4f), my);
-            shape.lineTo(ex + s * dp(14f), my - dp(9f));
-            shape.close();
-            c.drawPath(shape, panel);
+            c.save();
+            c.translate(ex, my);
+            c.drawPath(chevron[s < 0 ? 0 : 1], panel);
+            c.restore();
         }
     }
 
@@ -794,6 +904,25 @@ final class HeadRaceGame extends GameView {
         gridPaint.setStrokeWidth(dp(1f));
         gridPaint.setColor(0x1CFFFFFF);
         gridPaint.setPathEffect(new android.graphics.DashPathEffect(new float[]{dp(4f), dp(5f)}, 0f));
+        // Built once and placed by canvas transforms, so Skia can reuse what it made of them.
+        humpPath.moveTo(0f, 0f);
+        for (int k = 0; k <= 64; k++) {
+            float f = k / 64f;
+            humpPath.lineTo(f, (float) Math.sin(Math.PI * f));
+        }
+        humpPath.lineTo(1f, 0f);
+        humpPath.close();
+        for (int k = 0; k < 2; k++) {
+            float s = k == 0 ? -1f : 1f;
+            android.graphics.Path p = chevron[k];
+            p.moveTo(s * dp(10f), -dp(9f));
+            p.lineTo(0f, 0f);
+            p.lineTo(s * dp(10f), dp(9f));
+            p.lineTo(s * dp(14f), dp(9f));
+            p.lineTo(s * dp(4f), 0f);
+            p.lineTo(s * dp(14f), -dp(9f));
+            p.close();
+        }
     }
 
     void setRaceMeters(int m) {
@@ -1943,8 +2072,13 @@ final class HeadRaceGame extends GameView {
                 dp(5f), dp(5f), panel);
         bold(c, "YOU", yourX, yourY + dp(40f), 11f, 0xFF062420, Paint.Align.CENTER);
         if (phase == Phase.RACING && Math.abs(lastGain) > 0.004f) {
-            label(c, String.format(java.util.Locale.US, "%s %+.1f%%", lastGain > 0 ? "INSIDE" : "OUTSIDE",
-                    lastGain * 100f), yourX, yourY - dp(36f), 11f, lastGain > 0 ? ACCENT : BAD, Paint.Align.CENTER);
+            long key = Math.round(Math.abs(lastGain) * 1000f) * 2L + (lastGain > 0 ? 0 : 1);
+            if (gainText == null || gainKey != key) {
+                gainKey = key;
+                gainText = String.format(java.util.Locale.US, "%s %+.1f%%", lastGain > 0 ? "INSIDE" : "OUTSIDE",
+                        lastGain * 100f);
+            }
+            label(c, gainText, yourX, yourY - dp(36f), 11f, lastGain > 0 ? ACCENT : BAD, Paint.Align.CENTER);
         }
         drawBridgeDecks(c, w, bankTop, waterBottom, yourX, you, ppm);
         if (sessionSeconds < confettiUntil && Math.random() < 0.7) {
@@ -1985,6 +2119,9 @@ final class HeadRaceGame extends GameView {
             trace2.lineTo(cx + half + skew - slope * edge, top + edge);
             trace2.lineTo(cx - half + skew - slope * edge, top + edge);
             trace2.close();
+            // Each edge on its own: a single convex contour is drawn without a rasterised mask.
+            c.drawPath(trace2, panel);
+            trace2.rewind();
             trace2.moveTo(cx - half - skew + slope * edge, bot - edge);
             trace2.lineTo(cx + half - skew + slope * edge, bot - edge);
             trace2.lineTo(cx + half - skew, bot);
@@ -2205,27 +2342,22 @@ final class HeadRaceGame extends GameView {
             boolean top = bendInside[b] == 0;
             float edge = top ? waterTop : waterBottom;
             float dir = top ? 1f : -1f;
-            float step = dp(12f);
-            shape.rewind();
-            float x0 = Math.max(-step, yourX + (float) (bendStart[b] - you) * ppm);
-            float x1 = Math.min(w + step, yourX + (float) (bendEnd[b] - you) * ppm);
-            shape.moveTo(x0, edge);
-            for (float x = x0; x <= x1 + 0.5f; x += step) {
-                float xx = Math.min(x, x1);
-                double m = you + (xx - yourX) / ppm;
-                float f = bendFraction(b, m);
-                float bulge = f < 0 ? 0f : (float) Math.sin(Math.PI * f) * dp(20f);
-                shape.lineTo(xx, edge + dir * bulge);
-            }
-            shape.lineTo(x1, edge);
-            shape.close();
+            // One unit hump, built once, stretched to the bend: a convex fill the GPU draws without
+            // a per-frame path rebuild or a rasterised mask.
+            float xs = yourX + (float) (bendStart[b] - you) * ppm;
+            float lenPx = (float) (bendEnd[b] - bendStart[b]) * ppm;
             panel.setStyle(Paint.Style.FILL);
             panel.setColor(0xFFB89B63);
-            c.drawPath(shape, panel);
             c.save();
-            c.translate(0, -dir * dp(4f));
+            c.translate(xs, edge);
+            c.scale(lenPx, dir * dp(20f));
+            c.drawPath(humpPath, panel);
+            c.restore();
+            c.save();
+            c.translate(xs, edge - dir * dp(4f));
+            c.scale(lenPx, dir * dp(20f));
             panel.setColor(0xFF3F7A45);
-            c.drawPath(shape, panel);
+            c.drawPath(humpPath, panel);
             c.restore();
             // The racing line: gold dots hugging the inside.
             float lineLat = top ? 0.06f : 0.94f;
@@ -2259,24 +2391,31 @@ final class HeadRaceGame extends GameView {
                 // Foam round the cutwater.
                 panel.setColor(0x55DCEBF7);
                 c.drawOval(bx - dp(46f), py - half - dp(3f), bx + dp(34f), py + half + dp(3f), panel);
-                shape.rewind();
-                shape.moveTo(bx + dp(30f), py - half);
-                shape.lineTo(bx - dp(30f), py - half);
-                shape.lineTo(bx - dp(44f), py);
-                shape.lineTo(bx - dp(30f), py + half);
-                shape.lineTo(bx + dp(30f), py + half);
-                shape.quadTo(bx + dp(40f), py, bx + dp(30f), py - half);
-                shape.close();
+                if (half != pierHalf) {
+                    // The cutwater about its own centre, rebuilt only when the lanes change height.
+                    pierHalf = half;
+                    pierPath.rewind();
+                    pierPath.moveTo(dp(30f), -half);
+                    pierPath.lineTo(-dp(30f), -half);
+                    pierPath.lineTo(-dp(44f), 0f);
+                    pierPath.lineTo(-dp(30f), half);
+                    pierPath.lineTo(dp(30f), half);
+                    pierPath.quadTo(dp(40f), 0f, dp(30f), -half);
+                    pierPath.close();
+                }
+                c.save();
+                c.translate(bx, py);
                 panel.setColor(0xFF6E655A);
-                c.drawPath(shape, panel);
+                c.drawPath(pierPath, panel);
                 if (onLine) {
                     float pulse = 0.5f + 0.5f * (float) Math.sin(sessionSeconds * 12);
                     panel.setStyle(Paint.Style.STROKE);
                     panel.setStrokeWidth(dp(3f));
                     panel.setColor(((int) (140 + 115 * pulse) << 24) | (BAD & 0x00FFFFFF));
-                    c.drawPath(shape, panel);
+                    c.drawPath(pierPath, panel);
                     panel.setStyle(Paint.Style.FILL);
                 }
+                c.restore();
             }
         }
     }
@@ -2455,12 +2594,21 @@ final class HeadRaceGame extends GameView {
             label(c, "COURSE RECORD  -  set it today", dp(16f), dp(20f), 10f, 0xFFF5C518, Paint.Align.LEFT);
             return;
         }
-        label(c, "COURSE RECORD  " + clock(boardTimes[0]), dp(16f), dp(20f), 10f, 0xFFF5C518, Paint.Align.LEFT);
+        // Both lines rebuilt only when what they show changes, not every frame.
+        if (recordLineText == null || recordLineTime != boardTimes[0]) {
+            recordLineTime = boardTimes[0];
+            recordLineText = "COURSE RECORD  " + clock(boardTimes[0]);
+        }
+        label(c, recordLineText, dp(16f), dp(20f), 10f, 0xFFF5C518, Paint.Align.LEFT);
         if (phase == Phase.RACING && t > 3) {
             double diff = crSecondsAhead(t);
-            bold(c, String.format(java.util.Locale.US, "%s%.1f s %s", diff >= 0 ? "+" : "-", Math.abs(diff),
-                    diff >= 0 ? "UNDER RECORD PACE" : "OVER RECORD PACE"), dp(16f), dp(38f), 12f,
-                    diff >= 0 ? ACCENT : BAD, Paint.Align.LEFT);
+            long key = Math.round(Math.abs(diff) * 10) * 2L + (diff >= 0 ? 0 : 1);
+            if (recordPaceText == null || recordPaceKey != key) {
+                recordPaceKey = key;
+                recordPaceText = String.format(java.util.Locale.US, "%s%.1f s %s", diff >= 0 ? "+" : "-",
+                        Math.abs(diff), diff >= 0 ? "UNDER RECORD PACE" : "OVER RECORD PACE");
+            }
+            bold(c, recordPaceText, dp(16f), dp(38f), 12f, diff >= 0 ? ACCENT : BAD, Paint.Align.LEFT);
         }
     }
 
@@ -2688,31 +2836,52 @@ final class HeadRaceGame extends GameView {
             panel.setStyle(Paint.Style.STROKE);
             panel.setStrokeCap(Paint.Cap.ROUND);
             panel.setStrokeJoin(Paint.Join.ROUND);
+            // The samples land once a second; rebuild the traces then, not every frame, so the GPU
+            // can keep each one's rasterised stroke between samples.
+            int newest = (gapHead - 1 + GAP_SAMPLES) % GAP_SAMPLES;
+            gapTraceNow[0] = gapHead;
+            gapTraceNow[1] = gapCount;
+            gapTraceNow[2] = max;
+            gapTraceNow[3] = plotL;
+            gapTraceNow[4] = plotR;
+            gapTraceNow[5] = top;
+            gapTraceNow[6] = bottom;
+            gapTraceNow[7] = gaps[0][newest];
+            gapTraceNow[8] = gaps[1][newest];
+            gapTraceNow[9] = gaps[2][newest];
+            boolean rebuild = !gapTraceValid || !java.util.Arrays.equals(gapTraceKey, gapTraceNow);
+            if (rebuild) {
+                System.arraycopy(gapTraceNow, 0, gapTraceKey, 0, gapTraceNow.length);
+                gapTraceValid = true;
+            }
             for (int i = 0; i < 3; i++) {
-                trace.rewind();
-                float px = 0f;
-                float py = 0f;
-                for (int k = 0; k < gapCount; k++) {
-                    int idx = (gapHead - gapCount + k + GAP_SAMPLES) % GAP_SAMPLES;
-                    float x = plotR - (gapCount - 1 - k) * step;
-                    float y = mid - halfH * gaps[i][idx] / max;
-                    if (k == 0) {
-                        trace.moveTo(x, y);
-                    } else {
-                        // Through the midpoints: a smooth trace rather than a staircase of joints.
-                        trace.quadTo(px, py, (px + x) / 2f, (py + y) / 2f);
+                android.graphics.Path tr = gapTrace[i];
+                if (rebuild) {
+                    tr.rewind();
+                    float px = 0f;
+                    float py = 0f;
+                    for (int k = 0; k < gapCount; k++) {
+                        int idx = (gapHead - gapCount + k + GAP_SAMPLES) % GAP_SAMPLES;
+                        float x = plotR - (gapCount - 1 - k) * step;
+                        float y = mid - halfH * gaps[i][idx] / max;
+                        if (k == 0) {
+                            tr.moveTo(x, y);
+                        } else {
+                            // Through the midpoints: a smooth trace rather than a staircase of joints.
+                            tr.quadTo(px, py, (px + x) / 2f, (py + y) / 2f);
+                        }
+                        px = x;
+                        py = y;
                     }
-                    px = x;
-                    py = y;
+                    tr.lineTo(px, py);
                 }
-                trace.lineTo(px, py);
                 int col = rivals[i].color & 0x00FFFFFF;
                 panel.setStrokeWidth(dp(8f));
                 panel.setColor(0x2E000000 | col);
-                c.drawPath(trace, panel);
+                c.drawPath(tr, panel);
                 panel.setStrokeWidth(dp(2.6f));
                 panel.setColor(0xFF000000 | col);
-                c.drawPath(trace, panel);
+                c.drawPath(tr, panel);
             }
             panel.setStrokeCap(Paint.Cap.BUTT);
             panel.setStrokeJoin(Paint.Join.MITER);
@@ -2843,31 +3012,42 @@ final class HeadRaceGame extends GameView {
         float top = t + dp(22f);
         float bottom = Math.max(top + dp(4f), b - dp(7f));
         c.drawLine(left, (top + bottom) / 2f, left + width, (top + bottom) / 2f, gridPaint);
-        trace.rewind();
-        trace2.rewind();
-        trace.moveTo(left, bottom);
-        for (int i = 0; i < rates.length; i++) {
-            float x = left + width * i / (rates.length - 1f);
-            float y = bottom - (bottom - top) * rates[i] / max;
-            trace.lineTo(x, y);
-            if (i == 0) {
-                trace2.moveTo(x, y);
-            } else {
-                trace2.lineTo(x, y);
+        PulseMeter.Stroke stroke = status.meter.lastStroke;
+        if (stroke != driveKey || left != driveKeyL || top != driveKeyT || width != driveKeyR
+                || bottom != driveKeyB) {
+            // A stroke is immutable, so the curve only changes when a new one lands (or the panel
+            // moves): rebuilt once a stroke, not once a frame.
+            driveKey = stroke;
+            driveKeyL = left;
+            driveKeyT = top;
+            driveKeyR = width;
+            driveKeyB = bottom;
+            driveFill.rewind();
+            driveLine.rewind();
+            driveFill.moveTo(left, bottom);
+            for (int i = 0; i < rates.length; i++) {
+                float x = left + width * i / (rates.length - 1f);
+                float y = bottom - (bottom - top) * rates[i] / max;
+                driveFill.lineTo(x, y);
+                if (i == 0) {
+                    driveLine.moveTo(x, y);
+                } else {
+                    driveLine.lineTo(x, y);
+                }
             }
+            driveFill.lineTo(left + width, bottom);
+            driveFill.close();
         }
-        trace.lineTo(left + width, bottom);
-        trace.close();
         panel.setStyle(Paint.Style.FILL);
         panel.setColor(0xFFFFFFFF);
         panel.setShader(grad(G_DRIVE, 0f, top, 0f, bottom, DRIVE_COLS, STOPS2));
-        c.drawPath(trace, panel);
+        c.drawPath(driveFill, panel);
         panel.setShader(null);
         panel.setStyle(Paint.Style.STROKE);
         panel.setStrokeJoin(Paint.Join.ROUND);
         panel.setStrokeWidth(dp(2f));
         panel.setColor(lighten(ACCENT, 0.3f));
-        c.drawPath(trace2, panel);
+        c.drawPath(driveLine, panel);
         panel.setStrokeJoin(Paint.Join.MITER);
         panel.setStyle(Paint.Style.FILL);
         float px = left + width * peak / (rates.length - 1f);
@@ -2952,24 +3132,31 @@ final class HeadRaceGame extends GameView {
     /** A schematic of the chosen course: the river's shape, its bends and its arches. */
     private void drawCourseGlyph(Canvas c, float cx, float cy, float width) {
         float left = cx - width / 2f;
-        shape.rewind();
-        shape.moveTo(left, cy);
-        for (int k = 0; k <= 24; k++) {
-            float f = k / 24f;
-            float bump = 0f;
-            Course cs = COURSES[courseIndex];
-            for (float[] bend : cs.bends) {
-                if (f >= bend[0] && f <= bend[1]) {
-                    float p = (f - bend[0]) / Math.max(0.001f, bend[1] - bend[0]);
-                    bump += (bend[2] == 0 ? -1f : 1f) * (float) Math.sin(Math.PI * p) * dp(7f);
+        if (courseIndex != glyphCourse || cx != glyphCx || cy != glyphCy || width != glyphW) {
+            // Only changes when the course is changed or the plate moves.
+            glyphCourse = courseIndex;
+            glyphCx = cx;
+            glyphCy = cy;
+            glyphW = width;
+            glyphPath.rewind();
+            glyphPath.moveTo(left, cy);
+            for (int k = 0; k <= 24; k++) {
+                float f = k / 24f;
+                float bump = 0f;
+                Course cs = COURSES[courseIndex];
+                for (float[] bend : cs.bends) {
+                    if (f >= bend[0] && f <= bend[1]) {
+                        float p = (f - bend[0]) / Math.max(0.001f, bend[1] - bend[0]);
+                        bump += (bend[2] == 0 ? -1f : 1f) * (float) Math.sin(Math.PI * p) * dp(7f);
+                    }
                 }
+                glyphPath.lineTo(left + width * f, cy + bump);
             }
-            shape.lineTo(left + width * f, cy + bump);
         }
         panel.setStyle(Paint.Style.STROKE);
         panel.setStrokeWidth(dp(2.5f));
         panel.setColor(0xFF5E8BC0);
-        c.drawPath(shape, panel);
+        c.drawPath(glyphPath, panel);
         panel.setStyle(Paint.Style.FILL);
         panel.setColor(0xFFB8AC9A);
         for (float f : COURSES[courseIndex].bridges) {

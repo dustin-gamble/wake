@@ -13,7 +13,7 @@ dashboards with a score. The three built in response - **Zombie Run, Row Runner,
 Fight** - have something at stake in the next ten seconds and are the template for anything
 further. Read the note at the top of GAME_IDEAS.md before designing a new one.
 
-Four things that will cost you a day each if you skip them:
+Things that will cost you a day each if you skip them:
 
 1. **You can see the UI now - use the emulator (3.19.4).** A tablet-sized emulator and a simulated
    rower let you launch any game, row it and screenshot it without the user. See "Self-testing on
@@ -30,6 +30,8 @@ Four things that will cost you a day each if you skip them:
    written for a 2018 engine: no optional chaining, no `inset`, no flex `gap`. A modern desktop
    browser hides every one of these and the tablet shows a blank screen with no error. See the
    Coast Flight section.
+6. **The tablet's GPU is the bottleneck, not Java (3.29).** Zombie Run measured 21 fps on the
+   tablet with a 2 ms render time. Read "The tablet is GPU-bound" before drawing anything big.
 
 The app is named **WAKE** (launcher label and the title on screen). The package id stays
 `com.codex.waterrowerdiagnostic` - renaming it would orphan the installed app's saved
@@ -51,89 +53,67 @@ User-facing APK output:
 
 This is a local-only Android diagnostic app plus laptop dashboard. Do not deploy it publicly unless the user explicitly asks.
 
-## Coast Flight runs inside the app (3.6.0)
+## Coast Flight: our own 3D coast, nothing from the internet (3.29.0)
 
-A Cesium globe that flies a bird down the California coast, driven by the live rower data. Up to
-3.5.2 it ran in Chrome on the laptop's dashboard; it is now a WebView **inside WAKE**, because
-the browser round trip sent data tablet -> laptop -> browser to draw something the tablet already
-knew, and it stranded the user in a browser on a tablet with no app switcher.
+The rower's verdict on 3.28: "costal flight is not good, we should not use satellite imagery, we
+should build up our own 3d world". Up to 3.28 it was a CesiumJS globe over Bing/Google tiles fetched
+with an Ion token. **3.29 replaced all of it** with a small WebGL1 world drawn in the page, and
+nothing leaves the local network any more - not the library, not tiles, not a token.
 
-- Page: `app/src/main/assets/coastflight/fly.html` + `fly.js`, loaded from
-  `file:///android_asset/`. The laptop's `/fly` copy is kept for testing on a desktop browser,
-  but nothing in the app points at it any more.
-- Screen: `CoastFlightGame extends GameView`, so it gets the coasted `BoatSpeedModel`, the
-  smoothed distance, the rowing clock and the vitals strip like every other game. The WebView is
-  stacked **on top** of the GameView by `gameScreen(title, game, controls, overlay)`; the
-  GameView underneath keeps its frame loop, and that loop is what pushes data into the page.
-- Data crosses at ~12Hz via `evaluateJavascript` calling `window.wakeFeed({w,r,s,t,m,k})`.
-  `s` is the **coasted** speed and `t` the rowing clock: the page must never re-derive either.
-- The page talks back through `WakeNative` (`CoastFlightGame.Bridge`): map mode, trip
-  persistence, `ready()`, `home()`, and `report()`. The bridge class is **public and static** on
-  purpose - `addJavascriptInterface` reaches it by reflection, which is unreliable on anonymous
-  or private classes.
-- Streaming to the laptop is irrelevant to it now, and the laptop can be off.
-- **This is the one thing that leaves the local network**: the CesiumJS library and the map
-  tiles. The user asked for this explicitly. Do not extend it to anything else.
-- `file://` pages need `setAllowUniversalAccessFromFileURLs(true)` or CesiumJS cannot fetch its
-  own workers and the globe stays black. Nothing remote is executed except CesiumJS, over TLS.
+- Page: `app/src/main/assets/coastflight/` - `fly.html` (shell, Chrome-70-safe CSS), `gl.js` (a
+  tiny WebGL1 renderer: lit, water, sky, effects and surf shaders, fog, camera-relative drawing,
+  wave clocks wrapped in JS so they keep precision over a long row), `world.js` (840 km of invented
+  coast in 16 regions - Gull Gate Harbour to Last Light Point - with 35 landmarks, generated in
+  small slices per km as you fly), `game.js` (hover until 3 strokes, flock, ridge lift, fog, three
+  postcards, ghost race, legs, passport, migration, fronts, photo challenges), `fly.js` (the gull,
+  chase camera, HUD, labels, adaptive resolution, frame-timing reports).
+- **Names are invented.** Regions and landmarks are made up; a few generic nicknames (Keyhole Arch)
+  exist at real places, nothing comes from a book, film or game. Keep it that way: the public APK is
+  on GitHub Pages.
+- Screen: `CoastFlightGame extends GameView`, so it gets the coasted `BoatSpeedModel`, smoothed
+  distance, rowing clock and vitals strip like every other game. The WebView is stacked **on top**
+  of the GameView by `gameScreen(title, game, controls, overlay)`; the GameView's frame loop is what
+  pushes data into the page.
+- Data crosses at ~12Hz via `evaluateJavascript` calling `window.wakeFeed({w,r,s,t,m,k,p,d,q,h})`.
+  `s` is the **coasted** speed and `t` the rowing clock: the page must never re-derive either. `d`
+  is the drive (0..1) that beats the wings; `p` the rower's typical watts for level flight.
+- The page talks back through `WakeNative` (`CoastFlightGame.Bridge`): trip persistence, `ready()`,
+  `home()`, `report()`. The bridge class is **public and static** on purpose -
+  `addJavascriptInterface` reaches it by reflection, which is unreliable on anonymous or private
+  classes. The map-mode and token methods are gone.
+- The WebView refuses network loads and cross-origin file access. Page failures still reach the
+  laptop as forced `coast-flight` events (engine version at boot, first 12 console errors).
+- Saved data: `flight.along` carries over to the same km on the new coast. Leg times are `l<k>`.
+  Old real-place passport stamps and postcard stars drop out on the next save; records already set
+  keep their highs. `flight.map` and the `cesium-ion-token` pref are dead - the token is **deleted
+  from the tablet's prefs at startup**, and the laptop no longer serves `/api/cesium-token` or `/fly`
+  (`server/cesium.local.json` may still exist on the laptop; nothing reads it).
+- Measured in headless Chrome with tree detail forced to full: 45k-110k triangles a frame (the
+  redwoods worst), 14-25 draw calls. Frame rate there means nothing (software GL). **Cut first if
+  the tablet stutters:** tree count and detail distance, surf distance (6.5 km), view distance
+  (9.3 km) and fog end, rain/speed streaks/lamp beams/waterfall mist, water mesh density, gulls (up
+  to 36) and cars, fog-bank billows, the lowest resolution scale (0.42).
+- **White things in this world need leaned normals.** Lit honestly, the marine-layer deck was a grey
+  slab and its billows were slate-bellied icosahedra that read as boulders on snow. Both now tip
+  their normals up and toward the sun (`puff(..., lean)` / `FOG_LEAN`). Fog, surf and snow are the
+  brightest things on a coast; do the same for anything new that should read that way.
+- A headless harness lives with the agent's scratch work (`mock.js` stands in for the bridge and
+  demo rower, `shoot.mjs` screenshots a given km, `scan70.js` checks for anything Chrome 70 cannot
+  parse). Re-create it if it is gone; run `scan70` on every change.
 
-### The tablet's WebView is Chrome 70, and that decides the CesiumJS version
+### The tablet's WebView is Chrome 70 - write for a 2018 engine
 
-Measured, not assumed: the tablet reports
-`Mozilla/5.0 (Linux; Android 9; Ergatta Rower) ... Chrome/70.0.3538.110`.
+Measured: the tablet reports `Mozilla/5.0 (Linux; Android 9; Ergatta Rower) ...
+Chrome/70.0.3538.110`. Syntax Chrome 70 lacks - optional chaining `?.` and `??` (Chrome 80) - makes
+the whole script fail to parse, and the tablet shows a blank screen with no error. Syntax cannot be
+shimmed. **The same trap applies to CSS:** no `inset` shorthand (87), no `gap` on a flex container
+(84), no unprefixed `backdrop-filter` (76). A desktop browser and the emulator's WebView hide all of
+it. (This is also why the old CesiumJS had to be pinned to 1.95 - history now, but the lesson holds.)
 
-**CesiumJS started emitting optional chaining (`?.`) in 1.99, which is a syntax error before
-Chrome 80.** The bundle then fails to parse and you get a silent blank globe. Scanning the
-published builds for constructs Chrome 70 lacks gives a hard cliff:
+## Keeping secrets out of GitHub
 
-| CesiumJS | `?.` | `??` | verdict on Chrome 70 |
-|---|---|---|---|
-| 1.86.1 | 0 | 0 | parses |
-| **1.95** | **0** | **0** | **parses - newest that does; workers clean too** |
-| 1.99 | 6 | 1 | fails |
-| 1.126 | 51 | 17 | fails |
-
-So `fly.html` reads the Chrome major version and loads **1.95 below Chrome 80**, the current
-release above it. Keep new API calls inside the `LEGACY` branches: 1.95 takes provider instances
-in the `Viewer` constructor (`imageryProvider`, `createWorldImagery()`), while current Cesium
-uses `baseLayer` and the `*Async` factories.
-
-Runtime gaps are shimmed at the top of `fly.html` (`globalThis`, `Object.fromEntries`,
-`String.replaceAll`, `Promise.allSettled`, `queueMicrotask`). Syntax cannot be shimmed - that is
-why the version is chosen by engine.
-
-**The same trap applies to CSS.** Chrome 70 does not have the `inset` shorthand (87), `gap` on a
-flex container (84), or unprefixed `backdrop-filter` (76). A desktop browser hides all three.
-
-Consequence the user should know: **Google Photorealistic 3D needs a current CesiumJS, so it is
-unavailable on this tablet.** The tiers offered there are Bing satellite with real terrain, or
-OSM. Updating Android System WebView from the Play Store would unlock it - the page picks the
-newer library automatically - but that is the user's call, not something to do for them.
-
-### Maps: three tiers, best first
-
-| Mode | Source | Needs |
-|---|---|---|
-| `photo3d` | Google Photorealistic 3D Tiles (Ion asset 2275207) | Ion token **and** Chrome >= 80 |
-| `satellite` | Cesium World Imagery (Bing aerial) + Cesium World Terrain | Ion token |
-| `osm` | OpenStreetMap on a smooth ellipsoid | nothing |
-
-Tapping the **Map** card cycles modes and reloads, because the three need different viewer
-setups. Choice persists via the bridge as `flight.map`. In `photo3d` the globe is hidden
-(`scene.globe.show = false`) and route polylines stop clamping to ground, as there is no globe to
-clamp to.
-
-**Attribution is a licensing requirement**, not decoration: Google and Bing both require a
-visible credit, so the Cesium credit container is *restyled* small and translucent, never
-hidden. An earlier version hid it with `display:none` - do not do that again.
-
-### Keeping the Ion token out of GitHub
-
-Three layers, because one is not enough:
-
-1. **It is never in the repo.** `server/cesium.local.json` is gitignored and the server injects
-   the token at request time. Verified across the whole history, not just the working tree:
-   every blob of every commit scanned, zero hits.
+1. **Nothing secret lives in the repo.** Local-only config is gitignored (`.laptop-url`, the old
+   `server/cesium.local.json`).
 2. **A pre-commit hook refuses to commit one.** `tools/scan-secrets.py` reads the *staged blobs*
    (what actually gets pushed, unlike a working-tree grep) and blocks JWTs, private keys, cloud
    keys, LAN addresses and home paths. Enable it in a fresh clone with:
@@ -146,29 +126,7 @@ Three layers, because one is not enough:
    characters in a JWT header segment; a real header is 17, so it passed a token straight through
    and only a live commit test caught it.
 3. **GitHub secret scanning and push protection are enabled** on the repository. Generic
-   (non-provider) pattern scanning could not be turned on - it needs Advanced Security - which is
-   precisely the category a Cesium token falls into, so layer 2 is the one doing the work here.
-
-### The Ion token
-
-**No token lives in source, and none is compiled into the APK** (verified with `strings` on the
-dex). The laptop reads it from `CESIUM_ION_TOKEN` or `server/cesium.local.json` (gitignored) and
-serves it at `GET /api/cesium-token`; the app fetches it once on laptop discovery and on entering
-the flight, then caches it in app prefs as `cesium-ion-token`, so the maps keep working with the
-laptop off. Only its length is ever logged. If it arrives while the globe is already up without
-one, the page is reloaded to promote OSM to satellite.
-
-Never inline the token in a page, in this repo or a neighbouring one: injecting it at request
-time keeps a bearer credential out of source control entirely.
-
-- Flight model: power above 60 W climbs, below it sinks; boat speed sets airspeed (~250 km/h at
-  a solid pace, deliberately not faster - an earlier 550 km/h blurred the coast). The sun is
-  pinned to a California afternoon because the real clock often put the coast in darkness.
-- Trip progress persists as `flight.along`, so the ~900 km route is a journey across many
-  sessions. There is a restart link in the footer.
-- Page failures are reported to the laptop as `coast-flight` events, **forced even with streaming
-  off**, including the engine and CesiumJS version at boot and the first 12 console errors. There
-  is no emulator for this tablet, so a failure that does not reach the laptop cannot be seen.
+   (non-provider) pattern scanning needs Advanced Security, so layer 2 is the one doing the work.
 
 ## Streaming to the laptop is OFF by default (2.8.0)
 
@@ -198,7 +156,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.28.0-debug
+3.29.0-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -357,6 +315,22 @@ under `work/tools`). Symptoms: a build or commit that sits at 0% CPU for many mi
 timed read, e.g. `perl -e 'alarm 3; open(F,"<",$ARGV[0]); read(F,$b,1)' file`, and `brctl status`.
 The fix is disk space plus Finder > Keep Downloaded on the project and on `work/tools`. Keep large
 tooling (emulator, images) out of `~/Documents`.
+
+## Build tools and old captures live on the Storage card (2026-12-05)
+
+To free the Mac's disk, the rower had these moved to the SD card mounted at `/Volumes/Storage`,
+each replaced by a **symlink at its old path**, so every command in this file still works:
+
+- `work/android-sdk` and `work/tools` (Gradle) -> `/Volumes/Storage/Developer/wake/work/`
+- `~/wake-android-sdk` (emulator, platform-tools, system image) -> `/Volumes/Storage/Developer/wake/`
+- archived `server/data/events-*.jsonl` captures -> `/Volumes/Storage/Developer/wake/server-data/`
+  (the live `events.jsonl` stays on the Mac)
+
+**With the card out, builds, adb and the emulator fail** with "No such file or directory" on a path
+that `ls` shows as a symlink. Plug the card in; nothing needs re-installing. Every move is listed in
+`/Volumes/Storage/Developer/wake/MANIFEST.tsv`; `revert_wake_move.sh [--dry-run]` beside it copies
+everything back and removes the symlinks. New moves go through `move_to_card.sh SRC DST` there,
+which verifies the copy before it deletes anything.
 
 **Check newer Android APIs with lint before trusting a build on the tablet** (Android 9, API 28):
 
@@ -1093,6 +1067,131 @@ What the review loop caught that the agents could not see:
 
 Still unverified: smoothness on the tablet. Each game's cut-first list is in the 3.26.0 commit.
 
+## "Always behind my row": games now run on the paddle, not the monitor (3.29.0)
+
+After a 15-minute session the rower said every game felt "a little behind my row". Two causes, both
+measured from the code path, both fixed in `GameView` / `BoatSpeedModel` so every game gets it:
+
+- **Speed came from `14A`**, the monitor's average speed, which refreshes about every 2.7 s. The
+  boat on screen was a running average of the last few strokes. Now `GameView.onStatus` feeds
+  `BoatSpeedModel.setMeasured(meter.speedMps)` whenever the pulse meter has a pulses-per-metre
+  calibration and the flywheel is turning: the paddle's own rate, updated every 100 ms bin.
+  `step()` follows it with a 0.12 s time constant while it is fresh (400 ms) and falls back to the
+  coast model when pulses stop, so **the decay rule still holds** - the run of the boat between
+  strokes is now the real paddle slowing, not a model of it. Pinned by
+  `BoatSpeedModelTest.followsThePaddleMeasurement`.
+- **`onStroke` came from the stroke counter (`140`)**, polled about once a second and counted by
+  the monitor late in the stroke - up to ~1 s after the catch. `GameView.trackStrokes` now fires
+  `onStroke` from `meter.strokes`, which increments at the **catch** the pulse meter detects, with
+  that stroke's measured average power. The S4 counter is the referee: a meter stroke only counts
+  if it keeps the game within one stroke of the counter, and if the counter gets ahead the missing
+  strokes are paid 0.8 s later (at most three at once), so a stroke is never lost or doubled.
+  Verified on the emulator with `WAKE-STROKE` logs (local builds only): meter #8..#24, the counter
+  equal or one behind, no catch-ups and no doubles.
+- `strokePhase()` was already pulse-driven; with these two the whole game moves with the body.
+
+## The tablet is GPU-bound (3.29.0, first real perf data)
+
+`tools/perf-report.py` on the rower's 3.28 rows: Zombie Run 21.5 fps with **render p50 2 ms** and
+gaps of 46 ms. The Java side is idle; the renderer is the wall. On HWUI (API 28), large
+anti-aliased, concave or stroked `Path`s are rasterised in **software on the render thread** and
+uploaded as textures every frame they change; `clipPath` makes masks; stacked full-screen fills
+spend fill rate. What works: bake static or slow layers into a `Bitmap` once and blit it, use
+sprites (Fx.glow is now one shared 128 px sprite), keep draws around 300 a frame, no `saveLayer`,
+blur, shadow layers or xfermodes, and `getWindow().setBackgroundDrawable(null)` (done in
+`onCreate`) so the window does not paint a full-screen background under the game.
+
+- **`FrameStats`** (new) hooks `Window.addOnFrameMetricsAvailableListener` (API 24+) and adds
+  `issueP50/P90` (COMMAND_ISSUE: the render thread turning the recording into GPU commands - high
+  for path-heavy games), `swapP50/P90` (waiting on the GPU - high with low issue means fill rate)
+  and `totalP50/P90` to every `game-perf` event. Armed in `showGame`, read in `publishGamePerf`.
+  `perf-report.py` shows `issue90` and `swap90` columns.
+- **Emulator proxy:** `dumpsys gfxinfo <pkg> framestats` total-frame p50 ranks games the same way
+  the tablet does, even though the absolute numbers are swiftshader's. Compare a game with itself
+  or with Zombie Run, never with 16 ms.
+- The 3.29 perf pass sent one agent per game group (river bank + Tug + Crew + Night Grid, Canyon
+  FLY/DRIVE, river water and boats, River Explorer, Skyline + Coach + Mega Pull, Wave Rider, Zombie
+  Run). Results and cut-first lists are in the 3.29.0 commit message.
+- Measured on the emulator proxy, 3.28 then 3.29 back to back (total frame p50): Head Race, Race,
+  Crew Boat, River, Coach and Wave Rider roughly halved (131 -> 65, 151 -> 78, 136 -> 69, 88 -> 44,
+  78 -> 41, 131 -> 61 ms); Regatta -45%, Mega Pull -35%, Tug -34%, Zombie Run -21%, Canyon -16%;
+  **Night Grid and Skyline barely moved (-6%)** and Night Grid is now the slowest at 93 ms - cut
+  there first. Rocket Launch, untouched, read 38 -> 39 ms, which is what makes the run comparable.
+  **Run the controls every time:** the first baseline was taken while an agent ran headless Chrome
+  and every number, controls included, came out ~1.5x high. A sample can also land on a near-empty
+  frame (3.28 Row Runner recorded 0.9 ms once and 19.8 ms the run before) - re-run an outlier.
+
+## Story campaigns: STARSHIP and DUNGEON (3.29.0)
+
+The rower loves two book series and asked for themed games "like a story, you row like 5-10 min
+then the story changes to another scene which you are in". **Both are original** - genre homage
+only, no names, characters, species, ships, places, catchphrases or plots from any book, because the
+public APK is on GitHub Pages. A review round renamed the first AI and redrew it because it looked
+too much like a well-known character; keep checking for likeness, not just names.
+
+- **STARSHIP** (`StarshipGame` + `Starship*`): row a stolen alien warship home while WEDGE, an
+  impossibly old brass doorstop that turned out to be awake, narrates. Six chapters: THE DOORSTOP
+  5:00, WAKE THE BEAST 6:00, THE GRAVEL RUN 7:00, QUIET AS A MOUSE 7:00, THE CLOSING THROAT 6:00, THE
+  LAST JUMP 8:00. Record `starship.best` (RENOWN), `starship.runs`.
+- **DUNGEON** (`DungeonGame` + `Dungeon*`): a six-floor dungeon game show hosted by HOSTILE (an old
+  TV with a bowtie), with DUFFEL the gym-bag mimic and ROWBERT the hero. THE TUTORIAL 5:00, THE
+  SLUDGEWAY 6:00, RATINGS WAR 6:30, LEG DAY 7:00, FLOORFALL 6:00, THE SEASON FINALE 8:00. Record
+  `dungeon.best` (fans), `dungeon.runs`.
+- Shared rules (spec kept with the 3.29 commit): chapters run on the **rowing clock**, progress
+  saved as `<id>.chapter` / `<id>.seconds`, every 30 s and in `onStop`; **no game over** - how well
+  you row changes outcomes, score and lines; 1-2 decisions per chapter made with the legs (SURGE for
+  ~9-15 s for the bold route, row easy for the safe one); 25+ narration lines a chapter in opaque
+  panels that pop with scale; an ~8 s transition card between chapters; NEW GAME+ after the finale.
+- Hooks: `debugJump(chapter, fraction)` wired to `--ei chapter N --ef progress 0.3` (with `--es game
+  "'STARSHIP'"` or `"'DUNGEON'"`), `static chapterTitles()`, `static cardLine(PersonalBests)` for
+  the home card ("CH 3/6", "FLOOR 2/6", "CLEARED x1"). Records hides every `starship.*` /
+  `dungeon.*` key except `.best` and `.runs`.
+- Measured on the emulator proxy: both ~35 ms total p50 in most chapters against Zombie Run's 81.
+- Review lessons, again from filmstrips: a flat dark rectangle you cannot name reads as a rendering
+  fault (Starship ch4's slab, Dungeon floor 2's pillar - both became lit, textured objects); a
+  full-scene colour wash reads as a bug (Starship ch4's red alarm is now an edge pulse); evenly
+  spaced dots read as confetti, not a crowd (Dungeon's arena crowd is baked with jitter); a centre
+  panel over a big background title makes the title look struck through.
+- **Cards removed to make room:** DAILY ROW and COLLECTOR. Collector still deals in SHUFFLE;
+  `DailyRowGame.java` is unreachable but kept, and their records still format in RECORDS.
+
+## Home cards play a flipbook of the game (3.29.0)
+
+"I want the main dashboard to show little animations of each of the game, capturing what it will
+look like." Each card now plays a 16-frame sprite sheet cut from that game's preview clip:
+`app/src/main/assets/flipbooks/<id>.jpg` + `.txt` (240x150 frames, 8 fps, ~1.1 MB RAM each, about
+22 MB for the grid), drawn by `GameFlipbookView` on the home's shared clock. `tools/make-flipbooks.sh
+[ids]` picks the loop with the most motion and the smallest seam from `previews/<id>.mp4`.
+**Re-record a game's clip (`tools/record-previews.sh <id>`) and re-run make-flipbooks whenever its
+look changes, then rebuild** - both ship inside the APK. The story games record at a chosen chapter
+(4th field of the CARDS table) or they would film their prologue card. Card layout: preview on top,
+name left, best right; columns are chosen from card count and screen size.
+
+## Bigger header, a Pacific clock, and sessions that explain themselves (3.29.0)
+
+- After a 15-minute row: "the top panel of buttons and status need to be larger, and put a clock at
+  the top, PST". Every header chip went 12sp -> 16sp with 16/11 dp padding (`chip()`), the game
+  title 15 -> 21sp, back 13 -> 19sp, the home title 24 -> 30sp. `pacificClock(sp)` is a `TextClock`
+  pinned to `America/Los_Angeles` with format `h:mm a zz` - **`zz`, not `z`**: Android's
+  `DateFormat` prints a single `z` as an offset ("-0800"), two as the short name ("PST"/"PDT").
+  It is on the home header (centred), every game header and the gauges header. Header crops in
+  `record-previews.sh` / film scripts moved down 13 px with it.
+- "Confused when I end sessions vs return to home": HOME never ended a session, but nothing said
+  so. The home now shows a green banner while one runs ("SESSION RUNNING 12:34 · 2,140 m · 3 games
+  - pick any game, it keeps counting") with its own END & SAVE; the chip reads as a status ("●
+  SESSION 12:34 · END"); ending asks "Finished rowing for now?" and says HOME keeps it running.
+
+## Head steering with the camera? Asked, not built (3.29.0)
+
+The rower wondered about using their head as a left/right joystick ("or that might suck"). The
+fastest test that could kill it: does the tablet even have a usable front camera? `device-
+capabilities` now carries `cameraFront` and a `cameras` array (facing, hardware level, sensor size,
+face-detect modes, max faces, fps ranges) read from `CameraManager` characteristics - **no
+permission, nothing opened, no frame captured**. Read it from the next session's capture before
+designing anything. If it exists, Camera2's hardware face detection (`STATISTICS_FACE_DETECT_MODE_
+SIMPLE`) gives face rectangles with no image processing in the app; frames must never leave the
+tablet. The handle tilt sensor already gives steering if the camera is a dead end.
+
 ## Frame timing from the tablet (3.28.0)
 
 Smoothness on the tablet was the one thing every pass since 3.25 listed as unverified. Every
@@ -1256,15 +1355,6 @@ emulator; confirm it on the tablet.
 - Regatta's enclosure ~500 small draws, the river bank ~600, Night Grid's houses ~6 more each.
 None of that can be judged on the swiftshader emulator. Each agent named what to cut first if the
 tablet stutters; those notes are in the 3.25.0 commit message.
-
-## Coast Flight gallery frames must show the tier the tablet runs
-
-The emulator's WebView is current Chrome, so Coast Flight loads **Google Photorealistic 3D** there -
-a tier the tablet's Chrome 70 cannot run. A gallery frame of it promises something the rower's
-machine will never show. Tap the Map card to the **satellite + terrain** tier before capturing, and
-take it with `adb exec-out screencap` (the in-app camera cannot draw WebGL), cropped to `y 24..1032`
-to drop the emulator's status and navigation bars. Watch for the game's fog banks, which grey out the
-whole frame: score a few captures by contrast and keep the clear one.
 
 ## Sessions are begun and ended by the rower (3.25.0)
 
@@ -1640,18 +1730,6 @@ stopping dead.
   fitting a line to `1/w` against time during a recovery phase. Needs a usable per-pulse
   timing signal, which the `Pxx` value does not appear to give.
 
-## Coast Flight performance on the old engine
-
-Chrome 70 on tablet silicon needed real cuts, all gated on `LEGACY` so a modern WebView keeps the
-full quality: `resolutionScale` 0.6, `maximumScreenSpaceError` 6 (far fewer tiles), lighting and
-fog off, no ground atmosphere, terrain without vertex normals, the 26 route labels dropped to
-bare points, and the camera updated at ~30Hz instead of every frame - each `setView` is a full
-scene traversal.
-
-**The map card could not switch maps** because the page called `window.location.reload()`, which
-has to pass `shouldOverrideUrlLoading` - and that is blocked wholesale to stop a stray link
-stranding the user in a browser. The page now asks Java to reload through the bridge instead.
-
 ## Analysing A Capture
 
 ```sh
@@ -1805,7 +1883,7 @@ Coast Flight:
 coast-flight-opened   coast-flight
 ```
 
-`coast-flight` carries `stage` and `detail`: the engine and CesiumJS version at boot, then any
+`coast-flight` carries `stage` and `detail`: the engine version at boot, then any
 page failure or console error. Forced, so it arrives with streaming off.
 
 `usb-snapshot` is a one-time device inventory carrying the full descriptor tree.

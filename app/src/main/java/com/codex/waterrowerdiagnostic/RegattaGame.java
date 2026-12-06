@@ -147,6 +147,14 @@ final class RegattaGame extends GameView {
     private final float[] tagY = new float[3];
     private final int[] tagInk = new int[3];
     private final String[] tagLine2 = new String[3];
+    /** What each tag's second line was formatted from (crew, and the gap as the text rounds it), so the
+     *  string is only rebuilt when the figure it shows can have changed. */
+    private final int[] tagLine2Crew = {-1, -1, -1};
+    private final long[] tagLine2Cell = new long[3];
+    /** The bunting rope, built once per span and sag and drawn by translation. */
+    private final Path buntingRope = new Path();
+    private float buntingSpan = -1f;
+    private float buntingSag = -1f;
     private final boolean[] crewAhead = new boolean[3];
     private final String[] laneName = new String[3];
     private final double[] sortScratch = new double[3];
@@ -1278,9 +1286,19 @@ final class RegattaGame extends GameView {
             tagX[i] = lx;
             tagY[i] = ly;
             tagInk[i] = CREW_COLORS[k];
-            tagLine2[i] = racing
-                    ? String.format(java.util.Locale.US, "%s  %+.0f m", PLAN_NAMES[CREW_PLAN[k]], d - you)
-                    : null;
+            if (racing) {
+                // "%+.0f" rounds half away from zero and keeps the sign of a negative zero, so the
+                // text is fixed by the rounded magnitude and the sign: rebuild only when they change.
+                double gapM = d - you;
+                long cell = (long) Math.floor(Math.abs(gapM) + 0.5) * 2 + (gapM < 0 ? 1 : 0);
+                if (tagLine2[i] == null || tagLine2Crew[i] != k || tagLine2Cell[i] != cell) {
+                    tagLine2[i] = String.format(java.util.Locale.US, "%s  %+.0f m", PLAN_NAMES[CREW_PLAN[k]], d - you);
+                    tagLine2Crew[i] = k;
+                    tagLine2Cell[i] = cell;
+                }
+            } else {
+                tagLine2[i] = null;
+            }
         }
         if (racing) {
             aheadKnown = true;
@@ -2313,13 +2331,22 @@ final class RegattaGame extends GameView {
         float step = dp(22f);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(dp(1.2f));
+        if (span != buntingSpan || sag != buntingSag) {
+            // The same rope every span: built once, drawn by translation, so its stroke is
+            // rasterised once instead of every frame.
+            buntingSpan = span;
+            buntingSag = sag;
+            buntingRope.rewind();
+            buntingRope.moveTo(0f, 0f);
+            buntingRope.quadTo(span / 2f, sag * 2f, span, 0f);
+        }
         for (float sx = -off - span; sx < w + span; sx += span) {
             paint.setStyle(Paint.Style.STROKE);
             paint.setColor(0xAAFFFFFF);
-            path.rewind();
-            path.moveTo(sx, y0);
-            path.quadTo(sx + span / 2f, y0 + sag * 2f, sx + span, y0);
-            c.drawPath(path, paint);
+            c.save();
+            c.translate(sx, y0);
+            c.drawPath(buntingRope, paint);
+            c.restore();
             paint.setStyle(Paint.Style.FILL);
             int k = (int) Math.floor((sx + scroll) / span + 0.5);
             int n = 0;

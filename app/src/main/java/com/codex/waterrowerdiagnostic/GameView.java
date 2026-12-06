@@ -46,6 +46,14 @@ abstract class GameView extends View {
 
     private int startDistance = -1;
     private int lastStrokeCount = -1;
+    // Stroke events (3.29). The S4 counter is exact but polled about once a second, so a stroke
+    // used to land in a game a second or more after the drive - "always behind my row". The pulse
+    // meter counts each stroke at the next catch, about 0.2 s into the drive, so games now hear it
+    // there; the counter only fills in a stroke the meter missed, after a grace period.
+    private int s4StrokeBase = -1;
+    private int lastMeterStrokes = -1;
+    private long strokeCatchUpAtMs;
+    private static final long STROKE_CATCH_UP_MS = 800;
     /** Strokes taken since {@link #start()}. */
     protected int strokesSinceStart;
     private long lastFrameMs;
@@ -94,6 +102,15 @@ abstract class GameView extends View {
         this.status = s;
         this.driving = driving;
         long now = System.currentTimeMillis();
+        // Speed from the paddle itself whenever the meter knows pulses per metre (3.29): it tracks
+        // the drive within ~150 ms, where 14A is an average the monitor refreshes every ~2.7 s -
+        // the boat used to surge a stroke late. 14A remains the fallback, and once strokes stop
+        // the boat coasts from wherever the paddle left it (BoatSpeedModel).
+        double pulseSpeed = s.meter.speedMps;
+        if (s.meter.pulsesPerMetre > 0 && !Double.isNaN(pulseSpeed) && s.flywheelMoving
+                && s.stillRowing) {
+            boat.setMeasured(pulseSpeed, now);
+        }
         boat.setTarget(s.waterSpeedMps, driving, now);
         boat.setPaddleTurning(s.flywheelMoving);
         if (driving && running) {
@@ -103,18 +120,66 @@ abstract class GameView extends View {
         if (startDistance < 0 && real >= 0 && running) {
             startDistance = real;
         }
-        // The stroke counter is exact; each increment is one stroke landing. Polled every
-        // ~0.95s, so a hit can register up to a second late - fine for damage, not for rhythm.
-        if (lastStrokeCount >= 0 && s.strokes > lastStrokeCount && running) {
-            int n = Math.min(3, s.strokes - lastStrokeCount);
-            for (int i = 0; i < n; i++) {
+        trackStrokes(s, now);
+        onStatusChanged(s);
+        postInvalidateOnAnimation();
+    }
+
+    /**
+     * Fires {@link #onStroke} at the catch from the pulse meter, with the S4 counter as the
+     * authority on how many strokes there were. {@code ahead} is strokes fired minus strokes the
+     * counter has confirmed: the meter may run one ahead (it hears the catch before the counter is
+     * polled); a counter that stays ahead of the meter for {@link #STROKE_CATCH_UP_MS} means the
+     * meter missed one, and it is fired then.
+     */
+    private void trackStrokes(S4Protocol.Status s, long now) {
+        int meterNow = s.meter.strokes;
+        boolean meterStroke = lastMeterStrokes >= 0 && meterNow > lastMeterStrokes;
+        lastMeterStrokes = meterNow;
+        if (s.strokes < 0) {
+            return;
+        }
+        if (!running) {
+            lastStrokeCount = s.strokes;
+            return;
+        }
+        // Baseline at start and resume, and re-base if the counter went backwards (a monitor
+        // reset), so the confirmed count always lines up with what has been fired.
+        if (s4StrokeBase < 0 || lastStrokeCount < 0 || s.strokes < lastStrokeCount) {
+            s4StrokeBase = s.strokes - strokesSinceStart;
+        }
+        boolean counterMoved = lastStrokeCount >= 0 && s.strokes > lastStrokeCount;
+        lastStrokeCount = s.strokes;
+        int confirmed = s.strokes - s4StrokeBase;
+        if (meterStroke && strokesSinceStart < confirmed + 1) {
+            PulseMeter.Stroke st = s.meter.lastStroke;
+            int watts = st != null && !Double.isNaN(st.averagePowerW) && st.averagePowerW > 0
+                    ? (int) Math.round(st.averagePowerW) : s.watts;
+            strokesSinceStart++;
+            strokeCatchUpAtMs = 0;
+            if (BuildConfig.SCREENSHOT_UPLOAD) {
+                android.util.Log.d("WAKE-STROKE", "meter #" + strokesSinceStart + " counter " + confirmed
+                        + " phase " + strokePhase);
+            }
+            onStroke(watts);
+        }
+        int behind = confirmed - strokesSinceStart;
+        if (behind <= 0) {
+            strokeCatchUpAtMs = 0;
+        } else if (counterMoved && strokeCatchUpAtMs == 0) {
+            strokeCatchUpAtMs = now + STROKE_CATCH_UP_MS;
+        } else if (strokeCatchUpAtMs > 0 && now >= strokeCatchUpAtMs) {
+            strokeCatchUpAtMs = 0;
+            if (BuildConfig.SCREENSHOT_UPLOAD) {
+                android.util.Log.d("WAKE-STROKE", "catch-up " + behind + " counter " + confirmed);
+            }
+            for (int i = 0; i < Math.min(3, behind); i++) {
                 strokesSinceStart++;
                 onStroke(s.watts);
             }
+            // Anything beyond three was a lumped read, not strokes to replay.
+            s4StrokeBase = s.strokes - strokesSinceStart;
         }
-        lastStrokeCount = s.strokes;
-        onStatusChanged(s);
-        postInvalidateOnAnimation();
     }
 
     /** Hook for games that need to react to a reading rather than just redraw. */
@@ -146,6 +211,9 @@ abstract class GameView extends View {
         lastDrivingMs = 0;
         startDistance = -1;
         lastStrokeCount = -1;
+        s4StrokeBase = -1;
+        lastMeterStrokes = -1;
+        strokeCatchUpAtMs = 0;
         strokesSinceStart = 0;
         boat.reset();
         resetPerf();
@@ -165,6 +233,9 @@ abstract class GameView extends View {
         lastFrameMs = 0;
         perfLastNanos = 0;
         lastStrokeCount = -1;
+        s4StrokeBase = -1;
+        lastMeterStrokes = -1;
+        strokeCatchUpAtMs = 0;
         postInvalidateOnAnimation();
     }
 

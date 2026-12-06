@@ -1669,24 +1669,14 @@ final class CrewBoatGame extends GameView {
 
         float bankY = waterTop - dp(4f);
         float horizon = bankY - dp(10f);
-        // Hills, paler and bluer the further away they are.
-        drawHills(c, w, horizon, scroll * 0.12, dp(62f), 0xFFA3C3CB, 0.0031f, 1.7f);
-        drawHills(c, w, horizon, scroll * 0.2, dp(38f), 0xFF83AE9A, 0.0057f, 0.4f);
+        // Hills, paler and bluer the further away they are (baked strips, 3.29.0).
+        ensureBankStrips();
+        drawStrip(c, hillFarStrip, scroll * 0.12, horizon, 0xFFA3C3CB, w);
+        drawStrip(c, hillNearStrip, scroll * 0.2, horizon, 0xFF83AE9A, w);
         // The far tree line: small and hazy.
-        float farGap = dp(44f);
-        double farScroll = scroll * 0.3;
-        float farOff = (float) (farScroll % farGap);
-        for (float x = -farOff - farGap; x < w + farGap; x += farGap) {
-            int k = (int) Math.floor((x + farScroll) / farGap + 0.5);
-            int hh = hash(k);
-            float r = dp(13f) + (hh % 4) * dp(3f);
-            float tx = x + ((hh >>> 4) % 9 - 4) * dp(2f);
-            paint.setColor(0xFF5E9474);
-            c.drawCircle(tx, horizon - r * 0.55f, r, paint);
-            paint.setColor(0xFF74A786);
-            c.drawCircle(tx + r * 0.3f, horizon - r * 0.85f, r * 0.55f, paint);
-        }
-        // The near tree line: trunks and layered canopies, lit on the sun side, a poplar here and there.
+        drawStrip(c, farTreeStrip, scroll * 0.3, horizon, 0, w);
+        // The near tree line: trunks and layered canopies, lit on the sun side, a poplar here and
+        // there. One sprite a tree (3.29.0).
         float treeGap = dp(70f);
         double treeScroll = scroll * 0.4;
         float off = (float) (treeScroll % treeGap);
@@ -1694,25 +1684,11 @@ final class CrewBoatGame extends GameView {
         for (float x = -off - treeGap; x < w + treeGap; x += treeGap) {
             int k = (int) Math.floor((x + treeScroll) / treeGap + 0.5);
             int hh = hash(k * 31 + 7);
-            float r = dp(20f) + (hh % 4) * dp(4f);
             float tx = x + ((hh >>> 5) % 11 - 5) * dp(2f);
-            paint.setColor(0xFF4A3524);
-            c.drawRect(tx - dp(2.5f), yb - r * 1.1f, tx + dp(2.5f), yb, paint);
-            if ((hh >>> 9) % 3 == 0) {
-                paint.setColor(0xFF2B6138);
-                c.drawOval(tx - r * 0.5f, yb - r * 3.0f, tx + r * 0.5f, yb - r * 0.6f, paint);
-                paint.setColor(0xFF3F8148);
-                c.drawOval(tx - r * 0.05f, yb - r * 2.8f, tx + r * 0.42f, yb - r * 1.2f, paint);
-            } else {
-                paint.setColor(0xFF2A5D35);
-                c.drawCircle(tx - r * 0.55f, yb - r * 1.05f, r * 0.72f, paint);
-                paint.setColor(0xFF2F6A3A);
-                c.drawCircle(tx, yb - r * 1.45f, r, paint);
-                paint.setColor(0xFF367640);
-                c.drawCircle(tx + r * 0.6f, yb - r * 1.1f, r * 0.7f, paint);
-                paint.setColor(0xFF4C9053);
-                c.drawCircle(tx + r * 0.32f, yb - r * 1.8f, r * 0.48f, paint);
-            }
+            int kind = (hh % 4) + ((hh >>> 9) % 3 == 0 ? 4 : 0);
+            stripDst.set(tx + nearTreeBox[kind * 4], yb + nearTreeBox[kind * 4 + 1],
+                    tx + nearTreeBox[kind * 4 + 2], yb + nearTreeBox[kind * 4 + 3]);
+            c.drawBitmap(nearTreeAtlas, nearTreeSrc[kind], stripDst, bmpPaint);
         }
         // The bank itself: a lit top edge and a dark lip where it drops into the water.
         paint.setColor(0xFF4C8A49);
@@ -1760,9 +1736,9 @@ final class CrewBoatGame extends GameView {
             c.drawRoundRect(x - dp(5f), top, x + dp(5f), bankY - dp(4f), dp(3f), dp(3f), paint);
             int skin = SKIN[(hh >>> 6) % SKIN.length];
             if (roar && (hh >>> 8) % 3 == 0) {
-                // Arms up.
+                // Arms up. Square-ended (3.29.0): a plain quad each, and at 2 px it looks the same.
                 paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeCap(Paint.Cap.ROUND);
+                paint.setStrokeCap(Paint.Cap.SQUARE);
                 paint.setStrokeWidth(dp(2.2f));
                 paint.setColor(skin);
                 c.drawLine(x - dp(4f), top + dp(2f), x - dp(8f), top - dp(9f), paint);
@@ -1800,26 +1776,6 @@ final class CrewBoatGame extends GameView {
         }
     }
 
-    /** One range of hills as a single filled path, sampled at points fixed to the ground. */
-    private void drawHills(Canvas c, float w, float base, double scroll, float amp, int color, float freq,
-                           float seed) {
-        float step = dp(40f);
-        float off = (float) (scroll % step);
-        path.rewind();
-        path.moveTo(-step * 2f, base + dp(2f));
-        for (float x = -off - step; x <= w + step * 2f; x += step) {
-            double wx = x + scroll;
-            float y = base - amp * (0.55f + 0.3f * (float) Math.sin(wx * freq + seed)
-                    + 0.15f * (float) Math.sin(wx * freq * 2.7 + seed * 2));
-            path.lineTo(x, y);
-        }
-        path.lineTo(w + step * 2f, base + dp(2f));
-        path.close();
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(color);
-        c.drawPath(path, paint);
-    }
-
     /**
      * Over the water, under everything on it: the bank's shadow in the water, the bright line where
      * they meet, and glints under the sun that shimmer in place.
@@ -1837,7 +1793,9 @@ final class CrewBoatGame extends GameView {
         float gTop = waterTop + dp(14f);
         float gBand = (waterBottom - waterTop) * 0.16f;
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeCap(Paint.Cap.ROUND);
+        // Square ends (3.29.0): a plain quad to the GPU, where a round-capped line is an outline
+        // tessellated per line. On 2 px glints the ends cannot be told apart.
+        paint.setStrokeCap(Paint.Cap.SQUARE);
         paint.setStrokeWidth(dp(2f));
         for (int j = 0; j < 14; j++) {
             int hh = hash(j * 97 + 3);
@@ -1902,12 +1860,14 @@ final class CrewBoatGame extends GameView {
         float off = (float) (scroll % gap);
         float base = waterBottom + dp(9f);
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeCap(Paint.Cap.ROUND);
         for (float rx = -off - gap; rx < w + gap; rx += gap) {
             int k = (int) Math.floor((rx + scroll) / gap + 0.5);
             int hh = hash(k);
             float tall = dp(16f) + (hh % 5) * dp(5f);
             float sway = (float) Math.sin(sessionSeconds * 2 + k) * dp(3f);
+            // Blades square-ended (3.29.0, a plain quad each - ~250 lines a frame here); only the
+            // bulrush head, 5 dp thick, keeps its round ends, where the shape shows.
+            paint.setStrokeCap(Paint.Cap.SQUARE);
             paint.setStrokeWidth(dp(3f));
             paint.setColor(0xFF3C7A3E);
             c.drawLine(rx - dp(3f), base, rx - dp(7f) + sway * 0.7f, base - tall * 0.72f, paint);
@@ -1924,6 +1884,7 @@ final class CrewBoatGame extends GameView {
                 paint.setColor(0xFF6B8F4E);
                 c.drawLine(rx + dp(1f), base, tx, ty, paint);
                 paint.setStrokeWidth(dp(5f));
+                paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setColor(0xFF6B4A2B);
                 c.drawLine(tx, ty, tx + sway * 0.1f, ty - dp(9f), paint);
             }
@@ -2023,6 +1984,207 @@ final class CrewBoatGame extends GameView {
     }
 
     /** Deterministic scatter for scenery: the same tree is the same tree every time it scrolls by. */
+    /* ---------- 3.29.0: the far bank, baked ---------- */
+
+    /*
+     * The tablet's renderer (Android 9, Skia on GL) draws a big antialiased concave path by
+     * rasterising its mask on the CPU and uploading it, every frame it changes. Both hill ranges
+     * were such a path, screen-wide, rebuilt every frame as they scrolled; the far tree line was
+     * ~90 circles and the near one ~160 shapes. Now the hills and the far trees are strips baked
+     * once and scrolled at their old parallax, and each near tree is a sprite. The hills' second
+     * wave is rounded to fit the strip's period (8 cycles to the first wave's 3 where it was 2.7
+     * to 1, 1.2% apart); the tree lines repeat every 48 and 32 trees. Nothing here moved or swayed
+     * before, so nothing moves differently. Bitmaps at density 1: hills 550 KB (alpha only), far
+     * trees 400 KB, near-tree sprites ~150 KB.
+     */
+    private static final int STRIP_MAX_PX = 2048;
+    private static final int FAR_TREES = 48;
+    private static final int B_HILL_FAR = 0;
+    private static final int B_HILL_NEAR = 1;
+    private static final int B_FAR_TREES = 2;
+
+    /** One repeating band of baked scenery: chunks side by side make one period. */
+    private static final class Strip {
+        android.graphics.Bitmap[] chunks;
+        float period;
+        float chunkW;
+        float top;
+        float height;
+        boolean alphaOnly;
+    }
+
+    private Strip hillFarStrip;
+    private Strip hillNearStrip;
+    private Strip farTreeStrip;
+    private android.graphics.Bitmap nearTreeAtlas;
+    private final android.graphics.Rect[] nearTreeSrc = new android.graphics.Rect[8];
+    private final float[] nearTreeBox = new float[8 * 4];
+    private final Paint bmpPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint maskPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final RectF stripDst = new RectF();
+
+    private static int wrap(int j, int n) {
+        int m = j % n;
+        return m < 0 ? m + n : m;
+    }
+
+    private void ensureBankStrips() {
+        if (hillFarStrip != null) {
+            return;
+        }
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        hillFarStrip = bakeStrip(B_HILL_FAR, (float) (3 * 2 * Math.PI / 0.0031f), -dp(62f) - 2f, dp(62f) + dp(2f) + 4f, true, p);
+        hillNearStrip = bakeStrip(B_HILL_NEAR, (float) (3 * 2 * Math.PI / 0.0057f), -dp(38f) - 2f, dp(38f) + dp(2f) + 4f, true, p);
+        farTreeStrip = bakeStrip(B_FAR_TREES, FAR_TREES * dp(44f), -dp(37f), dp(48f), false, p);
+        bakeNearTrees(p);
+    }
+
+    private Strip bakeStrip(int layer, float period, float top, float height, boolean alphaOnly, Paint p) {
+        Strip st = new Strip();
+        st.period = period;
+        st.top = top;
+        st.height = height;
+        st.alphaOnly = alphaOnly;
+        int n = Math.max(1, (int) Math.ceil(Math.ceil(period) / STRIP_MAX_PX));
+        st.chunkW = period / n;
+        int bw = Math.max(1, (int) Math.ceil(st.chunkW));
+        int bh = Math.max(1, (int) Math.ceil(height));
+        st.chunks = new android.graphics.Bitmap[n];
+        for (int i = 0; i < n; i++) {
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(bw, bh,
+                    alphaOnly ? android.graphics.Bitmap.Config.ALPHA_8 : android.graphics.Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(b);
+            // Exactly one chunk's width onto exactly the bitmap, so the tiles meet without a seam.
+            cv.scale(bw / st.chunkW, bh / height);
+            cv.translate(-i * st.chunkW, -top);
+            paintLayer(cv, layer, period, p);
+            b.prepareToDraw();
+            st.chunks[i] = b;
+        }
+        return st;
+    }
+
+    /** One period of a layer, by the formulas that drew it live; y is relative to the horizon. */
+    private void paintLayer(Canvas cv, int layer, float period, Paint p) {
+        p.setStyle(Paint.Style.FILL);
+        p.setShader(null);
+        if (layer == B_HILL_FAR || layer == B_HILL_NEAR) {
+            boolean far = layer == B_HILL_FAR;
+            float amp = far ? dp(62f) : dp(38f);
+            float seed = far ? 1.7f : 0.4f;
+            double f1 = 2.0 * Math.PI * 3.0 / period;   // = the old frequency
+            double f2 = 2.0 * Math.PI * 8.0 / period;   // the old 2.7x harmonic, fitted to the period
+            int n = Math.max(1, Math.round(period / dp(40f)));
+            float step = period / n;
+            android.graphics.Path out = new android.graphics.Path();
+            out.moveTo(-step, dp(2f));
+            for (int i = -1; i <= n + 1; i++) {
+                double u = i * step;
+                float y = -amp * (0.55f + 0.3f * (float) Math.sin(u * f1 + seed)
+                        + 0.15f * (float) Math.sin(u * f2 + seed * 2));
+                out.lineTo((float) u, y);
+            }
+            out.lineTo((n + 1) * step, dp(2f));
+            out.close();
+            p.setColor(0xFF000000);
+            cv.drawPath(out, p);
+        } else {
+            // The far tree line: small and hazy, two crowns a tree.
+            float gap = dp(44f);
+            for (int j = -1; j <= FAR_TREES; j++) {
+                int hh = hash(wrap(j, FAR_TREES));
+                float r = dp(13f) + (hh % 4) * dp(3f);
+                float tx = j * gap + ((hh >>> 4) % 9 - 4) * dp(2f);
+                p.setColor(0xFF5E9474);
+                cv.drawCircle(tx, -r * 0.55f, r, p);
+                p.setColor(0xFF74A786);
+                cv.drawCircle(tx + r * 0.3f, -r * 0.85f, r * 0.55f, p);
+            }
+        }
+    }
+
+    /** Scrolls a strip by the same offset arithmetic the live layer used. */
+    private void drawStrip(Canvas c, Strip st, double offsetPx, float anchorY, int colour, float w) {
+        float off = (float) (offsetPx % st.period);
+        if (off < 0f) {
+            off += st.period;
+        }
+        Paint bp = st.alphaOnly ? maskPaint : bmpPaint;
+        if (st.alphaOnly) {
+            maskPaint.setColor(colour);
+        }
+        float top = anchorY + st.top;
+        float bottom = top + st.height;
+        for (float x0 = -off; x0 < w; x0 += st.period) {
+            for (int i = 0; i < st.chunks.length; i++) {
+                float cx = x0 + i * st.chunkW;
+                if (cx + st.chunkW < 0f || cx > w) {
+                    continue;
+                }
+                stripDst.set(cx, top, cx + st.chunkW, bottom);
+                c.drawBitmap(st.chunks[i], null, stripDst, bp);
+            }
+        }
+    }
+
+    /**
+     * The near trees as sprites about the foot of the trunk: four sizes, round or poplar. Kind
+     * 0-3 is round with radius 20 + 4 x kind dp, 4-7 the poplar of the same radius.
+     */
+    private void bakeNearTrees(Paint p) {
+        int[] cw = new int[8];
+        int[] ch = new int[8];
+        int x = 0;
+        int hMax = 1;
+        for (int kind = 0; kind < 8; kind++) {
+            float r = dp(20f) + (kind % 4) * dp(4f);
+            boolean poplar = kind >= 4;
+            float l = poplar ? -Math.max(r * 0.5f, dp(2.5f)) : -r * 1.27f;
+            float rt = poplar ? Math.max(r * 0.5f, dp(2.5f)) : r * 1.3f;
+            float t = poplar ? -r * 3.0f : -r * 2.45f;
+            nearTreeBox[kind * 4] = (float) Math.floor(l) - 2f;
+            nearTreeBox[kind * 4 + 1] = (float) Math.floor(t) - 2f;
+            nearTreeBox[kind * 4 + 2] = (float) Math.ceil(rt) + 2f;
+            nearTreeBox[kind * 4 + 3] = 2f;
+            cw[kind] = (int) (nearTreeBox[kind * 4 + 2] - nearTreeBox[kind * 4]);
+            ch[kind] = (int) (nearTreeBox[kind * 4 + 3] - nearTreeBox[kind * 4 + 1]);
+            nearTreeSrc[kind] = new android.graphics.Rect(x, 0, x + cw[kind], ch[kind]);
+            x += cw[kind] + 1;
+            hMax = Math.max(hMax, ch[kind]);
+        }
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(x, hMax, android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(b);
+        p.setStyle(Paint.Style.FILL);
+        for (int kind = 0; kind < 8; kind++) {
+            float r = dp(20f) + (kind % 4) * dp(4f);
+            cv.save();
+            cv.clipRect(nearTreeSrc[kind]);
+            cv.translate(nearTreeSrc[kind].left - nearTreeBox[kind * 4], -nearTreeBox[kind * 4 + 1]);
+            float tx = 0f;
+            float yb = 0f;
+            p.setColor(0xFF4A3524);
+            cv.drawRect(tx - dp(2.5f), yb - r * 1.1f, tx + dp(2.5f), yb, p);
+            if (kind >= 4) {
+                p.setColor(0xFF2B6138);
+                cv.drawOval(tx - r * 0.5f, yb - r * 3.0f, tx + r * 0.5f, yb - r * 0.6f, p);
+                p.setColor(0xFF3F8148);
+                cv.drawOval(tx - r * 0.05f, yb - r * 2.8f, tx + r * 0.42f, yb - r * 1.2f, p);
+            } else {
+                p.setColor(0xFF2A5D35);
+                cv.drawCircle(tx - r * 0.55f, yb - r * 1.05f, r * 0.72f, p);
+                p.setColor(0xFF2F6A3A);
+                cv.drawCircle(tx, yb - r * 1.45f, r, p);
+                p.setColor(0xFF367640);
+                cv.drawCircle(tx + r * 0.6f, yb - r * 1.1f, r * 0.7f, p);
+                p.setColor(0xFF4C9053);
+                cv.drawCircle(tx + r * 0.32f, yb - r * 1.8f, r * 0.48f, p);
+            }
+            cv.restore();
+        }
+        b.prepareToDraw();
+        nearTreeAtlas = b;
+    }
+
     private static int hash(int k) {
         k ^= k >>> 16;
         k *= 0x7feb352d;

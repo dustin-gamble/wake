@@ -173,16 +173,60 @@ final class TugOfWarGame extends GameView {
 
     /* ---------- the scene, built once per view size (3.25.0 graphics pass) ---------- */
 
-    private final android.graphics.Path ropeSpan = new android.graphics.Path();
     private final android.graphics.Path shape = new android.graphics.Path();
-    private final android.graphics.Path stripePath = new android.graphics.Path();
-    private final android.graphics.Path bandPath = new android.graphics.Path();
     private final android.graphics.Path hillFar = new android.graphics.Path();
     private final android.graphics.Path hillNear = new android.graphics.Path();
     private android.graphics.LinearGradient groundShader;
     private android.graphics.RadialGradient pitShader;
     private android.graphics.RadialGradient vignetteShader;
-    private android.graphics.DashPathEffect twist;
+    private float vignetteClearHalf;
+    /*
+     * 3.29.0, the tablet's GPU. Everything on the field is drawn through the camera, whose zoom
+     * eases every frame of a pull, and Android 9's renderer draws a large antialiased concave path
+     * by rasterising its mask on the CPU and uploading it - again whenever the transform changes.
+     * That was the mown stripes and bands (one path each, the whole pitch), both hill ranges, the
+     * rope (nine stroked passes, one of them a dash effect of ~150 pieces), the ribbon (three), the
+     * crowd's noise rings (up to six arcs ~1,400 px wide) and fifty elliptical rim lights. Now:
+     *  - hills: one bitmap per view size (the bank covers everything under its top edge);
+     *  - stripes: one convex wedge path each, which the GPU fills directly; bands: plain rects;
+     *  - rope and ribbon: their cross-sections are tiny baked bitmaps stretched along a mesh that
+     *    follows the curve, so a pass is one textured strip; the twist is plain dash segments;
+     *  - rings: polylines of plain line segments; rim lights: one baked alpha sprite.
+     * Shapes, colours and motion are unchanged; nothing here is read by the game.
+     */
+    private android.graphics.Bitmap[] hillChunks;
+    private float hillLeft;
+    private float hillTop;
+    private float hillChunkW;
+    private float hillH;
+    private android.graphics.Path[] wedges = new android.graphics.Path[0];
+    private final float[] bandRows = new float[12];
+    private int bandRowCount;
+    private final Paint bmpPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    /** Rope cross-sections: 32 tensions (outline and core), highlight, shadow; and the ribbon's. */
+    private static final int ROPE_LEVELS = 32;
+    private final android.graphics.Bitmap[] ropeProfile = new android.graphics.Bitmap[ROPE_LEVELS];
+    private android.graphics.Bitmap ropeHighlight;
+    private android.graphics.Bitmap ropeShadow;
+    private android.graphics.Bitmap ribbonProfile;
+    private float profileR = Float.NaN;
+    private float ropeHalfH;
+    private float ribbonHalfH;
+    /** Curve samples: the span is six quads, each tail two, the ribbon one; eight steps a quad. */
+    private static final int QSTEPS = 8;
+    private final float[] spanPts = new float[(6 * QSTEPS + 1) * 2];
+    private final float[] tailLPts = new float[(2 * QSTEPS + 1) * 2];
+    private final float[] tailRPts = new float[(2 * QSTEPS + 1) * 2];
+    private final float[] ribbonPts = new float[(QSTEPS + 1) * 2];
+    private final float[] meshVerts = new float[(6 * QSTEPS + 1) * 4];
+    private final float[] cumLen = new float[6 * QSTEPS + 1];
+    private final float[] dashLines = new float[4 * 400];
+    private final float[] ringLines = new float[4 * 40];
+    private android.graphics.Bitmap rimSprite;
+    private float rimLeft;
+    private float rimTop;
+    private final RectF rimDst = new RectF();
+    private final Paint rimPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private float builtW;
     private float builtH;
     /** The pitch's perspective: vanishing point, and the screen row the pullers stand on. */
@@ -1030,7 +1074,15 @@ final class TugOfWarGame extends GameView {
         c.drawLine(w * 0.75f, h - dp(84f), w * 0.75f, h, paint);
         paint.setColor(0xFFFFFFFF);
         paint.setShader(vignetteShader);
-        c.drawRect(0, 0, w, h, paint);
+        // 3.29.0: only where the vignette is not fully clear. Its first 60% of radius is
+        // transparent, which on a landscape screen is a full-height band down the middle - 60% of
+        // the screen that the old full-screen rect blended for nothing.
+        if (vignetteClearHalf > 0f) {
+            c.drawRect(0, 0, w * 0.5f - vignetteClearHalf, h, paint);
+            c.drawRect(w * 0.5f + vignetteClearHalf, 0, w, h, paint);
+        } else {
+            c.drawRect(0, 0, w, h, paint);
+        }
         paint.setShader(null);
 
         // ---------- HUD ----------
@@ -1705,10 +1757,12 @@ final class TugOfWarGame extends GameView {
         Fx.glow(c, w * 0.5f, bankTop, dp(230f), 0x55FFC080);
         paint.setColor(0xFFFFE2B0);
         c.drawCircle(w * 0.5f, bankTop - dp(2f), dp(26f), paint);
-        paint.setColor(0xFF9C6F8E);
-        c.drawPath(hillFar, paint);
-        paint.setColor(0xFF5E4C70);
-        c.drawPath(hillNear, paint);
+        // Both hill ranges, baked in buildScene (3.29.0).
+        for (int i = 0; i < hillChunks.length; i++) {
+            float x = hillLeft + i * hillChunkW;
+            tmp.set(x, hillTop, x + hillChunkW, hillTop + hillH);
+            c.drawBitmap(hillChunks[i], null, tmp, bmpPaint);
+        }
         Fx.glow(c, w * 0.5f, horizon, dp(160f), 0x66FFB36B);
 
         // The crowd: each half follows its own team, and gets louder as that team's lead grows.
@@ -1731,9 +1785,13 @@ final class TugOfWarGame extends GameView {
         c.drawRect(-m, horizon, w + m, h + dp(40f), paint);
         paint.setShader(null);
         paint.setColor(0x1CF6FFD8);
-        c.drawPath(stripePath, paint);
+        for (int i = 0; i < wedges.length; i++) {
+            c.drawPath(wedges[i], paint);   // each wedge is convex: the GPU fills it directly
+        }
         paint.setColor(0x16000000);
-        c.drawPath(bandPath, paint);
+        for (int i = 0; i < bandRowCount; i += 2) {
+            c.drawRect(-m, bandRows[i], w + m, bandRows[i + 1], paint);
+        }
         c.save();
         c.scale(4.5f, 1f, w * 0.5f, horizon + dp(8f));
         Fx.glow(c, w * 0.5f, horizon + dp(8f), dp(110f), 0x44FFC080);
@@ -1944,51 +2002,81 @@ final class TugOfWarGame extends GameView {
         float farOff = dp(6f) * scale;
         float lt = pFist[5] - farOff;       // their last fist
         float rt = pFist[2] + farOff;       // yours
-        ropeSpan.rewind();
-        ropeSpan.moveTo(lt, yL);
-        ropeSpan.quadTo((lt + pFist[4]) / 2f, yL + sagIn, pFist[4], yL);
-        ropeSpan.quadTo((pFist[4] + pFist[3]) / 2f, yL + sagIn, pFist[3], yL);
-        ropeSpan.quadTo((pFist[3] + knotX) / 2f, (yL + markY) / 2f + sag + shudder, knotX, markY);
-        ropeSpan.quadTo((pFist[0] + knotX) / 2f, (yR + markY) / 2f + sag - shudder, pFist[0], yR);
-        ropeSpan.quadTo((pFist[0] + pFist[1]) / 2f, yR + sagIn, pFist[1], yR);
-        ropeSpan.quadTo((pFist[1] + rt) / 2f, yR + sagIn, rt, yR);
+        // The same curves as before (six quads for the span, two for each tail), sampled into
+        // points: the rope is drawn as strips along them (3.29.0, see ropeProfile).
+        int ns = 0;
+        spanPts[ns++] = lt;
+        spanPts[ns++] = yL;
+        ns = addQuad(spanPts, ns, lt, yL, (lt + pFist[4]) / 2f, yL + sagIn, pFist[4], yL);
+        ns = addQuad(spanPts, ns, pFist[4], yL, (pFist[4] + pFist[3]) / 2f, yL + sagIn, pFist[3], yL);
+        ns = addQuad(spanPts, ns, pFist[3], yL, (pFist[3] + knotX) / 2f, (yL + markY) / 2f + sag + shudder, knotX, markY);
+        ns = addQuad(spanPts, ns, knotX, markY, (pFist[0] + knotX) / 2f, (yR + markY) / 2f + sag - shudder, pFist[0], yR);
+        ns = addQuad(spanPts, ns, pFist[0], yR, (pFist[0] + pFist[1]) / 2f, yR + sagIn, pFist[1], yR);
+        ns = addQuad(spanPts, ns, pFist[1], yR, (pFist[1] + rt) / 2f, yR + sagIn, rt, yR);
         // The tails drop from the last fist and lie on the grass, swinging with the wave.
         float swing = shudder * 0.8f;
-        rope.rewind();
-        rope.moveTo(lt, yL);
-        rope.quadTo(lt - dp(46f) * r + swing, yL + dp(6f), lt - dp(70f) * r, ground + dp(2f));
-        rope.quadTo(lt - dp(95f) * r, ground + dp(9f), lt - dp(140f) * r, ground + dp(6f));
-        rope.moveTo(rt, yR);
-        rope.quadTo(rt + dp(46f) * r - swing, yR + dp(6f), rt + dp(70f) * r, ground + dp(2f));
-        rope.quadTo(rt + dp(95f) * r, ground + dp(9f), rt + dp(140f) * r, ground + dp(6f));
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeCap(Paint.Cap.ROUND);
-        // The span's shadow, thrown toward the viewer on the grass.
+        int nl = 0;
+        tailLPts[nl++] = lt;
+        tailLPts[nl++] = yL;
+        nl = addQuad(tailLPts, nl, lt, yL, lt - dp(46f) * r + swing, yL + dp(6f), lt - dp(70f) * r, ground + dp(2f));
+        nl = addQuad(tailLPts, nl, lt - dp(70f) * r, ground + dp(2f), lt - dp(95f) * r, ground + dp(9f),
+                lt - dp(140f) * r, ground + dp(6f));
+        int nr = 0;
+        tailRPts[nr++] = rt;
+        tailRPts[nr++] = yR;
+        nr = addQuad(tailRPts, nr, rt, yR, rt + dp(46f) * r - swing, yR + dp(6f), rt + dp(70f) * r, ground + dp(2f));
+        nr = addQuad(tailRPts, nr, rt + dp(70f) * r, ground + dp(2f), rt + dp(95f) * r, ground + dp(9f),
+                rt + dp(140f) * r, ground + dp(6f));
+        ensureRopeProfiles(r);
+        bmpPaint.setAlpha(255);
+        // The span's shadow, thrown toward the viewer on the grass, with its round ends.
         c.save();
         c.translate(dp(8f), ground - ropeY + dp(12f));
-        paint.setStrokeWidth(dp(7f) * r);
+        drawStrip(c, ropeShadow, spanPts, ns, ropeHalfH);
+        paint.setStyle(Paint.Style.FILL);
         paint.setColor(0x33000000);
-        c.drawPath(ropeSpan, paint);
+        roundEnd(c, spanPts, ns, false, dp(3.5f) * r);
+        roundEnd(c, spanPts, ns, true, dp(3.5f) * r);
         c.restore();
+        int core = mix(0xFFC2A066, 0xFFDCC28A, tension);
+        android.graphics.Bitmap body = ropeProfile[Math.max(0, Math.min(ROPE_LEVELS - 1,
+                Math.round(tension * (ROPE_LEVELS - 1))))];
+        // Where each tail leaves the span: the round ends the strokes had, under both strips.
+        paint.setColor(0xFF5E4728);
+        c.drawCircle(lt, yL, dp(3.75f) * r, paint);
+        c.drawCircle(rt, yR, dp(3.75f) * r, paint);
+        paint.setColor(core);
+        c.drawCircle(lt, yL, dp(2.7f) * r, paint);
+        c.drawCircle(rt, yR, dp(2.7f) * r, paint);
+        int highlight = (int) (110 + 90 * tension);
         for (int pass = 0; pass < 2; pass++) {
-            android.graphics.Path p = pass == 0 ? rope : ropeSpan;
-            paint.setStrokeWidth(dp(7.5f) * r);
-            paint.setColor(0xFF5E4728);
-            c.drawPath(p, paint);
-            paint.setStrokeWidth(dp(5.4f) * r);
-            paint.setColor(mix(0xFFC2A066, 0xFFDCC28A, tension));
-            c.drawPath(p, paint);
-            paint.setPathEffect(twist);
+            // Outline and core in one strip, then the twist, then the highlight - tails, then span.
+            if (pass == 0) {
+                drawStrip(c, body, tailLPts, nl, ropeHalfH);
+                drawStrip(c, body, tailRPts, nr, ropeHalfH);
+            } else {
+                drawStrip(c, body, spanPts, ns, ropeHalfH);
+            }
+            int nd = pass == 0 ? addDashes(tailLPts, nl, r, 0) : addDashes(spanPts, ns, r, 0);
+            if (pass == 0) {
+                nd = addDashes(tailRPts, nr, r, nd);
+            }
+            paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeCap(Paint.Cap.BUTT);
+            paint.setStrokeWidth(dp(5.4f) * r);
             paint.setColor(0x70745A32);
-            c.drawPath(p, paint);
-            paint.setPathEffect(null);
-            paint.setStrokeCap(Paint.Cap.ROUND);
+            c.drawLines(dashLines, 0, nd, paint);
+            paint.setStyle(Paint.Style.FILL);
             c.save();
             c.translate(0, -dp(1.6f) * r);
-            paint.setStrokeWidth(dp(1.6f) * r);
-            paint.setColor(((int) (110 + 90 * tension) << 24) | 0xFFF4D6);
-            c.drawPath(p, paint);
+            bmpPaint.setAlpha(highlight);
+            if (pass == 0) {
+                drawStrip(c, ropeHighlight, tailLPts, nl, ropeHalfH);
+                drawStrip(c, ropeHighlight, tailRPts, nr, ropeHalfH);
+            } else {
+                drawStrip(c, ropeHighlight, spanPts, ns, ropeHalfH);
+            }
+            bmpPaint.setAlpha(255);
             c.restore();
         }
         paint.setStyle(Paint.Style.FILL);
@@ -1996,6 +2084,150 @@ final class TugOfWarGame extends GameView {
         c.drawCircle(lt - dp(140f) * r, ground + dp(6f), dp(4.5f) * r, paint);
         c.drawCircle(rt + dp(140f) * r, ground + dp(6f), dp(4.5f) * r, paint);
         paint.setStrokeCap(Paint.Cap.BUTT);
+    }
+
+    /* ---------- 3.29.0: strips along a curve (rope, ribbon) ---------- */
+
+    /** Appends a quadratic from (x0, y0) as {@link #QSTEPS} points (the start is already there). */
+    private static int addQuad(float[] out, int n, float x0, float y0, float cx, float cy, float x1, float y1) {
+        for (int s = 1; s <= QSTEPS; s++) {
+            float t = s / (float) QSTEPS;
+            float u = 1f - t;
+            out[n++] = u * u * x0 + 2f * u * t * cx + t * t * x1;
+            out[n++] = u * u * y0 + 2f * u * t * cy + t * t * y1;
+        }
+        return n;
+    }
+
+    /**
+     * Stretches a cross-section bitmap along a polyline ({@code n} floats of x,y pairs): a mesh one
+     * cell deep whose two edges sit {@code halfH} either side of the line, along the normal. The
+     * bitmap's transparent margins give the strip its antialiased edges.
+     */
+    private void drawStrip(Canvas c, android.graphics.Bitmap profile, float[] pts, int n, float halfH) {
+        int count = n / 2;
+        if (count < 2 || profile == null) {
+            return;
+        }
+        int row = count * 2;
+        float nx = 0f;
+        float ny = 1f;
+        for (int i = 0; i < count; i++) {
+            int a = Math.max(0, i - 1) * 2;
+            int b = Math.min(count - 1, i + 1) * 2;
+            float tx = pts[b] - pts[a];
+            float ty = pts[b + 1] - pts[a + 1];
+            float len = (float) Math.sqrt(tx * tx + ty * ty);
+            if (len > 1e-3f) {
+                nx = -ty / len;
+                ny = tx / len;
+            }
+            float x = pts[i * 2];
+            float y = pts[i * 2 + 1];
+            meshVerts[i * 2] = x + nx * halfH;
+            meshVerts[i * 2 + 1] = y + ny * halfH;
+            meshVerts[row + i * 2] = x - nx * halfH;
+            meshVerts[row + i * 2 + 1] = y - ny * halfH;
+        }
+        c.drawBitmapMesh(profile, count - 1, 1, meshVerts, 0, null, 0, bmpPaint);
+    }
+
+    /** A half disc closing one end of a strip, as a round cap did: the end's tangent decides its side. */
+    private void roundEnd(Canvas c, float[] pts, int n, boolean atEnd, float radius) {
+        int i0 = atEnd ? n - 4 : 2;
+        int i1 = atEnd ? n - 2 : 0;
+        float x = pts[i1];
+        float y = pts[i1 + 1];
+        float ang = (float) Math.toDegrees(Math.atan2(pts[i1 + 1] - pts[i0 + 1], pts[i1] - pts[i0]));
+        tmp.set(x - radius, y - radius, x + radius, y + radius);
+        c.drawArc(tmp, ang - 90f, 180f, true, paint);
+    }
+
+    /**
+     * The rope's twist: what the dash effect drew, 3 on and 4.5 off (x r) along each contour from
+     * its start, now butt-ended segments the GPU draws as plain quads. Appends to dashLines.
+     */
+    private int addDashes(float[] pts, int n, float r, int out) {
+        int count = n / 2;
+        if (count < 2) {
+            return out;
+        }
+        float total = 0f;
+        cumLen[0] = 0f;
+        for (int i = 1; i < count; i++) {
+            float dx = pts[i * 2] - pts[i * 2 - 2];
+            float dy = pts[i * 2 + 1] - pts[i * 2 - 1];
+            total += (float) Math.sqrt(dx * dx + dy * dy);
+            cumLen[i] = total;
+        }
+        float on = dp(3f) * r;
+        float period = on + dp(4.5f) * r;
+        int seg = 1;
+        for (float s = 0f; s < total && out + 4 <= dashLines.length; s += period) {
+            float e = Math.min(total, s + on);
+            while (seg < count - 1 && cumLen[seg] < s) {
+                seg++;
+            }
+            out = pointAt(pts, seg, s, out);
+            int seg2 = seg;
+            while (seg2 < count - 1 && cumLen[seg2] < e) {
+                seg2++;
+            }
+            out = pointAt(pts, seg2, e, out);
+        }
+        return out;
+    }
+
+    /** Writes the point {@code d} along the polyline, inside segment {@code seg}, into dashLines. */
+    private int pointAt(float[] pts, int seg, float d, int out) {
+        float l0 = cumLen[seg - 1];
+        float l1 = cumLen[seg];
+        float t = l1 > l0 ? Math.max(0f, Math.min(1f, (d - l0) / (l1 - l0))) : 0f;
+        dashLines[out++] = pts[seg * 2 - 2] + (pts[seg * 2] - pts[seg * 2 - 2]) * t;
+        dashLines[out++] = pts[seg * 2 - 1] + (pts[seg * 2 + 1] - pts[seg * 2 - 1]) * t;
+        return out;
+    }
+
+    /**
+     * The rope's and the ribbon's cross-sections, a few pixels wide and a stroke tall, drawn by the
+     * same widths and colours the stroked passes used. 32 tensions for the core's colour, which
+     * lerps with tension; the highlight is baked opaque and given its alpha at draw time. ~12 KB.
+     */
+    private void ensureRopeProfiles(float r) {
+        if (r == profileR) {
+            return;
+        }
+        profileR = r;
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        int ropeH = (int) Math.ceil(dp(7.5f) * r) + 4;
+        ropeHalfH = ropeH / 2f;
+        for (int i = 0; i < ROPE_LEVELS; i++) {
+            float t = i / (float) (ROPE_LEVELS - 1);
+            ropeProfile[i] = bakeProfile(p, ropeH,
+                    new float[] {dp(3.75f) * r, dp(2.7f) * r},
+                    new int[] {0xFF5E4728, mix(0xFFC2A066, 0xFFDCC28A, t)});
+        }
+        ropeHighlight = bakeProfile(p, ropeH, new float[] {dp(0.8f) * r}, new int[] {0xFFFFF4D6});
+        ropeShadow = bakeProfile(p, ropeH, new float[] {dp(3.5f) * r}, new int[] {0x33000000});
+        int ribbonH = (int) Math.ceil(dp(9f) * r) + 4;
+        ribbonHalfH = ribbonH / 2f;
+        ribbonProfile = bakeProfile(p, ribbonH,
+                new float[] {dp(4.5f) * r, dp(3.5f) * r, dp(1f) * r},
+                new int[] {0xFF8E1F1F, 0xFFE04848, 0xFFFFF4E8});
+    }
+
+    /** Bands centred in a {@code height}-px column, widest first, each over the last. */
+    private static android.graphics.Bitmap bakeProfile(Paint p, int height, float[] halves, int[] colours) {
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(2, height, android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(b);
+        float mid = height / 2f;
+        p.setStyle(Paint.Style.FILL);
+        for (int i = 0; i < halves.length; i++) {
+            p.setColor(colours[i]);
+            cv.drawRect(0f, mid - halves[i], 2f, mid + halves[i], p);
+        }
+        b.prepareToDraw();
+        return b;
     }
 
     /**
@@ -2012,20 +2244,26 @@ final class TugOfWarGame extends GameView {
         float ca = (float) Math.cos(flagAng);
         float lag = (float) Math.sin(flagAng - flagAngV * 0.08f);
         float lagC = (float) Math.cos(flagAng - flagAngV * 0.08f);
-        shape.rewind();
-        shape.moveTo(kx, markY);
-        shape.quadTo(kx + sa * len * 0.55f, markY + ca * len * 0.55f, kx + lag * len, markY + lagC * len);
+        // 3.29.0: the three stroked passes are one strip with all three bands in its cross-section;
+        // the round end of the tail is three discs under it (the knot covers the other end).
+        float endX = kx + lag * len;
+        float endY = markY + lagC * len;
+        int nrb = 0;
+        ribbonPts[nrb++] = kx;
+        ribbonPts[nrb++] = markY;
+        nrb = addQuad(ribbonPts, nrb, kx, markY, kx + sa * len * 0.55f, markY + ca * len * 0.55f, endX, endY);
+        ensureRopeProfiles(r);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xFF8E1F1F);
+        c.drawCircle(endX, endY, dp(4.5f) * r, paint);
+        paint.setColor(0xFFE04848);
+        c.drawCircle(endX, endY, dp(3.5f) * r, paint);
+        paint.setColor(0xFFFFF4E8);
+        c.drawCircle(endX, endY, dp(1f) * r, paint);
+        bmpPaint.setAlpha(255);
+        drawStrip(c, ribbonProfile, ribbonPts, nrb, ribbonHalfH);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
-        paint.setStrokeWidth(dp(9f) * r);
-        paint.setColor(0xFF8E1F1F);
-        c.drawPath(shape, paint);
-        paint.setStrokeWidth(dp(7f) * r);
-        paint.setColor(0xFFE04848);
-        c.drawPath(shape, paint);
-        paint.setStrokeWidth(dp(2f) * r);
-        paint.setColor(0xFFFFF4E8);
-        c.drawPath(shape, paint);
         // The pole tips a little with the jerk, and the pennant streams off it.
         float tip = -flagAng * 0.2f;
         float pole = dp(44f) * r;
@@ -2084,8 +2322,10 @@ final class TugOfWarGame extends GameView {
         vignetteShader = new android.graphics.RadialGradient(w * 0.5f, h * 0.45f, Math.max(w, h) * 0.72f,
                 new int[] {0x00000000, 0x00000000, 0x66000000}, new float[] {0f, 0.6f, 1f},
                 android.graphics.Shader.TileMode.CLAMP);
-        float r = scale / 1.5f;
-        twist = new android.graphics.DashPathEffect(new float[] {dp(3f) * r, dp(4.5f) * r}, 0f);
+        // Half-width of the full-height band that the vignette leaves untouched (0 if none).
+        float clearR = Math.max(w, h) * 0.72f * 0.6f;
+        float farDy = Math.max(h * 0.45f, h * 0.55f);
+        vignetteClearHalf = clearR > farDy ? (float) Math.floor(Math.sqrt(clearR * clearR - farDy * farDy)) - 1f : 0f;
         float m = margin;
 
         vpX = mid;
@@ -2096,23 +2336,32 @@ final class TugOfWarGame extends GameView {
         float sTop = persp(horizon);
         float sBot = persp(h);
         int n = (int) Math.ceil((w * 0.5f + m) / (stripe * sTop)) + 1;
-        stripePath.rewind();
+        // 3.29.0: one path per wedge. Together in one path they were a single concave shape the
+        // size of the pitch, rasterised on the CPU whenever the camera moved; alone each is convex.
+        wedges = new android.graphics.Path[n];
+        int wi = 0;
         for (int i = -n; i < n; i += 2) {
             float a = i * stripe;
             float b = (i + 1) * stripe;
-            stripePath.moveTo(vpX + a * sTop, horizon);
-            stripePath.lineTo(vpX + b * sTop, horizon);
-            stripePath.lineTo(vpX + b * sBot, h);
-            stripePath.lineTo(vpX + a * sBot, h);
-            stripePath.close();
+            android.graphics.Path wp = new android.graphics.Path();
+            wp.moveTo(vpX + a * sTop, horizon);
+            wp.lineTo(vpX + b * sTop, horizon);
+            wp.lineTo(vpX + b * sBot, h);
+            wp.lineTo(vpX + a * sBot, h);
+            wp.close();
+            wedges[wi++] = wp;
         }
-        // Bands across, closer together toward the horizon.
-        bandPath.rewind();
+        if (wi < wedges.length) {
+            wedges = java.util.Arrays.copyOf(wedges, wi);
+        }
+        // Bands across, closer together toward the horizon: plain rects (3.29.0), as above.
         int bands = 10;
+        bandRowCount = 0;
         for (int k = 0; k < bands; k += 2) {
             float y0 = horizon + (h - horizon) * (float) Math.pow(k / (double) bands, 1.6);
             float y1 = horizon + (h - horizon) * (float) Math.pow((k + 1) / (double) bands, 1.6);
-            bandPath.addRect(-m, y0, w + m, y1, android.graphics.Path.Direction.CW);
+            bandRows[bandRowCount++] = y0;
+            bandRows[bandRowCount++] = y1;
         }
         // Hills: the far range paler and pinker in the haze, the near one darker.
         hillFar.rewind();
@@ -2136,6 +2385,43 @@ final class TugOfWarGame extends GameView {
         hillFar.close();
         hillNear.lineTo(w + m + step, horizon);
         hillNear.close();
+        bakeHills(w, bankTop);
+    }
+
+    /**
+     * Both hill ranges into bitmaps (3.29.0), from the highest crest down to just under the bank's
+     * top edge - everything below that is covered by the bank's own opaque hills. Split into tiles
+     * no wider than 2048 px for old GPUs. ~2,330 x 50 px, about 460 KB at density 1.
+     */
+    private void bakeHills(float w, float bankTop) {
+        RectF b = new RectF();
+        hillFar.computeBounds(b, true);
+        RectF b2 = new RectF();
+        hillNear.computeBounds(b2, true);
+        hillLeft = Math.min(b.left, b2.left);
+        float right = Math.max(b.right, b2.right);
+        hillTop = (float) Math.floor(Math.min(b.top, b2.top)) - 2f;
+        float bottom = (float) Math.ceil(bankTop + dp(4f));
+        hillH = Math.max(1f, bottom - hillTop);
+        float total = right - hillLeft;
+        int chunks = Math.max(1, (int) Math.ceil(total / 2048f));
+        hillChunkW = total / chunks;
+        int bw = Math.max(1, (int) Math.ceil(hillChunkW));
+        int bh = (int) hillH;
+        hillChunks = new android.graphics.Bitmap[chunks];
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        for (int i = 0; i < chunks; i++) {
+            android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(bmp);
+            cv.scale(bw / hillChunkW, 1f);
+            cv.translate(-(hillLeft + i * hillChunkW), -hillTop);
+            p.setColor(0xFF9C6F8E);
+            cv.drawPath(hillFar, p);
+            p.setColor(0xFF5E4C70);
+            cv.drawPath(hillNear, p);
+            bmp.prepareToDraw();
+            hillChunks[i] = bmp;
+        }
     }
 
     /** How much bigger the world is at screen height {@code y} than on the pullers' row. */
@@ -2204,7 +2490,9 @@ final class TugOfWarGame extends GameView {
             return;
         }
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeCap(Paint.Cap.ROUND);
+        // Square ends (3.29.0): a square-capped line is a plain quad to the GPU, a round one an
+        // outline tessellated per blade - 120 a frame. On 1-3 px blades the ends look the same.
+        paint.setStrokeCap(Paint.Cap.SQUARE);
         for (int i = 0; i < 40; i++) {
             int hs = hash(i * 131 + 17);
             float tx = (hs % 10007) / 10007f * w;
@@ -2322,10 +2610,35 @@ final class TugOfWarGame extends GameView {
             paint.setColor(0x70FFC488);
             tmp.set(x - dp(11.5f), top - dp(20.5f), x + dp(11.5f), top + dp(2.5f));
             c.drawArc(tmp, 210f, 120f, false, paint);
-            tmp.set(x - dp(20f), top, x + dp(20f), top + dp(30f));
-            c.drawArc(tmp, 205f, 130f, false, paint);
+            // The shoulders' rim is an arc of an ellipse - a path to the renderer, fifty a frame -
+            // so it is one baked alpha sprite (3.29.0), the same arc, tinted here.
             paint.setStyle(Paint.Style.FILL);
+            ensureRimSprite();
+            rimDst.set(x + rimLeft, top + rimTop, x + rimLeft + rimSprite.getWidth(), top + rimTop + rimSprite.getHeight());
+            rimPaint.setColor(0x70FFC488);
+            c.drawBitmap(rimSprite, null, rimDst, rimPaint);
         }
+    }
+
+    /** The near crowd's shoulder rim light: the arc of oval (-20, 0, 20, 30) dp from 205 degrees, 130 long. */
+    private void ensureRimSprite() {
+        if (rimSprite != null) {
+            return;
+        }
+        rimLeft = (float) Math.floor(-dp(21f)) - 1f;
+        rimTop = (float) Math.floor(-dp(2f)) - 1f;
+        int bw = (int) Math.ceil(dp(42f)) + 3;
+        int bh = (int) Math.ceil(dp(13f)) + 3;
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ALPHA_8);
+        Canvas cv = new Canvas(b);
+        cv.translate(-rimLeft, -rimTop);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(dp(2f));
+        p.setColor(0xFF000000);
+        cv.drawArc(new RectF(-dp(20f), 0f, dp(20f), dp(30f)), 205f, 130f, false, p);
+        b.prepareToDraw();
+        rimSprite = b;
     }
 
     /**
@@ -2439,8 +2752,26 @@ final class TugOfWarGame extends GameView {
                 float p = (float) ((sessionSeconds * (0.8 + loud) + k / 3.0) % 1.0);
                 float r = dp(60f) + p * (half * 0.45f) * (0.4f + loud);
                 paint.setColor(((int) (loud * 120 * (1 - p)) << 24) | (colour & 0x00FFFFFF));
-                tmp.set(cx - r * 1.8f, top - r * 0.5f, cx + r * 1.8f, top + r * 0.5f);
-                c.drawArc(tmp, 200f, 140f, false, paint);
+                // 3.29.0: the same arc of the same ellipse (200 to 340 degrees) as 40 plain segments.
+                // An elliptical arc is a path to the renderer, and these reach ~1,400 px wide.
+                int nring = 0;
+                float px = 0f;
+                float py = 0f;
+                for (int sgm = 0; sgm <= 40; sgm++) {
+                    double a = Math.toRadians(200.0 + 140.0 * sgm / 40.0);
+                    float qx = cx + r * 1.8f * (float) Math.cos(a);
+                    float qy = top + r * 0.5f * (float) Math.sin(a);
+                    if (sgm > 0) {
+                        ringLines[nring++] = px;
+                        ringLines[nring++] = py;
+                        ringLines[nring++] = qx;
+                        ringLines[nring++] = qy;
+                    }
+                    px = qx;
+                    py = qy;
+                }
+                paint.setStrokeCap(Paint.Cap.BUTT);
+                c.drawLines(ringLines, 0, nring, paint);
             }
             paint.setStyle(Paint.Style.FILL);
             // New chants, faster when louder.
