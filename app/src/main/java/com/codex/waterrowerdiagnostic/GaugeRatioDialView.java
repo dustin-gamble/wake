@@ -133,14 +133,14 @@ final class GaugeRatioDialView extends View {
         lastFrameMs = now;
         sinceStroke += dt;
 
-        float textBand = dp(34f);
+        float textBand = dp(42f);
         float radius = Math.min(w / 2f - dp(8f), h - textBand - dp(8f));
         if (radius < dp(20f)) {
             return;
         }
         float cx = w / 2f;
         float cy = dp(6f) + radius;
-        float stroke = radius * 0.16f;
+        float stroke = radius * 0.17f;
         oval.set(cx - radius, cy - radius, cx + radius, cy + radius);
         track.setStrokeWidth(stroke);
         zone.setStrokeWidth(stroke);
@@ -160,9 +160,10 @@ final class GaugeRatioDialView extends View {
                 cx + (float) Math.cos(aim) * (radius + stroke * 0.6f), cy + (float) Math.sin(aim) * (radius + stroke * 0.6f), needle);
 
         if (Float.isNaN(target)) {
-            small.setTextSize(dp(10f));
-            c.drawText("aim for 1 : 2", cx, cy - radius * 0.35f, small);
-            c.drawText("take a few strokes", cx, cy + dp(14f), small);
+            small.setTextSize(dp(13f));
+            small.setColor(dimColor);
+            c.drawText("aim for 1 : 2", cx, cy - radius * 0.3f, small);
+            c.drawText("take a few strokes", cx, cy + dp(18f), small);
             return;
         }
 
@@ -171,35 +172,46 @@ final class GaugeRatioDialView extends View {
             double a = Math.toRadians(angleFor(history[i]));
             dot.setColor(colorFor(history[i]));
             dot.setAlpha(200 - i * 20);
-            c.drawCircle(cx + (float) Math.cos(a) * radius, cy + (float) Math.sin(a) * radius, dp(3f), dot);
+            c.drawCircle(cx + (float) Math.cos(a) * radius, cy + (float) Math.sin(a) * radius, dp(3.5f), dot);
         }
 
         shown = Float.isNaN(shown) ? target : shown + (target - shown) * Math.min(1f, 5f * dt);
         int col = colorFor(shown);
         double a = Math.toRadians(angleFor(shown));
-        needle.setStrokeWidth(dp(3f));
+        // A pointer at the arc, clear of the figure in the middle: the old full-length needle ran
+        // straight through "1 : 2.4".
+        needle.setStrokeWidth(dp(3.5f));
         float len = radius - stroke * 0.9f;
-        c.drawLine(cx, cy, cx + (float) Math.cos(a) * len, cy + (float) Math.sin(a) * len, needle);
+        float from = radius * 0.64f;
+        c.drawLine(cx + (float) Math.cos(a) * from, cy + (float) Math.sin(a) * from,
+                cx + (float) Math.cos(a) * len, cy + (float) Math.sin(a) * len, needle);
         // The hub flashes on each new stroke, so a reading visibly belongs to a stroke.
         float pulse = Math.max(0f, 1f - sinceStroke / 0.6f);
+        if (pulse > 0f) {
+            Fx.glow(c, cx, cy, dp(16f) + dp(22f) * pulse, (col & 0x00FFFFFF) | ((int) (200 * pulse) << 24));
+            Fx.glow(c, cx + (float) Math.cos(a) * radius, cy + (float) Math.sin(a) * radius,
+                    stroke * 1.6f, (col & 0x00FFFFFF) | ((int) (220 * pulse) << 24));
+        }
         dot.setColor(col);
         dot.setAlpha(255);
         c.drawCircle(cx, cy, dp(5f) + dp(5f) * pulse, dot);
 
         big.setColor(col);
-        big.setTextSize(Math.min(dp(22f), radius * 0.42f));
+        big.setTextSize(Math.max(dp(18f), Math.min(dp(30f), radius * 0.28f)));
         // Re-format only when the shown tenth changes, not on every eased frame.
         int tenths = Math.round(shown * 10f);
         if (tenths != ratioTenths) {
             ratioTenths = tenths;
-            ratioText = "1 : " + (tenths / 10) + "." + (tenths % 10);
+            ratioText = "1:" + (tenths / 10) + "." + (tenths % 10);
         }
-        c.drawText(ratioText, cx, cy - radius * 0.3f, big);
-        small.setTextSize(dp(9.5f));
+        c.drawText(ratioText, cx, cy - radius * 0.24f, big);
+        small.setTextSize(dp(13f));
+        small.setFakeBoldText(true);
         small.setColor(col);
-        c.drawText(verdict(shown), cx, cy + dp(14f), small);
+        c.drawText(verdict(shown), cx, cy + dp(17f), small);
+        small.setFakeBoldText(false);
         small.setColor(dimColor);
-        c.drawText(detailText, cx, cy + dp(27f), small);
+        c.drawText(detailText, cx, cy + dp(34f), small);
 
         if (Math.abs(target - shown) > 0.005f || pulse > 0f) {
             postInvalidateOnAnimation();

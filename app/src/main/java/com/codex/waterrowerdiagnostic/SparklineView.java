@@ -73,6 +73,16 @@ final class SparklineView extends View {
     private final int speedColor = Color.parseColor("#35D0BA");
     private final int powerColor = Color.parseColor("#6F8CFF");
 
+    /* 3.30 look: a lit head on each trace, captions readable from the seat, nothing allocated. */
+    private final Paint headPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint axisPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final int dimText = Color.parseColor("#8D9BB0");
+    private float bestLabelW;
+    private String speedPeakText = "";
+    private int speedPeakKey = Integer.MIN_VALUE;
+    private String powerPeakText = "";
+    private int powerPeakKey = Integer.MIN_VALUE;
+
     SparklineView(Context context) {
         super(context);
         gridPaint.setStyle(Paint.Style.STROKE);
@@ -80,18 +90,19 @@ final class SparklineView extends View {
         gridPaint.setColor(Color.parseColor("#1F2937"));
 
         powerPaint.setStyle(Paint.Style.STROKE);
-        powerPaint.setStrokeWidth(dp(1.6f));
+        powerPaint.setStrokeWidth(dp(2f));
         powerPaint.setStrokeJoin(Paint.Join.ROUND);
         powerPaint.setStrokeCap(Paint.Cap.ROUND);
         powerPaint.setColor(powerColor);
 
         speedPaint.setStyle(Paint.Style.STROKE);
-        speedPaint.setStrokeWidth(dp(2.4f));
+        speedPaint.setStrokeWidth(dp(3f));
         speedPaint.setStrokeJoin(Paint.Join.ROUND);
         speedPaint.setStrokeCap(Paint.Cap.ROUND);
         speedPaint.setColor(speedColor);
 
         fillPaint.setStyle(Paint.Style.FILL);
+        fillPaint.setColor(0xFFFFFFFF);   // a shader draws at the paint's alpha
 
         ghostPaint.setStyle(Paint.Style.STROKE);
         ghostPaint.setStrokeWidth(dp(1.8f));
@@ -99,9 +110,15 @@ final class SparklineView extends View {
         ghostPaint.setColor(Color.argb(120, 230, 237, 247));
         ghostPaint.setPathEffect(new android.graphics.DashPathEffect(new float[]{dp(5f), dp(4f)}, 0f));
 
-        labelPaint.setColor(Color.parseColor("#5D6B80"));
-        labelPaint.setTextSize(dp(9f));
+        labelPaint.setColor(dimText);
+        labelPaint.setTextSize(dp(13f));
+        bestLabelW = labelPaint.measureText("best stroke");
+        headPaint.setStyle(Paint.Style.FILL);
+        axisPaint.setColor(Color.parseColor("#2A3546"));
+        axisPaint.setStrokeWidth(dp(1f));
+        gridPaint.setColor(Color.parseColor("#1A2330"));
     }
+
 
     /**
      * @param speedMps the COASTED speed, as the needle shows it - not the raw monitor reading.
@@ -211,7 +228,7 @@ final class SparklineView extends View {
         super.onDraw(canvas);
         float w = getWidth();
         float h = getHeight();
-        float padBottom = dp(14f);
+        float padBottom = dp(20f);
         float plotH = h - padBottom;
         if (w <= 0 || plotH <= 0) {
             return;
@@ -285,8 +302,8 @@ final class SparklineView extends View {
                 }
             }
             canvas.drawPath(ghostPath, ghostPaint);
-            canvas.drawText("best stroke", Math.min(x0 + dp(3f), w - dp(60f)),
-                    plotH * (1f - bestGlide[0] / shownMaxSpeed) - dp(4f), labelPaint);
+            canvas.drawText("best stroke", Math.min(x0 + dp(3f), w - bestLabelW - dp(4f)),
+                    Math.max(dp(14f), plotH * (1f - bestGlide[0] / shownMaxSpeed) - dp(4f)), labelPaint);
         }
 
         canvas.drawPath(speedPath, speedPaint);
@@ -302,13 +319,35 @@ final class SparklineView extends View {
             }
         }
         canvas.drawPath(powerPath, powerPaint);
-        canvas.restore();
 
-        canvas.drawText(String.format(java.util.Locale.US, "%.1f m/s peak", shownMaxSpeed),
-                dp(4f), h - dp(3f), labelPaint);
-        String powerLabel = Math.round(shownMaxPower) + "W peak";
-        canvas.drawText(powerLabel, w - labelPaint.measureText(powerLabel) - dp(4f),
-                h - dp(3f), labelPaint);
+        // The live end of each trace: a lit head where the line is being drawn right now.
+        float speedY = plotH * (1f - valueAt(speed, count - 1) / shownMaxSpeed);
+        float powerY = plotH * (1f - valueAt(power, count - 1) / shownMaxPower);
+        Fx.glow(canvas, lastX, speedY, dp(16f), (speedColor & 0x00FFFFFF) | 0x90000000);
+        headPaint.setColor(powerColor);
+        canvas.drawCircle(lastX, powerY, dp(3.5f), headPaint);
+        headPaint.setColor(0xFFE8FFFB);
+        canvas.drawCircle(lastX, speedY, dp(4f), headPaint);
+        canvas.restore();
+        canvas.drawLine(0, plotH, w, plotH, axisPaint);
+
+        // Captions rebuilt only when the rounded figure behind them changes.
+        int sk = Math.round(shownMaxSpeed * 10f);
+        if (sk != speedPeakKey) {
+            speedPeakKey = sk;
+            speedPeakText = "peak " + (sk / 10) + "." + (sk % 10) + " m/s";
+        }
+        int pk = Math.round(shownMaxPower);
+        if (pk != powerPeakKey) {
+            powerPeakKey = pk;
+            powerPeakText = "peak " + pk + " W";
+        }
+        labelPaint.setColor(speedColor);
+        canvas.drawText(speedPeakText, dp(4f), h - dp(4f), labelPaint);
+        labelPaint.setColor(powerColor);
+        canvas.drawText(powerPeakText, w - labelPaint.measureText(powerPeakText) - dp(4f),
+                h - dp(4f), labelPaint);
+        labelPaint.setColor(dimText);
 
         // Keep scrolling between samples. Only drawn while on screen, so this costs nothing when
         // the gauges are not showing.

@@ -839,6 +839,13 @@ public class MainActivity extends Activity
     private void showInstruments() {
         showScreen(instrumentsScreen);
         startRecorder("GAUGES");
+        // The dials colour their band from the rower's own range; a switch of rower, or a session
+        // folded into the profile while away, should show the moment the screen is back.
+        if (speedGauge != null) {
+            speedGauge.refreshZones();
+            powerGauge.refreshZones();
+            rateGauge.refreshZones();
+        }
     }
 
     private void showGame(GameView game, View screen) {
@@ -4271,23 +4278,32 @@ public class MainActivity extends Activity
         root.setPadding(pad, pad, pad, dp(8));
 
         root.addView(buildHeader());
-        root.addView(buildConnectionBanner(), marginTop(dp(8)));
 
-        // Gauges carry the session; everything else supports them.
+        // 3.30 look ("make the gauges more awesome"): one drive signal for the whole cluster, read
+        // from the paddle's pulses, so the dials, the wheel and the bars flare on the same stroke.
+        // It is visual only - the needles' values and their coast are exactly what they were.
+        GaugeDrive drive = new GaugeDrive();
+
+        // Gauges carry the session; everything else supports them. The dials are now height-bound
+        // and get the room the connection line and Diagnostics button used to take (both moved
+        // into the footer beside the coach's dock), so they are about half as big again.
         LinearLayout gauges = new LinearLayout(this);
         gauges.setOrientation(LinearLayout.HORIZONTAL);
         speedGauge = new GaugeView(this, "SPEED", "m/s",
-                getColorCompat(R.color.primary), 5f, 1).coastDown(BoatSpeedModel.COAST_BASE_S, BoatSpeedModel.COAST_PER_MPS_S).attack(4.0f);
+                getColorCompat(R.color.primary), 5f, 1).coastDown(BoatSpeedModel.COAST_BASE_S, BoatSpeedModel.COAST_PER_MPS_S).attack(4.0f)
+                .drive(drive).zones(profileZones(0));
         // Power winds down with the same shape as speed: 3 s plus 0.03 s per watt, ~7 s from 130 W.
         powerGauge = new GaugeView(this, "POWER", "watts",
-                getColorCompat(R.color.accent_blue), 250f, 0).coastDown(3f, 0.03f).attack(4.5f);
+                getColorCompat(R.color.accent_blue), 250f, 0).coastDown(3f, 0.03f).attack(4.5f)
+                .drive(drive).zones(profileZones(1));
         rateGauge = new GaugeView(this, "RATE", "str/min",
-                getColorCompat(R.color.warn), 45f, 0).coasting(1.8f, 1.2f);
-        gauges.addView(gaugeCell(speedGauge, 1.25f));
-        gauges.addView(gaugeCell(powerGauge, 1f));
-        gauges.addView(gaugeCell(rateGauge, 1f));
+                getColorCompat(R.color.warn), 45f, 0).coasting(1.8f, 1.2f)
+                .drive(drive).zones(profileZones(2));
+        gauges.addView(dialCard(speedGauge, false));
+        gauges.addView(dialCard(powerGauge, false));
+        gauges.addView(dialCard(rateGauge, true));
         LinearLayout.LayoutParams gaugeRow = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 2.6f);
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 2.05f);
         gaugeRow.topMargin = dp(8);
         root.addView(gauges, gaugeRow);
 
@@ -4296,81 +4312,63 @@ public class MainActivity extends Activity
         traceRow.setOrientation(LinearLayout.HORIZONTAL);
 
         paddleView = new PaddleView(this);
-        LinearLayout paddleWrap = new LinearLayout(this);
-        paddleWrap.setOrientation(LinearLayout.VERTICAL);
-        paddleWrap.setPadding(dp(10), dp(8), dp(10), dp(8));
-        paddleWrap.setBackgroundColor(getColorCompat(R.color.surface));
-        paddleWrap.addView(cardLabel("WATER"));
-        paddleWrap.addView(paddleView, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        LinearLayout.LayoutParams paddleParams =
-                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-        paddleParams.rightMargin = dp(3);
-        traceRow.addView(paddleWrap, paddleParams);
+        paddleView.setDrive(drive);
+        traceRow.addView(instrumentCard("WATER", paddleView), traceParams(1f, true));
 
         // Stroke shape between the wheel and the trace: the last four drives from the pulse meter.
+        // It is also the view handed every pulse-meter reading, so it feeds the drive signal.
         strokeShapeView = new StrokeShapeView(this);
-        LinearLayout shapeWrap = new LinearLayout(this);
-        shapeWrap.setOrientation(LinearLayout.VERTICAL);
-        shapeWrap.setPadding(dp(10), dp(8), dp(10), dp(8));
-        shapeWrap.setBackgroundColor(getColorCompat(R.color.surface));
-        shapeWrap.addView(cardLabel("STROKE SHAPE"));
-        shapeWrap.addView(strokeShapeView, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        LinearLayout.LayoutParams shapeParams =
-                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.3f);
-        shapeParams.rightMargin = dp(3);
-        traceRow.addView(shapeWrap, shapeParams);
+        strokeShapeView.setDrive(drive);
+        traceRow.addView(instrumentCard("STROKE SHAPE", strokeShapeView), traceParams(1.3f, true));
 
         // Rhythm: drive against recovery, aiming at 1:2.
         ratioDial = new GaugeRatioDialView(this);
-        LinearLayout ratioWrap = new LinearLayout(this);
-        ratioWrap.setOrientation(LinearLayout.VERTICAL);
-        ratioWrap.setPadding(dp(10), dp(8), dp(10), dp(8));
-        ratioWrap.setBackgroundColor(getColorCompat(R.color.surface));
-        ratioWrap.addView(cardLabel("RHYTHM  \u00b7  DRIVE : RECOVERY"));
-        ratioWrap.addView(ratioDial, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        LinearLayout.LayoutParams ratioParams =
-                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.1f);
-        ratioParams.rightMargin = dp(3);
-        traceRow.addView(ratioWrap, ratioParams);
+        traceRow.addView(instrumentCard("RHYTHM  ·  DRIVE : RECOVERY", ratioDial), traceParams(1.1f, true));
 
         sparkline = new SparklineView(this);
-        LinearLayout sparkWrap = new LinearLayout(this);
-        sparkWrap.setOrientation(LinearLayout.VERTICAL);
-        sparkWrap.setPadding(dp(10), dp(8), dp(10), dp(8));
-        sparkWrap.setBackgroundColor(getColorCompat(R.color.surface));
-        sparkWrap.addView(cardLabel("BOAT SPEED / POWER - LAST 60 SECONDS"));
-        sparkWrap.addView(sparkline, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        traceRow.addView(sparkWrap,
-                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 2.0f));
+        android.text.SpannableStringBuilder sparkTitle = new android.text.SpannableStringBuilder();
+        appendColored(sparkTitle, "BOAT SPEED", getColorCompat(R.color.primary));
+        sparkTitle.append("  /  ");
+        appendColored(sparkTitle, "POWER", getColorCompat(R.color.accent_blue));
+        sparkTitle.append("  ·  LAST 60 SECONDS");
+        traceRow.addView(instrumentCard(sparkTitle, sparkline), traceParams(2.0f, false));
 
         LinearLayout.LayoutParams traceParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.7f);
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
         traceParams.topMargin = dp(6);
         root.addView(traceRow, traceParams);
 
-        root.addView(buildMetricGrid(), marginTop(dp(6)));
+        View metrics = buildMetricGrid();
+        styleMetricGrid(metrics);
+        root.addView(metrics, marginTop(dp(6)));
 
         // One bar per stroke, coloured against the session's average.
         powerStrip = new GaugePowerStripView(this);
         LinearLayout stripWrap = new LinearLayout(this);
         stripWrap.setOrientation(LinearLayout.VERTICAL);
-        stripWrap.setPadding(dp(12), dp(6), dp(12), dp(6));
-        stripWrap.setBackgroundColor(getColorCompat(R.color.surface));
-        stripWrap.addView(cardLabel("POWER PER STROKE  \u00b7  AGAINST YOUR AVERAGE"));
+        stripWrap.setPadding(dp(14), dp(6), dp(14), dp(6));
+        stripWrap.setBackground(instrumentBackground(false));
+        stripWrap.addView(instrumentLabel("POWER PER STROKE  ·  AGAINST YOUR AVERAGE"));
         stripWrap.addView(powerStrip, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(46)));
-        root.addView(stripWrap, marginTop(dp(4)));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(50)));
+        root.addView(stripWrap, marginTop(dp(6)));
+
+        // Footer: the coach's dock owns the right; the power and rate bars, the connection line
+        // and Diagnostics share the left. The row is the dock's reserved slot - before 3.24 the
+        // dock floated over the POWER PER STROKE card - so its height is the dock's plus margin.
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout status = new LinearLayout(this);
+        status.setOrientation(LinearLayout.VERTICAL);
+        status.setBackground(instrumentBackground(false));
+        status.setPadding(dp(14), dp(8), dp(14), dp(6));
 
         powerBar = new BarMeterView(this, "POWER", getColorCompat(R.color.primary), 250f);
         rateBar = new BarMeterView(this, "STROKE RATE", getColorCompat(R.color.accent_blue), 40f);
+        powerBar.setDrive(drive);
+        rateBar.setDrive(drive);
         LinearLayout bars = new LinearLayout(this);
         bars.setOrientation(LinearLayout.HORIZONTAL);
-        bars.setPadding(dp(12), dp(8), dp(12), dp(8));
-        bars.setBackgroundColor(getColorCompat(R.color.surface));
         // A gap between the two: on the tablet the power bar's value ran straight into the rate
         // bar's label ("59 WSTROKE RATE").
         LinearLayout.LayoutParams powerParams = new LinearLayout.LayoutParams(
@@ -4379,19 +4377,50 @@ public class MainActivity extends Activity
         bars.addView(powerBar, powerParams);
         bars.addView(rateBar, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        root.addView(bars, marginTop(dp(4)));
+        status.addView(bars, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
+        LinearLayout statusLine = new LinearLayout(this);
+        statusLine.setOrientation(LinearLayout.HORIZONTAL);
+        statusLine.setGravity(Gravity.CENTER_VERTICAL);
+        buildConnectionBanner();
+        connectionBanner.setBackground(null);
+        connectionBanner.setTextSize(13);
+        connectionBanner.setPadding(0, 0, dp(12), 0);
+        connectionBanner.setSingleLine(true);
+        connectionBanner.setEllipsize(TextUtils.TruncateAt.END);
+        statusLine.addView(connectionBanner, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         // Diagnostics live at the bottom, out of the way until asked for.
         diagnosticsToggle = button("Diagnostics");
         diagnosticsToggle.setOnClickListener(v -> setDiagnosticsOpen(true));
-        // Reserved space for the coach's dock. It is an overlay, so before this it floated on top
-        // of the POWER PER STROKE card - the rower's own tablet frame showed the effort bank and
-        // the week ring sitting across that card's bars and labels. An empty slot the dock's own
-        // height means the instruments end above it and nothing is covered.
-        View coachSlot = new View(this);
-        root.addView(coachSlot, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(118)));
-        root.addView(diagnosticsToggle, marginTop(dp(6)));
+        GradientDrawable diagBg = new GradientDrawable();
+        diagBg.setColor(getColorCompat(R.color.surface_alt));
+        diagBg.setCornerRadius(dp(8));
+        diagBg.setStroke(Math.max(1, dp(1)), 0xFF2A3649);
+        diagnosticsToggle.setBackground(diagBg);
+        diagnosticsToggle.setTextSize(14);
+        diagnosticsToggle.setLetterSpacing(0.1f);
+        diagnosticsToggle.setTextColor(getColorCompat(R.color.text_secondary));
+        diagnosticsToggle.setMinHeight(0);
+        diagnosticsToggle.setMinimumHeight(0);
+        diagnosticsToggle.setPadding(dp(22), dp(8), dp(22), dp(8));
+        statusLine.addView(diagnosticsToggle, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams statusLineParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        statusLineParams.topMargin = dp(4);
+        status.addView(statusLine, statusLineParams);
+
+        footer.addView(status, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        // The dock is min(width - 32, 560) wide, 16 in from the screen's right edge.
+        footer.addView(new View(this), new LinearLayout.LayoutParams(
+                dp(584), LinearLayout.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams footerParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(126));
+        footerParams.topMargin = dp(6);
+        root.addView(footer, footerParams);
 
         // The coach layer sits over the instruments, and the end-of-piece card over both.
         FrameLayout stack = new FrameLayout(this);
@@ -4400,18 +4429,146 @@ public class MainActivity extends Activity
         gaugeCoach = new GaugeCoachView(this, gaugeCoachHost());
         stack.addView(gaugeCoach, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        // The coach's dock is bottom-right; lift it clear of the Diagnostics button so the button
-        // stays visible, and so a full effort bank cannot swallow a tap meant for it.
-        final View dockSlot = coachSlot;
+        // The coach's dock (112 dp) is bottom-right; centre it in the footer, its reserved slot, so
+        // it covers nothing above and nothing below.
+        final View dockSlot = footer;
         stack.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (gaugeCoach != null && dockSlot.getHeight() > 0) {
-                gaugeCoach.setBottomInset(stack.getHeight() - dockSlot.getBottom() + dp(6));
+                gaugeCoach.setBottomInset(stack.getHeight() - dockSlot.getBottom()
+                        + (dockSlot.getHeight() - dp(112)) / 2f - dp(12));
             }
         });
         pieceSummary = new GaugeSummaryView(this);
         stack.addView(pieceSummary, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         return stack;
+    }
+
+    /* ---------- the GAUGES screen's look (3.30): helpers used only by buildInstruments ---------- */
+
+    /** The rower's own range for a dial: 0 speed, 1 watts, 2 rate. Read live, never a constant. */
+    private GaugeView.Zones profileZones(final int which) {
+        return new GaugeView.Zones() {
+            private double[] range() {
+                RowerProfile p = profile;
+                return which == 0 ? p.speed : which == 1 ? p.watts : p.rate;
+            }
+
+            @Override
+            public float low() {
+                return (float) range()[0];
+            }
+
+            @Override
+            public float typical() {
+                return (float) range()[1];
+            }
+
+            @Override
+            public float high() {
+                return (float) range()[2];
+            }
+        };
+    }
+
+    /** A dark card with a faint top light and a hairline edge; dials get a deeper one. */
+    private GradientDrawable instrumentBackground(boolean dial) {
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                dial ? new int[]{0xFF141C29, 0xFF0B1018} : new int[]{0xFF131A26, 0xFF0E131C});
+        g.setCornerRadius(dp(10));
+        g.setStroke(Math.max(1, dp(1)), 0xFF1F2938);
+        return g;
+    }
+
+    /** Card captions, 13 sp: read from the seat, an arm's length further than a desk. */
+    private TextView instrumentLabel(CharSequence text) {
+        TextView label = new TextView(this);
+        label.setText(text);
+        label.setTextSize(13);
+        label.setLetterSpacing(0.12f);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setTextColor(getColorCompat(R.color.text_secondary));
+        label.setSingleLine(true);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        return label;
+    }
+
+    private LinearLayout instrumentCard(CharSequence title, View content) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(12), dp(8), dp(12), dp(8));
+        card.setBackground(instrumentBackground(false));
+        card.addView(instrumentLabel(title));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        p.topMargin = dp(4);
+        card.addView(content, p);
+        return card;
+    }
+
+    private LinearLayout.LayoutParams traceParams(float weight, boolean gapAfter) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, weight);
+        if (gapAfter) {
+            p.rightMargin = dp(6);
+        }
+        return p;
+    }
+
+    /** A dial is its own card: the GaugeView draws inside its padding over the card background. */
+    private View dialCard(GaugeView gauge, boolean last) {
+        gauge.setBackground(instrumentBackground(true));
+        gauge.setPadding(dp(8), dp(8), dp(8), dp(6));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        if (!last) {
+            p.rightMargin = dp(6);
+        }
+        gauge.setLayoutParams(p);
+        return gauge;
+    }
+
+    private static void appendColored(android.text.SpannableStringBuilder b, String text, int color) {
+        int start = b.length();
+        b.append(text);
+        b.setSpan(new android.text.style.ForegroundColorSpan(color), start, b.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    /**
+     * The tiles keep their figures and their sizes; only the cards change - rounded, spaced, and
+     * captions at 13 sp instead of 9. Walks what {@link #buildMetricGrid} built rather than
+     * changing it, so the builder itself is untouched.
+     */
+    private void styleMetricGrid(View grid) {
+        if (!(grid instanceof ViewGroup)) {
+            return;
+        }
+        ViewGroup rows = (ViewGroup) grid;
+        for (int i = 0; i < rows.getChildCount(); i++) {
+            View row = rows.getChildAt(i);
+            if (!(row instanceof ViewGroup)) {
+                continue;
+            }
+            if (i > 0 && row.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                ((LinearLayout.LayoutParams) row.getLayoutParams()).topMargin = dp(6);
+            }
+            ViewGroup cells = (ViewGroup) row;
+            for (int j = 0; j < cells.getChildCount(); j++) {
+                View cell = cells.getChildAt(j);
+                cell.setBackground(instrumentBackground(false));
+                cell.setPadding(dp(14), dp(7), dp(14), dp(7));
+                if (cell.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                    ((LinearLayout.LayoutParams) cell.getLayoutParams()).rightMargin =
+                            j < cells.getChildCount() - 1 ? dp(6) : 0;
+                }
+                if (cell instanceof ViewGroup && ((ViewGroup) cell).getChildCount() > 0
+                        && ((ViewGroup) cell).getChildAt(0) instanceof TextView) {
+                    TextView caption = (TextView) ((ViewGroup) cell).getChildAt(0);
+                    caption.setTextSize(13);
+                    caption.setLetterSpacing(0.12f);
+                    caption.setTextColor(getColorCompat(R.color.text_secondary));
+                }
+            }
+        }
     }
 
     /**
