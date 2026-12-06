@@ -105,49 +105,74 @@ final class GistSync {
         if (!allowed() || laptopUrl == null || laptopUrl.isEmpty()) {
             return;
         }
-        worker.execute(() -> {
-            String profile = safe(rows.profileId());
-            HttpURLConnection c = null;
-            JSONObject setup;
+        worker.execute(() -> guarded("handover", () -> collect(laptopUrl, rows)));
+    }
+
+    /** On the worker thread. */
+    private void collect(String laptopUrl, RowSource rows) {
+        String profile = safe(rows.profileId());
+        HttpURLConnection c = null;
+        JSONObject setup;
+        try {
+            c = (HttpURLConnection) new URL(laptopUrl + "/api/tablet-gist/setup?profile=" + profile)
+                    .openConnection();
+            c.setConnectTimeout(2500);
+            c.setReadTimeout(8000);
+            c.setRequestProperty("Accept", "application/json");
+            if (c.getResponseCode() != 200) {
+                return;
+            }
+            setup = new JSONObject(read(c.getInputStream(), 8 * 1024 * 1024));
+        } catch (IOException | JSONException e) {
+            return;
+        } finally {
+            if (c != null) {
+                c.disconnect();
+            }
+        }
+        String token = setup.optString("token", "");
+        String gist = setup.optString("gistId", "");
+        if (token.isEmpty() || !gist.matches("[0-9a-fA-F]{20,40}")) {
+            return;
+        }
+        JSONArray archive = setup.optJSONArray("archive");
+        if (archive != null && archive.length() > MAX_ARCHIVE_ROWS) {
+            archive = null;
+        }
+        prefs.edit()
+                .putString(K_TOKEN, token)
+                .putString(K_GIST, gist)
+                .putString(K_OWNER, setup.optString("owner", ""))
+                .putString(K_ARCHIVE, archive == null ? "[]" : archive.toString())
+                .remove(K_HASH)
+                .putBoolean(K_ACKED, false)
+                .apply();
+        boolean ok = pushNow("handover", rows);
+        if (ok) {
+            ack(laptopUrl);
+        }
+    }
+
+    /**
+     * A task on an executor thread that throws reaches Android's default handler, which kills the
+     * app - mid-row. Nothing in a background push is worth that: report it and carry on.
+     */
+    private void guarded(String reason, Runnable task) {
+        try {
+            task.run();
+        } catch (RuntimeException e) {
             try {
-                c = (HttpURLConnection) new URL(laptopUrl + "/api/tablet-gist/setup?profile=" + profile)
-                        .openConnection();
-                c.setConnectTimeout(2500);
-                c.setReadTimeout(8000);
-                c.setRequestProperty("Accept", "application/json");
-                if (c.getResponseCode() != 200) {
-                    return;
-                }
-                setup = new JSONObject(read(c.getInputStream(), 8 * 1024 * 1024));
-            } catch (IOException | JSONException e) {
-                return;
-            } finally {
-                if (c != null) {
-                    c.disconnect();
-                }
+                JSONObject p = new JSONObject();
+                p.put("reason", reason);
+                p.put("ok", false);
+                p.put("http", 0);
+                p.put("error", "crash avoided: " + e.getClass().getSimpleName()
+                        + (e.getMessage() == null ? "" : ": " + e.getMessage()));
+                reporter.report(p);
+            } catch (JSONException | RuntimeException ignored) {
+                // nothing more to do
             }
-            String token = setup.optString("token", "");
-            String gist = setup.optString("gistId", "");
-            if (token.isEmpty() || !gist.matches("[0-9a-fA-F]{20,40}")) {
-                return;
-            }
-            JSONArray archive = setup.optJSONArray("archive");
-            if (archive != null && archive.length() > MAX_ARCHIVE_ROWS) {
-                archive = null;
-            }
-            prefs.edit()
-                    .putString(K_TOKEN, token)
-                    .putString(K_GIST, gist)
-                    .putString(K_OWNER, setup.optString("owner", ""))
-                    .putString(K_ARCHIVE, archive == null ? "[]" : archive.toString())
-                    .remove(K_HASH)
-                    .putBoolean(K_ACKED, false)
-                    .apply();
-            boolean ok = pushNow("handover", rows);
-            if (ok) {
-                ack(laptopUrl);
-            }
-        });
+        }
     }
 
     /** Push if the export changed since the last good push. Call after a row is committed. */
@@ -155,12 +180,12 @@ final class GistSync {
         if (!allowed() || !configured()) {
             return;
         }
-        worker.execute(() -> {
+        worker.execute(() -> guarded(reason, () -> {
             if (pushNow(reason, rows) && !prefs.getBoolean(K_ACKED, false) && laptopUrl != null
                     && !laptopUrl.isEmpty()) {
                 ack(laptopUrl);
             }
-        });
+        }));
     }
 
     /** On the worker thread. True when the gist now holds the current export. */

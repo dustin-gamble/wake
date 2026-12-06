@@ -786,11 +786,11 @@ async function loadTabletGist() {
   } else if (s.handedAt) {
     text = `Handed to the tablet ${when(s.handedAt)}; waiting for its first push.`;
   } else if (s.waitingForTablet) {
-    text = 'Token checked with GitHub. Open WAKE on the tablet (same Wi-Fi) and it will collect it.'
+    text = 'Token checked with GitHub and held here for 24 hours. Open WAKE 3.30 or later on the tablet (same Wi-Fi) and it will collect it.'
       + (s.tabletSeenAt ? '' : ' The tablet has not been seen since the dashboard started - open WAKE once.');
   } else {
     text = 'Let the tablet refresh the link itself, so this laptop can stay off. Paste the token once; '
-      + 'WAKE collects it the next time it opens on this Wi-Fi.';
+      + 'WAKE 3.30 or later collects it the next time it opens on this Wi-Fi.';
   }
   note.textContent = text;
   send.onclick = async () => {
@@ -805,7 +805,7 @@ async function loadTabletGist() {
         body: JSON.stringify({ token }),
       })).json();
       input.value = '';
-      note.textContent = r.ok ? 'Token works. Open WAKE on the tablet and it will collect it.' : r.error;
+      note.textContent = r.ok ? 'Token works. Open WAKE 3.30 or later on the tablet and it will collect it.' : r.error;
       if (r.ok) setTimeout(() => loadTabletGist().catch(() => {}), 1500);
     } catch (e) {
       note.textContent = 'Could not reach the dashboard: ' + e.message;

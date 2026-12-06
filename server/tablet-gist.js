@@ -3,8 +3,9 @@
 // with the laptop off (3.30).
 //
 // The rower makes a GitHub token that can only edit gists and pastes it into the dashboard. This
-// module checks it against GitHub, holds it in server/tablet-gist.local.json (gitignored, mode 0600)
-// for at most HOLD_MS, and gives it to the first request from the Ergatta tablet's address. It is
+// module checks it against GitHub, holds it in ~/.wake/tablet-gist.json (mode 0600 - outside the
+// repo, and outside ~/Documents, which iCloud Drive syncs) for at most HOLD_MS, and gives it to the
+// first request from the Ergatta tablet's address. It is
 // deleted from the laptop the moment it is handed over. When the tablet reports its first good
 // push, the laptop stops pushing (agent-share tabletOwns), so the two never fight over the gist.
 //
@@ -17,12 +18,29 @@
 // The hand-over itself is plain HTTP on the home network, like everything else the tablet sends here.
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const https = require('https');
 const agentShare = require('./agent-share');
 
-const FILE = path.join(__dirname, 'tablet-gist.local.json');
-const HOLD_MS = 30 * 60 * 1000;
+const DIR = path.join(os.homedir(), '.wake');
+const FILE = path.join(DIR, 'tablet-gist.json');
+const OLD_FILE = path.join(__dirname, 'tablet-gist.local.json'); // 3.30 before this: inside iCloud
+// Long enough to paste the token before the tablet has the build that collects it.
+const HOLD_MS = 24 * 60 * 60 * 1000;
+// Two addresses claiming to be the tablet inside this window means one is pretending.
+const CLAIM_WINDOW_MS = 30 * 60 * 1000;
+
+(function moveOutOfDocuments() {
+  try {
+    if (!fs.existsSync(OLD_FILE)) return;
+    fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(FILE, fs.readFileSync(OLD_FILE), { mode: 0o600 });
+    fs.unlinkSync(OLD_FILE);
+  } catch {
+    // leave it; readPending looks only at FILE, so an unmovable old file is simply never used
+  }
+}());
 const TOKEN_SHAPE = /^(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})$/;
 
 const state = {
@@ -164,13 +182,14 @@ async function acceptToken(token, res, h) {
     h.sendJson(res, 200, { ok: false, error: why });
     return;
   }
+  fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
   fs.writeFileSync(FILE, JSON.stringify({ token, gistId: cfg.gistId, owner: cfg.owner, savedAt: new Date().toISOString() }) + '\n',
     { mode: 0o600 });
   state.handedAt = null;
   state.ackAt = null;
   state.conflict = null;
   console.log('tablet gist: token checked against GitHub; waiting for the tablet to collect it');
-  h.sendJson(res, 200, { ok: true, rows: built.rows, holdMinutes: HOLD_MS / 60000, tabletSeenAt: state.tabletSeenAt });
+  h.sendJson(res, 200, { ok: true, rows: built.rows, holdHours: HOLD_MS / 3600000, tabletSeenAt: state.tabletSeenAt });
 }
 
 function handle(req, res, pathname, query, h) {
@@ -200,11 +219,11 @@ function handle(req, res, pathname, query, h) {
       h.sendJson(res, 404, { ok: false, pending: false });
       return true;
     }
-    const others = [...state.claims].filter(([a, at]) => a !== address && Date.now() - at < HOLD_MS);
+    const others = [...state.claims].filter(([a, at]) => a !== address && Date.now() - at < CLAIM_WINDOW_MS);
     if (others.length) {
       // Two "tablets" at once: refuse, drop the token, and say so on the dashboard.
       forget();
-      state.conflict = `${others.length + 1} devices claimed to be the tablet within ${HOLD_MS / 60000} min, `
+      state.conflict = `${others.length + 1} devices claimed to be the tablet within ${CLAIM_WINDOW_MS / 60000} min, `
         + 'so the token was not handed over and has been dropped. Paste it again once only the tablet is on.';
       console.log('tablet gist: refused - more than one address claims to be the tablet');
       h.sendJson(res, 409, { ok: false, error: 'conflict' });

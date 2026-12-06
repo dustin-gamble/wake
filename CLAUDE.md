@@ -183,9 +183,10 @@ chose "tablet posts directly".
   (`GistSync.allowed()`: hardware ranchu/goldfish, model sdk_gphone).
 - Hand-over (`server/tablet-gist.js`): the rower pastes a gists-only token into the dashboard's
   Agent link panel. Accepted only from the laptop's own socket address (never X-Forwarded-For),
-  checked by writing the current files to the gist, held in `server/tablet-gist.local.json`
-  (gitignored, 0600) for 30 min, handed once to the socket address that last sent Ergatta events,
-  then deleted. Refused, and dropped, if two addresses claimed to be the tablet in that window. On
+  checked by writing the current files to the gist, held in `~/.wake/tablet-gist.json` (0600;
+  outside `~/Documents` because iCloud Drive syncs it) for 24 h, handed once to the socket address
+  that last sent Ergatta events, then deleted. Refused, and dropped, if two addresses claimed to be
+  the tablet within 30 min. On
   the tablet's first good push it acks, and `agent-share.local.json` gets `tabletOwns: true`, which
   stops the laptop pushing. The hand-over is plain HTTP on the home Wi-Fi, like all tablet traffic.
 - To hand pushing back to the laptop: set `tabletOwns` false in `server/agent-share.local.json`
