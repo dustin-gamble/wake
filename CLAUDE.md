@@ -220,7 +220,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.32.1-debug
+3.32.2-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
