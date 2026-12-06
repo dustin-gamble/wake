@@ -220,7 +220,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.29.0-debug
+3.30.0-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1130,6 +1130,25 @@ What the review loop caught that the agents could not see:
   that was the run entering rapids, not the stronger surge. The strip showed it; the number did not.
 
 Still unverified: smoothness on the tablet. Each game's cut-first list is in the 3.26.0 commit.
+
+## GAUGES rework (3.30.0)
+
+The rower asked to "make the gauges more awesome". One agent, two film-and-review rounds, visual
+only: the needle and wheel physics blocks in `GaugeView` / `PaddleView` were diffed byte-identical.
+
+- `GaugeDrive` (new): one drive/catch signal from the paddle pulses, fed by `StrokeShapeView`, so
+  the dials, wheel and bars flare on the same stroke.
+- Dials are cards (~165 px radius at 1920x1080, was ~115) with faces baked to a bitmap per size, a
+  zone band from `RowerProfile` p10/p50/p90 with a notch at typical, a peak wedge that falls under
+  gravity (never held - the decay rule), a faint run arc between needle and peak, and a catch
+  ripple. The wheel has a baked tank and impeller, motion-blur copies and an RPM ring out of 220.
+- Bars are segmented LEDs with a falling peak tick; connection line and DIAGNOSTICS moved into a
+  footer that is now the coach dock's reserved slot.
+- Emulator proxy: issue p50 5.4-5.6 ms against 5.7 before, total p50 unchanged within noise.
+- Cut first if the tablet stutters: run arc and drive glow under each dial, ambient glows behind
+  dials and wheel, the impeller's trailing copies and swirl arcs, catch ripple and tip glow, bar
+  edge glows, stroke-shape gradient fill, sparkline head glows.
+- `gaugeCell` and `cardLabel` in MainActivity are probably dead now.
 
 ## "Always behind my row": games now run on the paddle, not the monitor (3.29.0)
 
