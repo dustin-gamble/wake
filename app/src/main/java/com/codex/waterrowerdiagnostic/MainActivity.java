@@ -497,6 +497,17 @@ public class MainActivity extends Activity
     private AppUpdater updater;
     /** WAKE is the app in front: the only time it may raise the install prompt. */
     private boolean inFront;
+
+    /** Ten idle minutes on home turn it into the attract screen ({@link AttractMode}). */
+    private static final long ATTRACT_IDLE_MS = 10 * 60 * 1000L;
+    /** Local builds can shorten the wait for testing: {@code --ei attractIdle <seconds>}. */
+    private long attractIdleMs = ATTRACT_IDLE_MS;
+    private AttractMode attract;
+    private long attractStartedMs;
+    /** The last touch or stroke anywhere in WAKE; the attract screen waits on it. */
+    private long lastInteractionMs = System.currentTimeMillis();
+    private int lastMeterStrokes = -1;
+    private final java.util.HashMap<String, View> cardFrames = new java.util.HashMap<>();
     private static final long UPDATE_CHECK_MS = 5 * 60 * 1000L;
     private final Handler updateHandler = new Handler(Looper.getMainLooper());
     private final Runnable updateTick = new Runnable() {
@@ -662,9 +673,17 @@ public class MainActivity extends Activity
     protected void onResume() {
         super.onResume();
         inFront = true;
+        lastInteractionMs = System.currentTimeMillis();
         AppUpdater.setFront(this);
         updateHandler.removeCallbacks(updateTick);
         updateHandler.postDelayed(updateTick, UPDATE_CHECK_MS);
+    }
+
+    /** Every touch, anywhere, is someone at the tablet: it holds off the attract screen. */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        lastInteractionMs = System.currentTimeMillis();
+        return super.dispatchTouchEvent(ev);
     }
 
     @Override
@@ -726,6 +745,7 @@ public class MainActivity extends Activity
      */
     @Override
     protected void onStop() {
+        dismissAttract("leave");
         // Leaving WAKE - for Ergatta, or Home - ends the session rather than leaving it open in a
         // process Android may kill without warning. A rotation is not leaving.
         if (!isChangingConfigurations()) {
@@ -821,6 +841,9 @@ public class MainActivity extends Activity
     }
 
     private void showScreen(View screen) {
+        if (screen != homeScreen) {
+            dismissAttract("screen");
+        }
         // The game popup belongs to the home grid; never let it outlive a screen change.
         closeGameInfo();
         if (!shuffleSwitching) {
@@ -886,6 +909,9 @@ public class MainActivity extends Activity
                     startStatusHeartbeat();
                 }, 1500);
             }
+            if (intent.hasExtra("attractIdle")) {
+                attractIdleMs = Math.max(5, intent.getIntExtra("attractIdle", 600)) * 1000L;
+            }
             String game = intent.getStringExtra("game");
             pendingChapter = intent.getIntExtra("chapter", -1);
             pendingProgress = intent.getFloatExtra("progress", 0f);
@@ -903,7 +929,7 @@ public class MainActivity extends Activity
             }
             // Screens that are not home cards:
             // --es screen RECORDS | HISTORY | PROFILES | HELP | CALIBRATE | CANYON_DRIVE | SESSION_ART
-            //            | STRENGTH | STRENGTH_SAMPLE
+            //            | STRENGTH | STRENGTH_SAMPLE | ATTRACT
             String screen = intent.getStringExtra("screen");
             if (screen != null) {
                 screenHost.postDelayed(() -> {
@@ -932,6 +958,9 @@ public class MainActivity extends Activity
                             break;
                         case "STRENGTH":
                             showStrength(false);
+                            break;
+                        case "ATTRACT":
+                            startAttract();
                             break;
                         case "STRENGTH_SAMPLE":
                             // Generated rows, never stored, labelled SAMPLE DATA on screen: lets
@@ -972,6 +1001,187 @@ public class MainActivity extends Activity
         game.setHeartRate(bleHeartRate);
         game.start();
         FrameStats.arm();
+    }
+
+    /* ---------- attract screen ---------- */
+
+    private boolean onHome() {
+        return screenHost != null && screenHost.getChildCount() > 0
+                && screenHost.getChildAt(0) == homeScreen;
+    }
+
+    /**
+     * A stroke is someone on the machine: it holds off the attract screen and ends one that is
+     * showing. The pulse meter's catch is the quick signal; the S4 counter is the backstop.
+     */
+    private void noteRowerActivity(S4Protocol.Status status, long strokeMsBefore) {
+        int meterStrokes = status.meter.strokes;
+        boolean caught = lastMeterStrokes >= 0 && meterStrokes > lastMeterStrokes;
+        lastMeterStrokes = meterStrokes;
+        if (caught || sessionLastStrokeMs != strokeMsBefore) {
+            lastInteractionMs = System.currentTimeMillis();
+            if (attract != null) {
+                attract.wakeByStroke();
+            }
+        }
+    }
+
+    /** Once a second: ten minutes on home with no touch and no stroke starts the attract screen. */
+    private void maybeStartAttract() {
+        long now = System.currentTimeMillis();
+        if (attract != null || !inFront || isFinishing() || diagnosticsOpen || !onHome()) {
+            return;
+        }
+        if (now - lastInteractionMs < attractIdleMs || now - sessionLastStrokeMs < attractIdleMs) {
+            return;
+        }
+        startAttract();
+    }
+
+    /**
+     * The attract screen: words, game clips and the household's week, cycling until someone rows
+     * or touches the screen. An overlay above the home (and any popup on it), under the camera
+     * button and the drawer, so nothing underneath changes and dismissing it leaves home exactly
+     * as it was.
+     */
+    private void startAttract() {
+        if (attract != null || screenHost == null) {
+            return;
+        }
+        if (!onHome()) {
+            showHome();
+        }
+        saveProgress();
+        long today = RegattaGame.today();
+        List<AttractScript.Rower> rowers = new ArrayList<>();
+        for (RowerProfiles.Profile pr : profiles.list()) {
+            boolean active = pr.id.equals(profiles.activeId());
+            PersonalBests pb = active ? personalBests : profiles.recordsFor(pr.id);
+            Progress pg = active ? progress : new Progress();
+            if (!active) {
+                pg.decode(pb.getString("progress"));
+            }
+            float km = active ? (float) ((journeyLifetime + Math.max(0, journeySession)) / 1000.0)
+                    : pb.get("journey.total", 0f) / 1000f;
+            long last = pg.lastRowDay();
+            double xp = pg.totalXp();
+            int level = Progress.levelFor(xp);
+            int toNext = (int) Math.ceil(Progress.xpForLevel(level + 1) - xp);
+            rowers.add(new AttractScript.Rower(pr.name, pr.colour, pg.minutesOn(today),
+                    pg.weekMinutes(today), pg.weekMinutes(Progress.weekStart(today) - 1),
+                    pg.goalMinutes(), pg.streak(today),
+                    last < 0 ? -1 : (int) Math.max(0, today - last), km, level, toNext));
+        }
+        List<String> titles = new ArrayList<>(cardSpecs.keySet());
+        java.util.Collections.sort(titles);
+        List<AttractScript.Game> games = new ArrayList<>();
+        for (String title : titles) {
+            if (GameInfo.of(title) == null
+                    || !GamePreviewView.hasClip(this, GameInfo.previewAsset(title))) {
+                continue;
+            }
+            Object[] spec = cardSpecs.get(title);
+            games.add(new AttractScript.Game(title, (Integer) spec[1],
+                    attractRecordLine((String) spec[2], (String) spec[3])));
+        }
+        AttractScript script = new AttractScript(rowers, games, System.currentTimeMillis());
+        attract = new AttractMode(this, script, new AttractMode.Host() {
+            @Override
+            public void attractDone(String reason) {
+                dismissAttract(reason);
+            }
+
+            @Override
+            public void attractPlay(String title) {
+                dismissAttract("play");
+                View card = cardFrames.get(title);
+                if (card != null && onHome()) {
+                    card.performClick();
+                }
+            }
+
+            @Override
+            public GamePreviewView preview(String title) {
+                Object[] spec = cardSpecs.get(title);
+                if (spec == null) {
+                    return null;
+                }
+                return new GamePreviewView(MainActivity.this, (GameIconView.Kind) spec[0],
+                        (Integer) spec[1], GameInfo.previewAsset(title));
+            }
+        });
+        ViewGroup root = (ViewGroup) screenHost.getParent();
+        int index = root.indexOfChild(screenHost) + 1;
+        if (gameInfoSheet != null && gameInfoSheet.getParent() == root) {
+            index = root.indexOfChild(gameInfoSheet) + 1;
+        }
+        root.addView(attract, index, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        // The home's pictures hold still underneath: nobody can see them.
+        for (GameIconView icon : homeIcons) {
+            icon.setIdle(true);
+        }
+        GameFlipbookView.pauseUnder(attract);
+        attractStartedMs = System.currentTimeMillis();
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("idleSeconds", Math.round((attractStartedMs - lastInteractionMs) / 1000.0));
+            payload.put("rowers", rowers.size());
+            payload.put("games", games.size());
+            publishEvent("attract-started", payload, true);
+        } catch (JSONException ignored) {
+            // reporting only
+        }
+    }
+
+    /** The line under a game's clip: the rower's record as a challenge, or null if unplayed. */
+    private String attractRecordLine(String key, String caption) {
+        if (key == null) {
+            return null;
+        }
+        String best = cardBestText(key, caption);
+        if (best == null || best.startsWith("NEW")) {
+            return null;
+        }
+        if (key.startsWith("story.")) {
+            String id = key.substring("story.".length());
+            if (!personalBests.has(id + ".seconds") && !personalBests.has(id + ".runs")) {
+                return null;
+            }
+            return "YOU'RE ON " + best + "  \u00B7  KEEP GOING";
+        }
+        if (key.equals("comics.panels")) {
+            return best.toUpperCase(Locale.US) + " READ  \u00B7  KEEP READING";
+        }
+        return "YOUR BEST  " + best + "  \u00B7  BEAT IT";
+    }
+
+    private void dismissAttract(String reason) {
+        AttractMode a = attract;
+        if (a == null) {
+            return;
+        }
+        attract = null;
+        ViewGroup parent = (ViewGroup) a.getParent();
+        if (parent != null) {
+            parent.removeView(a);   // detaching restarts the home's flipbooks
+        }
+        if (gameInfoSheet != null) {
+            GameFlipbookView.pauseUnder(gameInfoSheet);
+        } else {
+            for (GameIconView icon : homeIcons) {
+                icon.setIdle(false);
+            }
+        }
+        lastInteractionMs = System.currentTimeMillis();
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("reason", reason);
+            payload.put("seconds", Math.round((lastInteractionMs - attractStartedMs) / 1000.0));
+            publishEvent("attract-ended", payload, true);
+        } catch (JSONException ignored) {
+            // reporting only
+        }
     }
 
     /* ---------- home ---------- */
@@ -1195,6 +1405,7 @@ public class MainActivity extends Activity
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         cardActions.put(title, onTap);
         cardSpecs.put(title, new Object[]{icon, color, pbKey, pbCaption});
+        cardFrames.put(title, frame);
         View.OnClickListener launch = v -> {
             if (!"GAUGES".equals(title)) {
                 personalBests.putString("last.game", title);
@@ -6567,7 +6778,9 @@ public class MainActivity extends Activity
             }
             trackJourney(status);
             // After trackJourney: sessionMetres() is what it has just updated.
+            long strokeMsBefore = sessionLastStrokeMs;
             feedRecorder(status);
+            noteRowerActivity(status, strokeMsBefore);
             if (gameStrip != null && currentGame != null) {
                 gameStrip.update(status, currentGame.boatSpeed());
             }
@@ -6645,6 +6858,7 @@ public class MainActivity extends Activity
                 if (tickCount % 30 == 0) {
                     logProgressSecond();
                     shuffleTick();
+                    maybeStartAttract();
                     if (gaugeCoach != null) {
                         long day = RegattaGame.today();
                         gaugeCoach.setWeek(progress.weekMinutes(day), progress.goalMinutes(),

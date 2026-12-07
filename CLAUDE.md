@@ -241,7 +241,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.33.2-debug
+3.34.0-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1218,6 +1218,47 @@ with `getPackageArchiveInfo` (this package, the advertised code) and handed to `
   `python3 -m http.server` from a scratch `downloads/` with a `version.json`, and start the
   emulator's WAKE with `-d "ergattarowdiag://connect?server=http://10.0.2.2:PORT"`. Point it back
   at the real dashboard afterwards (the URL is saved).
+
+## The attract screen: ten idle minutes on home (3.34.0)
+
+The rower: "when dashboard has been idle of about 10min, switch to a mode where it is attempt to get
+a user to row... words that inspire... demo of a game, then words, then show a game. cycle between
+them... fun, exciting, animations". "Dashboard" here is WAKE's **home screen**, not the laptop page.
+
+- **Trigger** (`maybeStartAttract`, once a second from the tile animator): WAKE in front, on home,
+  drawer closed, and 10 minutes since the last touch anywhere (`dispatchTouchEvent`) and the last
+  stroke (`noteRowerActivity`: the pulse meter's catch, or the S4 counter). Any other screen,
+  `onStop`, a touch or a stroke ends it. It is an overlay above home and any popup, under the camera
+  button and drawer, so dismissing it leaves home exactly as it was; the flipbooks and icons pause
+  under it.
+- **Leaving:** a stroke slams LET'S GO! and fades to home (the stroke has already started a
+  session); a tap on a playing clip opens that game's popup (`cardFrames.get(title).performClick()`);
+  any other tap fades straight to home.
+- **`AttractScript`** (pure Java, `AttractScriptTest`) picks the scenes: an 8-scene, ~85 s cycle -
+  a personal line, a game, a hook line that sets up the next game ("THE ZOMBIES ARE GAINING" before
+  ZOMBIE RUN), a game, a plain line, a game, the household board, a game. Personal lines come from
+  each rower's own records in turn (streak, minutes today / this week, days since the last row,
+  lifetime km as marathons / Everests / track laps, level). The board shows every rower's minutes
+  this week, or **last week's on a Monday before anyone has rowed**. Every line is original;
+  head lines are markup (`" / "` line break, `*` accent word). Keep hooks true to the games.
+- **`AttractMode`** draws it: three baked half-res backdrops (DAWN water and sun with a sculler,
+  NIGHT neon grid, BURST rays/confetti/bokeh tinted per scene), every big word a bitmap baked when
+  its scene starts (outline, gradient, a pulsing blurred glow on accent words, a white flash as it
+  lands, a sheen), splash particles and a shake per word, a wave curtain with WAKE riding it between
+  scenes, and the game clips from `assets/previews/` in a GamePreviewView at ~1.7x (soft, fine from
+  the seat - no new assets, the APK did not grow). Redraws at ~30 fps. The sculler in it rows the
+  right way: blade buried and moving toward the stern on the drive.
+- **The household's names show on this screen.** Never publish an attract screenshot to
+  `docs/screenshots` or anywhere public.
+- Forced events `attract-started` (`idleSeconds`, `rowers`, `games`) and `attract-ended`
+  (`reason`: stroke / touch / play / screen / leave, `seconds`).
+- **Testing (local builds):** `--es screen ATTRACT` opens it at once; `--ei attractIdle 15` shortens
+  the real idle wait to 15 s. Don't pass `--ez demo true` with either - the demo rower's strokes
+  end it immediately (which is the stroke test: start it, then `am start` without `-S` with
+  `--ez demo true`).
+- Emulator proxy: total-frame p50 27 ms against Zombie Run's 42 ms on the same run. **Cut first if
+  the tablet stutters:** confetti 48 -> 24, the bokeh glows, the rotating rays, the night grid's
+  glow pass, the word sheen, then the frame cap 30 -> 24 fps (`FRAME_NS`).
 
 ## COMICS: a comic you read by rowing (3.31.0)
 

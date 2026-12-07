@@ -44,6 +44,16 @@ final class Progress {
         return d == null ? 0f : d[1];
     }
 
+    /** The most recent day with at least a minute of rowing, or -1 if there is none. */
+    synchronized long lastRowDay() {
+        for (Long d : days.descendingKeySet()) {
+            if (days.get(d)[0] >= 1f) {
+                return d;
+            }
+        }
+        return -1L;
+    }
+
     synchronized void setGoalMinutes(float minutes) {
         goalMinutes = Math.max(10f, minutes);
     }
