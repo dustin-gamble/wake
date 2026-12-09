@@ -30,7 +30,8 @@ final class GameIconView extends View {
     enum Kind {
         GAUGES, ZOMBIE, RUNNER, BOSS, PACE, GHOST, RUN, INTERVALS, JOURNEY, STORM, ZONES,
         LADDER, TUG, COLLECTOR, DIVE, HEADRACE, CANYON, MEGAPULL, CHASE, ROCKET, CITY, SURF,
-        FLY, ZONEROW, RIVER, COACH, CREW, GRID, REGATTA, DAILY, SHUFFLE, STARSHIP, DUNGEON, COMICS
+        FLY, ZONEROW, RIVER, COACH, CREW, GRID, REGATTA, DAILY, SHUFFLE, STARSHIP, DUNGEON, COMICS,
+        FIRE
     }
 
     /* ---------- the shared clock ---------- */
@@ -653,6 +654,81 @@ final class GameIconView extends View {
                 path.quadTo(u(20.8f), u(4.5f) - flick * u(1.5f), u(22), u(9));
                 path.close();
                 c.drawPath(path, p);
+                break;
+            }
+            case FIRE: {
+                // A burning window. On every drive the engine's cannon throws a jet that knocks the
+                // flame down, and it creeps back up through the recovery - the game in one loop.
+                float q = frac(t, 2.4f);
+                float flick = 0.6f * wave(t, 0.21f) + 0.4f * wave(t, 0.33f);
+                float hit = q < 0.33f ? 0f : q < 0.55f ? smooth((q - 0.33f) / 0.15f)
+                        : 1f - smooth((q - 0.55f) / 0.45f);
+                float flame = 1f - 0.72f * hit;
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(u(1.4f));
+                p.setColor(color);
+                c.drawRect(u(11), u(4.5f), u(21.5f), u(22), p);
+                p.setStyle(Paint.Style.FILL);
+                for (int i = 0; i < 4; i++) {
+                    float x = i % 2 == 0 ? u(13) : u(17);
+                    float y = i / 2 == 0 ? u(7.5f) : u(13);
+                    p.setColor(i == 1 ? 0xFFFF8A2A : 0xFF2A3242);
+                    if (i == 1) {
+                        p.setAlpha(Math.round(140 + 115 * flame));
+                    }
+                    c.drawRect(x, y, x + u(2.8f), y + u(3.4f), p);
+                    p.setAlpha(255);
+                }
+                p.setColor(color);
+                c.drawRect(u(15.2f), u(18), u(17.4f), u(22), p);
+                float fx = u(18.4f);
+                float base = u(10.9f);
+                float fh = u(5.6f) * flame * (1f + 0.12f * flick);
+                p.setColor(0xFFFF6A1A);
+                path.reset();
+                path.moveTo(fx - u(1.9f), base);
+                path.quadTo(fx - u(2.2f), base - fh * 0.5f, fx + flick * u(0.5f), base - fh);
+                path.quadTo(fx + u(2.2f), base - fh * 0.5f, fx + u(1.9f), base);
+                path.close();
+                c.drawPath(path, p);
+                p.setColor(0xFFFFD27A);
+                path.reset();
+                path.moveTo(fx - u(1f), base);
+                path.quadTo(fx - u(1.1f), base - fh * 0.3f, fx + flick * u(0.3f), base - fh * 0.6f);
+                path.quadTo(fx + u(1.1f), base - fh * 0.3f, fx + u(1f), base);
+                path.close();
+                c.drawPath(path, p);
+                // The engine, its boom raised toward the window.
+                p.setColor(0xFFD8352C);
+                c.drawRect(u(1), u(17.5f), u(9.5f), u(21), p);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(u(1.3f));
+                c.drawLine(u(7), u(17.5f), u(9), u(14.5f), p);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(0xFF0A0E14);
+                c.drawCircle(u(3), u(21.2f), u(1.4f), p);
+                c.drawCircle(u(7.5f), u(21.2f), u(1.4f), p);
+                // The jet: out on the drive, pours, then the tail falls away.
+                if (q < 0.62f) {
+                    float head = q < 0.33f ? smooth(q / 0.33f) : 1f;
+                    float tail = q < 0.45f ? 0f : smooth((q - 0.45f) / 0.17f);
+                    p.setColor(0xFF8FD3FF);
+                    for (int i = 0; i <= 9; i++) {
+                        float s = tail + (head - tail) * i / 9f;
+                        float m = 1f - s;
+                        float x = m * m * u(9) + 2 * m * s * u(12) + s * s * fx;
+                        float y = m * m * u(14.5f) + 2 * m * s * u(2.5f) + s * s * u(9.5f);
+                        c.drawCircle(x, y, u(1.05f - 0.35f * s), p);
+                    }
+                    if (q >= 0.33f) {
+                        float d = (q - 0.33f) / 0.29f;
+                        p.setColor(0xFFDDF2FF);
+                        c.drawCircle(fx - u(2.5f) * d, u(9.5f) - u(2f) * d + u(4f) * d * d, u(0.6f), p);
+                        c.drawCircle(fx + u(1.5f) * d, u(9.5f) - u(2.5f) * d + u(4f) * d * d, u(0.5f), p);
+                        c.drawCircle(fx - u(0.5f) * d, u(9.5f) - u(3f) * d + u(5f) * d * d, u(0.5f), p);
+                    }
+                }
+                p.setColor(color);
                 break;
             }
             case COMICS: {

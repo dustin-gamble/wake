@@ -23,6 +23,8 @@ mkdir -p "$OUT"
 # id | card title | seconds of demo rowing before recording | extra am-start args (optional)
 # The story games open at a chosen chapter, or a fresh campaign would film its prologue card;
 # COMICS opens a story at a page mid-reveal (chapter = 0-based page), not the shelf.
+# 3.35: the cut cards (ROCKET LAUNCH, MEGA PULL, CREW BOAT, REGATTA, NIGHT GRID, HEAD RACE, TUG OF
+# WAR) are not on home, so --es game cannot open them; their old clips stay in assets.
 CARDS="starship|STARSHIP|14|--ei chapter 0 --ef progress 0.35
 dungeon|DUNGEON|14|--ei chapter 0 --ef progress 0.35
 comics|COMICS|20|--es comic gannet-reach-1 --ei chapter 6
@@ -34,15 +36,9 @@ row-runner|ROW RUNNER|30
 coast-flight|COAST FLIGHT|45
 skyline|SKYLINE|30
 wave-rider|WAVE RIDER|14
-rocket-launch|ROCKET LAUNCH|34
 canyon|CANYON|30
-mega-pull|MEGA PULL|30
 race|RACE|30
-crew-boat|CREW BOAT|30
-regatta|REGATTA|30
-night-grid|NIGHT GRID|30
-head-race|HEAD RACE|30
-tug-of-war|TUG OF WAR|30"
+fire-brigade|FIRE BRIGADE|10|--ei chapter 0 --ef progress 0.3"
 
 echo "$CARDS" | while IFS='|' read -r ID TITLE DELAY EXTRA; do
   if [ $# -gt 0 ]; then

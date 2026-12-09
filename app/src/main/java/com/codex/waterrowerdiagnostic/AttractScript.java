@@ -139,6 +139,7 @@ final class AttractScript {
             {"RIVER", "WHAT'S ROUND / THE *BEND?", "Only one way to find out."},
             {"CANYON", "THREAD THE / *NEEDLE.", "Fly the canyon on leg power."},
             {"WAVE RIDER", "CATCH THE / *WAVE.", "Stay in the sweet spot and ride it home."},
+            {"FIRE BRIGADE", "THE BUILDING / IS *BURNING.", "Every drive fires the hose."},
             {"ROCKET LAUNCH", "3... 2... 1... / *LIFTOFF!", "Pull hard enough to reach space."},
             {"MEGA PULL", "HOW STRONG / ARE *YOU?", "One huge pull. Ring the bell."},
             {"RACE", "YOUR GHOST / IS *WAITING.", "Last time's you wants a rematch."},

@@ -241,7 +241,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.34.0-debug
+3.35.0-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1218,6 +1218,62 @@ with `getPackageArchiveInfo` (this package, the advertised code) and handed to `
   `python3 -m http.server` from a scratch `downloads/` with a `version.json`, and start the
   emulator's WAKE with `-d "ergattarowdiag://connect?server=http://10.0.2.2:PORT"`. Point it back
   at the real dashboard afterwards (the URL is saved).
+
+## The lineup cut, and FIRE BRIGADE (3.35.0)
+
+The rower asked to "remove some of the apps" and for new games; a review page (rowing minutes per
+screen from the tablet's telemetry, Sep 12-20 and Dec 5-8) proposed the cuts and they said "do the
+cuts and build fire brigade". The review lives in the gitignored `server/data/lineup/`.
+
+- **Cut from home, SHUFFLE and the attract screen:** ROCKET LAUNCH (2.8 min rowed), MEGA PULL (18 s),
+  CREW BOAT (12 s), REGATTA (6 s), NIGHT GRID (not opened since Sep 20, slowest to draw), TUG OF WAR
+  (left open 50 min, rowed 4; 39 fps and 43% late frames on the tablet). Their code, records, ghosts,
+  preview clips and flipbooks stay; one `gridCard` line brings a card back. The shuffle makers and
+  `SHUFFLE_TITLES` keep their indices - only `SHUFFLE_DECK_GAMES` stopped dealing them.
+- **HEAD RACE is RACE's PACK mode:** a `MODE: DUEL` / `MODE: PACK` chip swaps `openRace()` and
+  `openHeadRace()` (both titled RACE), like CANYON's FLY/DRIVE. SHUFFLE still deals HEAD RACE by name.
+  CONTINUE maps a saved `last.game` of HEAD RACE to RACE and offers nothing for a cut card.
+- Home is 16 cards, a 4 x 4 grid. Watch list for the next review: WAVE RIDER, ROW RUNNER, DUNGEON.
+- `tools/record-previews.sh` no longer lists the cut cards (`--es game` only opens home cards).
+
+**FIRE BRIGADE** (`FireBrigadeGame`, art baked in `FireBrigadeArt`): a night street, a burning
+building, a ladder truck's water cannon. Built on Starship's template - `stepDrive`/`liveK` are
+Starship's - so every drive fires the hose at mid-drive and k (this stroke over typical) sets how
+high the jet reaches; the cannon aims itself at the worst fire in reach. Residents wait at windows
+on a countdown (saved into the net, or lifted off the roof by helicopter - nobody is ever lost); a
+building with every fire out is SAVED and the camera moves to the next, taller one (eight invented
+buildings, MAPLE COURT to SUMMIT TOWER, then they loop harder). No game over.
+- Records `fire.best` (most residents netted in one visit; the card line) and `fire.buildings`
+  (lifetime). Scoring counts when the water lands, never when an animation ends.
+- Automation: `--es game "'FIRE BRIGADE'" --ei chapter N --ef progress 0.4` = `debugJump(building,
+  progress)` (0-based building, part burnt).
+- Balance was modelled in Python before it was played (the agent's `firesim/sim.py`, scratch): a
+  steady typical rower saves every building in 37-116 s; resting loses nothing in ten minutes.
+- **Three review rounds from film**, each catching what the agent could not see: the jet was a
+  string of beads (now a solid rope of opaque capsule sprites with a mist sheath, building through
+  the drive so water shows ~60% of the stroke); the facade bitmap painted night shading over the sky
+  above the roof (a dark box); the fire lit nothing (firelight now falls on the street, truck, crew,
+  neighbours and smoke and fades as you win); glass towers (SKYREACH, SUMMIT) were black slabs
+  because they were night-shaded like brick, and concrete (HARBOURVIEW) went to haze for the same
+  reason; twenty fires were one flame stamped twenty times (burning neighbours on a floor now merge
+  into one fire mass, sized by age, with a scorch streak).
+- **Drive detection differs from Starship's on purpose.** Starship re-arms only when `strokePhase()`
+  drops below 0.25; at 31 spm the recovery bottoms out at 0.16-0.25, so in simulation it fired 2
+  shots in 6 surge strokes. Fire Brigade re-arms on any rise off the phase's running minimum (6 of
+  6), and after three strokes reads k from per-stroke power times the mid-drive paddle-speed ratio,
+  so a sustained surge reads as big. Starship still has the old logic.
+- **LOD by windows alight** (0-6 / 7-11 / 12-17 / 18+): tongues per window 2.0/1.6/1.2/0.9, column
+  smoke puffs 56/44/34/26, embers 1.0/0.6/0.4/0.28. The roof plume and big firelight are never cut.
+- Emulator proxy (total-frame p50 / p90, same run): SUMMIT at 40% burnt 10/16-17 ms, MAPLE 10/16,
+  ZOMBIE RUN 10-11/16-17 - the worst building matches Zombie Run (21 fps on the tablet), so that is
+  the number to watch in `perf-report.py`. **Cut first, in order:** LOD thresholds 6/11/17 ->
+  4/8/12, plume size 440 -> 300 and slots 16 -> 12, column puffs per level, embers, in-room flames,
+  the four foreground firelight sprites, neighbour-wall and smoke-belly glows, the jet's mist sheath
+  and splash-back fans, spray drops 90 -> 60, the between-stroke dribble, scorch streaks, roofline.
+- Shop signs are lettered into each baked backdrop at the first clear spot (away from lamp posts,
+  crowd and net crew), so they are absent during the 2.6 s pan between buildings.
+- SHUFFLE's home card now plays a montage of the ALL deck's games (`shuffleMontageTitles()`), not
+  every `SHUFFLE_TITLES` entry - it was still showing the cut cards. FIRE BRIGADE has an attract hook.
 
 ## The attract screen: ten idle minutes on home (3.34.0)
 

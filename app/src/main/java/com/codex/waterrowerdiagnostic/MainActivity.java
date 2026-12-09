@@ -414,11 +414,13 @@ public class MainActivity extends Activity
     private static final String[] SHUFFLE_DECKS = {"ALL", "RACES", "CHILL", "SPRINTS", "GAUNTLET"};
     /** Indices into SHUFFLE_TITLES for each deck; ALL is every game. */
     private static final int[][] SHUFFLE_DECK_GAMES = {
-            null,
-            {7, 8, 10, 11, 0},                  // races: RACE, CREW BOAT, HEAD RACE, TUG OF WAR, ZOMBIE RUN
-            {2, 3, 12, 13, 14, 9, 4},           // chill: SKYLINE, WAVE RIDER, COLLECTOR, RIVER, COACH, GRID, CANYON
-            {6, 5, 1, 0, 11},                   // sprints: MEGA PULL, ROCKET, ROW RUNNER, ZOMBIE RUN, TUG OF WAR
-            {6, 5, 1, 0, 11, 10, 7}};           // gaunlet: the sprints plus the two races, locked at first
+            // 3.35: no deck deals the cut cards (ROCKET LAUNCH 5, MEGA PULL 6, CREW BOAT 8, NIGHT GRID 9,
+            // TUG OF WAR 11); HEAD RACE 10 stays as RACE's pack mode. Their makers stay so indices hold.
+            {0, 1, 2, 3, 4, 7, 10, 12, 13, 14, 15},  // all
+            {7, 10, 0, 1},                      // races: RACE, HEAD RACE, ZOMBIE RUN, ROW RUNNER
+            {2, 3, 12, 13, 14, 4},              // chill: SKYLINE, WAVE RIDER, COLLECTOR, RIVER, COACH, CANYON
+            {15, 1, 0, 4, 7},                   // sprints: FIRE BRIGADE, ROW RUNNER, ZOMBIE RUN, CANYON, RACE
+            {15, 1, 0, 4, 7, 10, 3}};           // gauntlet: the sprints plus the pack and the wave, locked at first
     /** The deck a full round unlocks. Locked until then; the index into SHUFFLE_DECKS. */
     private static final int SHUFFLE_LOCKED_DECK = 4;
     /** A beaten boss is worth this per minute of the round, on top of the points scored. */
@@ -436,7 +438,7 @@ public class MainActivity extends Activity
     private static final String[] SHUFFLE_RECORD_KEYS = {
             null, "runner.distance", "city.tallest", "surf.score", "canyon.gates", "rocket.altitude",
             "megapull.peak", null, "crew.sync", "grid.percent", "time.2000", null, "collector.score",
-            "river.landmarks", "coach.score"};
+            "river.landmarks", "coach.score", "fire.best"};
     private int shuffleDeck;
     private boolean shuffleLocked;
     private int shuffleCurrent = -1;
@@ -1272,7 +1274,7 @@ public class MainActivity extends Activity
         progressRow.addView(strengthTile, strengthParams);
         continueChip = chip("CONTINUE");
         continueChip.setOnClickListener(v -> {
-            View.OnClickListener action = cardActions.get(personalBests.getString("last.game"));
+            View.OnClickListener action = cardActions.get(continueTitle());
             if (action != null) {
                 action.onClick(v);
             } else {
@@ -1297,6 +1299,8 @@ public class MainActivity extends Activity
         int bad = getColorCompat(R.color.bad);
         cards.add(gridCard("GAUGES", GameIconView.Kind.GAUGES, accent, null, null, v -> showInstruments()));
         cards.add(gridCard("SHUFFLE", GameIconView.Kind.SHUFFLE, 0xFFB48CFF, "shuffle.minutes", "min", v -> startShuffle()));
+        // 3.35: every drive fires the water cannon - Starship's template, the rower as a pump.
+        cards.add(gridCard("FIRE BRIGADE", GameIconView.Kind.FIRE, 0xFFFF6B35, "fire.best", "saved", v -> openFireBrigade()));
         // 3.29: story campaigns, the rower's request - up front where they are seen first.
         cards.add(gridCard("STARSHIP", GameIconView.Kind.STARSHIP, 0xFF7FB2FF, "story.starship", "", v -> openStarship()));
         cards.add(gridCard("DUNGEON", GameIconView.Kind.DUNGEON, 0xFFFF9A4D, "story.dungeon", "", v -> openDungeon()));
@@ -1309,15 +1313,11 @@ public class MainActivity extends Activity
         cards.add(gridCard("COAST FLIGHT", GameIconView.Kind.FLY, 0xFF7FC6EE, null, null, v -> openCoastFlight()));
         cards.add(gridCard("SKYLINE", GameIconView.Kind.CITY, 0xFF9A6BB0, "city.blocks", "blocks", v -> openSkyline()));
         cards.add(gridCard("WAVE RIDER", GameIconView.Kind.SURF, 0xFF7FC6EE, "surf.score", "pts", v -> openWaveRider()));
-        cards.add(gridCard("ROCKET LAUNCH", GameIconView.Kind.ROCKET, 0xFFBFE3FF, "rocket.altitude", "", v -> openRocketLaunch()));
         cards.add(gridCard("CANYON", GameIconView.Kind.CANYON, warn, "canyon.gates", "gates", v -> openCanyon(true)));
-        cards.add(gridCard("MEGA PULL", GameIconView.Kind.MEGAPULL, 0xFFF5C518, "megapull.peak", "W", v -> openMegaPull()));
+        // 3.35: cut on the rower's review of what actually gets rowed - ROCKET LAUNCH, MEGA PULL,
+        // CREW BOAT, REGATTA, NIGHT GRID and TUG OF WAR. Their games, records and ghosts stay; one line
+        // here brings a card back. HEAD RACE lives on inside RACE as its PACK mode.
         cards.add(gridCard("RACE", GameIconView.Kind.GHOST, blue, "time.1000", "1k", v -> openRace()));
-        cards.add(gridCard("CREW BOAT", GameIconView.Kind.CREW, 0xFF3A5BD9, "crew.sync", "% sync", v -> openGame(new CrewBoatGame(this, personalBests), "CREW BOAT")));
-        cards.add(gridCard("REGATTA", GameIconView.Kind.REGATTA, warn, "regatta.best", "", v -> openGame(new RegattaGame(this, personalBests), "REGATTA")));
-        cards.add(gridCard("NIGHT GRID", GameIconView.Kind.GRID, 0xFFF5C518, "grid.houses", "houses", v -> openGame(new NightGridGame(this, personalBests), "NIGHT GRID")));
-        cards.add(gridCard("HEAD RACE", GameIconView.Kind.HEADRACE, warn, "time.2000", "2k", v -> openHeadRace()));
-        cards.add(gridCard("TUG OF WAR", GameIconView.Kind.TUG, bad, "tug.2", "held", v -> openTugOfWar()));
         // COLLECTOR and DAILY ROW left the grid in 3.29 (the two least rowed, 22 and 28 rowing
         // samples); Collector still deals in SHUFFLE. Their records stay in RECORDS.
 
@@ -1426,7 +1426,7 @@ public class MainActivity extends Activity
         GameFlipbookView picture = new GameFlipbookView(this, GameInfo.previewId(title), icon,
                 color, surface);
         if ("SHUFFLE".equals(title)) {
-            picture.playMontage(SHUFFLE_TITLES);   // random games back to back, two loops each
+            picture.playMontage(shuffleMontageTitles());   // the dealt games back to back, two loops each
         }
         card.addView(picture, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -1710,6 +1710,10 @@ public class MainActivity extends Activity
         game.setProfile(profile);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
+        // 3.35: HEAD RACE folded in here - the pack of crews is the other mode.
+        TextView modeChip = chip("MODE: DUEL");
+        modeChip.setOnClickListener(v -> openHeadRace());
+        row.addView(modeChip);
         TextView who = chip("VS " + game.opponent().label);
         TextView pace = chip(PersonalBests.formatPace(game.targetPace()) + " /500");
         who.setOnClickListener(v -> {
@@ -1795,12 +1799,24 @@ public class MainActivity extends Activity
             game.start();
         });
         row.addView(dist);
-        showGame(game, gameScreen("HEAD RACE", game, row));
+        TextView modeChip = chip("MODE: PACK");
+        modeChip.setOnClickListener(v -> openRace());
+        row.addView(modeChip, 0);
+        showGame(game, gameScreen("RACE", game, row));
     }
 
     private void openStarship() {
         StarshipGame game = new StarshipGame(this, personalBests);
         showGame(game, gameScreen("STARSHIP", game, null));
+        if (pendingChapter >= 0) {
+            game.debugJump(pendingChapter, pendingProgress);
+            pendingChapter = -1;
+        }
+    }
+
+    private void openFireBrigade() {
+        FireBrigadeGame game = new FireBrigadeGame(this, personalBests);
+        showGame(game, gameScreen("FIRE BRIGADE", game, null));
         if (pendingChapter >= 0) {
             game.debugJump(pendingChapter, pendingProgress);
             pendingChapter = -1;
@@ -1854,7 +1870,7 @@ public class MainActivity extends Activity
     private static final String[] SHUFFLE_TITLES = {
             "ZOMBIE RUN", "ROW RUNNER", "SKYLINE", "WAVE RIDER", "CANYON", "ROCKET LAUNCH", "MEGA PULL",
             "RACE", "CREW BOAT", "NIGHT GRID", "HEAD RACE", "TUG OF WAR", "COLLECTOR", "RIVER EXPLORER",
-            "STROKE COACH"};
+            "STROKE COACH", "FIRE BRIGADE"};
 
     /**
      * The games SHUFFLE deals from. Left out on purpose: Coast Flight (its map takes a while to load
@@ -1877,7 +1893,8 @@ public class MainActivity extends Activity
                 () -> new TugOfWarGame(this, personalBests),
                 () -> new CollectorGame(this, personalBests),
                 () -> new RiverExplorerGame(this, personalBests),
-                () -> new StrokeCoachGame(this, personalBests)};
+                () -> new StrokeCoachGame(this, personalBests),
+                () -> new FireBrigadeGame(this, personalBests)};
         return makers[i].make();
     }
 
@@ -1926,6 +1943,16 @@ public class MainActivity extends Activity
         }
         shuffleActive = true;
         dealShuffle(0f);
+    }
+
+    /** What SHUFFLE's home card plays: every game the ALL deck deals, not the cut cards (3.35). */
+    private static String[] shuffleMontageTitles() {
+        int[] all = SHUFFLE_DECK_GAMES[0];
+        String[] titles = new String[all.length];
+        for (int i = 0; i < all.length; i++) {
+            titles[i] = SHUFFLE_TITLES[all[i]];
+        }
+        return titles;
     }
 
     /** A deck's games, as indices into SHUFFLE_TITLES. */
@@ -2564,8 +2591,17 @@ public class MainActivity extends Activity
         if (strengthTile != null) {
             strengthTile.set(computeStrength());
         }
-        String last = personalBests.getString("last.game");
+        String last = continueTitle();
         continueChip.setText(last == null ? "CONTINUE" : "CONTINUE  " + last + "  \u25B6");
+    }
+
+    /** The card CONTINUE reopens: the last game played, if it still has a card (HEAD RACE is RACE now). */
+    private String continueTitle() {
+        String last = personalBests.getString("last.game");
+        if ("HEAD RACE".equals(last)) {
+            last = "RACE";
+        }
+        return last != null && cardActions.containsKey(last) ? last : null;
     }
 
     /* ---------- who is rowing: profiles, and the row history ---------- */
@@ -4173,6 +4209,8 @@ public class MainActivity extends Activity
         if (key.equals("city.tallest")) return "Skyline - tallest tower";
         if (key.equals("surf.score")) return "Wave Rider - best session points";
         if (key.equals("surf.ride")) return "Wave Rider - longest ride";
+        if (key.equals("fire.best")) return "Fire Brigade - most saved in one visit";
+        if (key.equals("fire.buildings")) return "Fire Brigade - buildings saved";
         return key;
     }
 

@@ -47,11 +47,12 @@ final class GameInfo {
             {"TUG OF WAR", "3.27"}, {"NIGHT GRID", "3.27"}, {"CANYON", "3.27"}, {"RACE", "3.27"},
             {"WAVE RIDER", "3.27"},
             {"COMICS", "3.33"}, {"STARSHIP", "3.33"}, {"DUNGEON", "3.33"}, {"COAST FLIGHT", "3.33"},
+            {"FIRE BRIGADE", "3.35"},
     };
 
     /** Cards that are new games rather than redraws: their pill says NEW, not NEW LOOK. */
     static boolean brandNew(String title) {
-        return "COMICS".equals(title);
+        return "COMICS".equals(title) || "FIRE BRIGADE".equals(title);
     }
 
     /** The version whose new look this card carries, or null. */
@@ -67,6 +68,8 @@ final class GameInfo {
     /** What the redraw changed, for the popup's WHAT'S NEW block. Null for cards not redrawn. */
     static String whatsNew(String title) {
         switch (title) {
+            case "FIRE BRIGADE":
+                return "New game: you are the pump. Every drive fires the engine's water cannon, and the harder you pull the higher it reaches - get the residents out, save the building, then on to a taller one.";
             case "COMICS":
                 return "New: THE DAILY - a paper a day in four colour-coded sections; read it to the end to collect it. And every stroke now slides something: once a box is drawn, each pull slides the cover off the next one.";
             case "STARSHIP":
@@ -103,6 +106,8 @@ final class GameInfo {
     /** One tip for the cards with nothing new to show, each true to the game's source. */
     static String tip(String title) {
         switch (title) {
+            case "FIRE BRIGADE":
+                return "Stop for 8 s and the fire slows right down, so a rest never comes back to a lost building. Three short shots in a row and the crew runs the boom out a little further.";
             case "COMICS":
                 return "Resting holds the page where it is - nothing is missed. Your place in every issue is saved.";
             case "DUNGEON":
@@ -141,6 +146,18 @@ final class GameInfo {
 
     static GameInfo of(String title) {
         switch (title) {
+            case "FIRE BRIGADE":
+                return new GameInfo(title,
+                        "You are the pump: every drive fires the fire engine's water cannon at a burning building. Pull harder to reach the higher floors and get everyone out.",
+                        new String[]{
+                                "Each stroke's power against your own typical watts sets how high the jet reaches - an easy pull the ground floor, a typical one two thirds up, about 1.3x the roof",
+                                "Strokes about 25% over your typical are a BIG GUN - more water and a wider splash",
+                                "Steady rowing - the fire grows and climbs while you row at your usual pace; stop for 8 s and it slows right down"},
+                        new String[]{
+                                "Just row: every drive fires at the most urgent fire you can reach - the cannon aims itself",
+                                "When the banner says PULL HARDER, the worst fire or a resident is above your reach - the gauge beside the building shows how high you got",
+                                "Put out every fire on a resident's floor before their ring runs out and they jump into the net - if not, the helicopter lifts them off the roof",
+                                "Every fire out saves the building and the engine drives on to a taller one - no game over"});
             case "COMICS":
                 return new GameInfo(title,
                         "Read a four-square comic that draws itself while you row - original stories, the week's news, and a daily paper to collect.",
@@ -313,12 +330,13 @@ final class GameInfo {
                                 "Ring the bell to beat the target; tickets buy prizes"});
             case "RACE":
                 return new GameInfo(title,
-                        "Race rival crews - or your best, your last, a pace boat or a friend.",
+                        "Race rival crews - or your best, your last, a pace boat or a friend. MODE: PACK is the old HEAD RACE.",
                         new String[]{
                                 "Your time over the distance",
                                 "The gap to every boat, in metres",
                                 "Your split against the field"},
                         new String[]{
+                                "Tap MODE for DUEL or PACK - PACK chases three crews on the clock",
                                 "Tap VS to change opponent: RIVALS, BEST+LAST, PACE, BEST, LAST",
                                 "Tap the distance chip: 500, 1000, 2000 or 5000 m",
                                 "Rivals row off your recent average - where you push decides it"});
@@ -413,6 +431,15 @@ final class GameInfo {
         List<String> out = new ArrayList<>();
         double split = prof.typicalSplit();
         switch (title) {
+            case "FIRE BRIGADE":
+                out.add(b.has(FireBrigadeGame.K_BEST)
+                        ? "Best visit " + round(b, FireBrigadeGame.K_BEST) + " residents rescued - beat it"
+                        : "Rescue your first resident: douse their floor before the ring runs out");
+                out.add(b.get(FireBrigadeGame.K_BUILDINGS, 0f) >= 1f
+                        ? round(b, FireBrigadeGame.K_BUILDINGS) + " buildings saved - save the next"
+                        : "Save MAPLE COURT, the first building");
+                out.add("Fire a BIG GUN: pull about " + Math.round(prof.typicalWatts() * 1.25) + " W");
+                break;
             case "COMICS":
                 if (b.has("comics.panels")) {
                     out.add(round(b, "comics.panels") + " boxes read so far - finish an issue");
