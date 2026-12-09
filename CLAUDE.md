@@ -241,7 +241,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.35.0-debug
+3.35.1-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1261,7 +1261,7 @@ buildings, MAPLE COURT to SUMMIT TOWER, then they loop harder). No game over.
   drops below 0.25; at 31 spm the recovery bottoms out at 0.16-0.25, so in simulation it fired 2
   shots in 6 surge strokes. Fire Brigade re-arms on any rise off the phase's running minimum (6 of
   6), and after three strokes reads k from per-stroke power times the mid-drive paddle-speed ratio,
-  so a sustained surge reads as big. Starship still has the old logic.
+  so a sustained surge reads as big. Starship took both in 3.35.1.
 - **LOD by windows alight** (0-6 / 7-11 / 12-17 / 18+): tongues per window 2.0/1.6/1.2/0.9, column
   smoke puffs 56/44/34/26, embers 1.0/0.6/0.4/0.28. The roof plume and big firelight are never cut.
 - Emulator proxy (total-frame p50 / p90, same run): SUMMIT at 40% burnt 10/16-17 ms, MAPLE 10/16,
@@ -1518,6 +1518,32 @@ bar) and "Dungeon... I want to see his staff or bow swinging as he's knocking aw
   HUD panels and banners. `DungeonMobs`/`DungeonLines`/`DungeonFloor` byte-identical; no scoring line
   changed. Cut first: smear inner band, smear steps 12 -> 8, flash ring/glow, Market thrown props,
   hit speed lines, floor sparks and sewer spray, kick speed lines.
+
+### 3.35.1: STARSHIP fires on every surge stroke
+
+`stepDrive`, `shotK` and `liveK` are now FIRE BRIGADE's, line for line (only the catch differs:
+`scene.onCatch()`, visual in every scene). A drive is a rise of 0.05 off the phase's running minimum,
+the shot fires 0.47 above that minimum, and a fall of 0.09 off the peak ends the drive. After three
+strokes `k` is `heightK` (measured stroke power, 0.65 to the newest) times the mid-drive paddle-speed
+ratio cubed, clamped 0.6-1.6. Scoring, save keys, HP and the 1.2/1.25/1.3 double-shot thresholds are
+untouched.
+
+- **Measured on the emulator, demo rower, chapter 0, same logging on both builds.** Old: 5 shots in
+  6 surge strokes, the catches landing at phase 0.23-0.31 (it fired by luck around the 0.25 line), and
+  one stroke dropped while rowing back up after the stop. New: 14 of 14 surge strokes over two cycles,
+  one shot each, no gap over 3.2 s outside the scripted stops, none under 1.85 s. The Python model
+  (2 of 6) was too pessimistic: trust the emulator count.
+- **k, against the demo's true 1.0 / 1.7 / 0.65:** steady median 1.00 old, 1.04 new; surge 1.57 old,
+  1.73 new; first easy strokes after the surge 0.99 and 1.37 old (a double bolt for an easy stroke),
+  0.64 new. The model's "old reads steady strokes 10% high" did not hold on the emulator.
+- **Known overshoot:** for ~4 strokes after a full stop the new `k` reads 1.2-1.7 at a steady pull,
+  because the restart strokes' measured power includes spinning the paddle up and the first pull is
+  compared with the slow ones before it. A few extra double bolts on restart; FIRE BRIGADE does the
+  same. Left alone.
+- **To repeat:** local builds log `WAKE-SHOT` on every shot (time, k, trough) next to GameView's
+  `WAKE-STROKE`; `adb logcat -v epoch -s WAKE-STROKE WAKE-SHOT` and pair each meter stroke with the
+  shots before the next. The pulse meter misses a stroke or two while the paddle spins back up after a
+  stop - check those against the S4 `counter` in the same lines before calling a shot spurious.
 
 ## Home cards play a flipbook of the game (3.29.0)
 

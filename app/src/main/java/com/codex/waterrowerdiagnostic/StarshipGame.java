@@ -226,15 +226,28 @@ final class StarshipGame extends GameView {
     private final char[] chars = new char[32];
 
     /* ---- the drive: catch and fire from the paddle, as DUNGEON swings ---- */
-    private float lastPhase;
-    private boolean catchArmed = true;
-    private boolean fireArmed = true;
+    /** Inside a drive found in {@link #strokePhase()}: from a rise off its low point to a fall off its peak. */
+    private boolean driving;
+    private float trough;
+    private float drivePeak;
+    /** The phase this drive fires at: half way up from where it started. */
+    private float fireAtPh = 0.5f;
+    private boolean fireArmed;
     private double lastFireAt = -100;
     private double lastPhaseFireAt = -100;
     private double fireRateMean;
     private int fireCount;
     /** The rower's session-average stroke power over typical, for scaling the live estimate. */
     private float sessionK = 1f;
+    /** Measured strokes' power over typical, mostly the last one (0.65 to the newest): a shot's level. */
+    private float heightK = 1f;
+    /**
+     * This shot's paddle speed at mid-drive against the last shots' ({@link #kRate}), cubed: how much
+     * harder or easier this pull is than the strokes {@link #heightK} measured. 0 when the meter cannot say.
+     */
+    private float lastKr;
+    /** Paddle speed at mid-drive, mostly the last shot's (weight 0.65 to the newest, as heightK). */
+    private double kRate;
     /** The last shot's power over typical. */
     float lastFireK = 1f;
     private double lastActionSayAt = -100;
@@ -361,14 +374,19 @@ final class StarshipGame extends GameView {
             flySub[i] = null;
         }
         clearAction();
-        lastPhase = 0;
-        catchArmed = true;
-        fireArmed = true;
+        driving = false;
+        trough = 0;
+        drivePeak = 0;
+        fireAtPh = 0.5f;
+        fireArmed = false;
         lastFireAt = -100;
         lastPhaseFireAt = -100;
         fireRateMean = 0;
         fireCount = 0;
         sessionK = 1f;
+        heightK = 1f;
+        lastKr = 0;
+        kRate = 0;
         lastActionSayAt = -100;
         resetChapterState();
         skipBeatsTo((float) (chapterSec / DURATION[chapter]));
@@ -543,6 +561,8 @@ final class StarshipGame extends GameView {
         lastStrokeAt = now;
         strokesSeen++;
         powerK = strokesSeen == 1 ? k : powerK * 0.6f + k * 0.4f;
+        float kc = Math.max(0.3f, Math.min(2f, k));
+        heightK = strokesSeen == 1 ? kc : heightK * 0.35f + kc * 0.65f;
         sessionK = strokesSeen == 1 ? Math.max(0.5f, Math.min(1.6f, k))
                 : sessionK * 0.9f + Math.max(0.3f, Math.min(2f, k)) * 0.1f;
         recentK[recentNext] = k;
@@ -918,30 +938,68 @@ final class StarshipGame extends GameView {
 
     /**
      * The catch and the shot, from the paddle's real acceleration ({@link #strokePhase()}), the way
-     * DUNGEON swings: the catch arms on the recovery and fires as the drive begins; the shot fires
-     * half way through the drive, so the gun goes off while the rower is pulling, not a second later.
+     * DUNGEON swings: the catch is the phase rising off its low point and the shot fires half way up
+     * from there, so the gun goes off while the rower is pulling, not a second later.
+     *
+     * <p>This used to re-arm only when the phase fell below 0.25. At 31 spm the recovery is too short
+     * for it to get reliably back down there: the demo surge's catches landed at phase 0.23-0.31, so it
+     * fired by luck - 5 shots in 6 strokes on the emulator, 2 in 6 in simulation - and it also dropped a
+     * stroke while rowing back up after a stop. FIRE BRIGADE found it; this is its fix (14 of 14).
      */
     private void stepDrive() {
         float ph = strokePhase();
-        boolean rising = ph > lastPhase + 0.0001f;
-        if (ph < 0.12f) {
-            catchArmed = true;
-        }
-        if (catchArmed && rising && ph > 0.03f) {
-            catchArmed = false;
-            if (sceneLive()) {
-                scene.onCatch();
+        if (!driving) {
+            // Recovery: follow the phase down. A rise off the lowest point is the next drive, wherever
+            // that low point was.
+            if (ph < trough) {
+                trough = ph;
+            }
+            if (ph > trough + 0.05f) {
+                driving = true;
+                drivePeak = ph;
+                fireAtPh = Math.min(0.95f, trough + 0.47f);
+                fireArmed = true;
+                if (sceneLive()) {
+                    scene.onCatch();
+                }
+            }
+        } else {
+            if (ph > drivePeak) {
+                drivePeak = ph;
+            }
+            if (fireArmed && ph >= fireAtPh) {
+                fireArmed = false;
+                lastPhaseFireAt = sessionSeconds;
+                fire(shotK());
+            }
+            // A fall off the peak ends it; one quiet 100 ms bin mid-drive (0.06) does not.
+            if (ph < drivePeak - 0.09f) {
+                driving = false;
+                fireArmed = false;
+                trough = ph;
             }
         }
-        if (ph < 0.25f) {
-            fireArmed = true;
+    }
+
+    /**
+     * The shot's power over typical. For the first strokes the live estimate ({@link #liveK()}); after
+     * that the measured strokes set the level ({@link #heightK}, mostly the last one) and the paddle's
+     * speed at mid-drive only says whether this pull is harder or easier than those. The live estimate
+     * alone leans on the session average and lags a change: on the emulator's demo surge (1.7x) it read
+     * a median 1.57 against this one's 1.73, and the first easy strokes after it (0.65x) at 0.99 and
+     * 1.37 - a double bolt for an easy stroke - where this reads 0.64. Steady strokes read the same
+     * (median 1.00 against 1.04).
+     */
+    private float shotK() {
+        float kl = liveK();
+        if (strokesSeen < 3) {
+            return kl;
         }
-        if (fireArmed && ph >= 0.5f) {
-            fireArmed = false;
-            lastPhaseFireAt = sessionSeconds;
-            fire(liveK());
+        float k = Math.min(1.9f, heightK);
+        if (lastKr > 0f) {
+            k *= Math.max(0.6f, Math.min(1.6f, lastKr));
         }
-        lastPhase = ph;
+        return Math.max(0.4f, Math.min(2.0f, k));
     }
 
     /**
@@ -949,10 +1007,12 @@ final class StarshipGame extends GameView {
      * arrive at the NEXT catch, so the shot would show the previous stroke. Instead: the paddle's speed
      * at mid-drive against its own running mean, cubed (drag power goes as speed cubed), scaled by the
      * rower's session level - blended with the measured strokes so a noisy reading cannot run away.
+     * Also keeps {@link #kRate} and {@link #lastKr} for {@link #shotK()}.
      */
     private float liveK() {
         float k = strokesSeen > 0 && powerK > 0.3f ? Math.min(1.8f, powerK) : 1f;
         double rate = status != null ? status.meter.paddleRate : 0;
+        lastKr = 0f;
         if (rate > 5) {
             if (fireRateMean <= 0) {
                 fireRateMean = rate;
@@ -961,6 +1021,11 @@ final class StarshipGame extends GameView {
             float kr = (float) Math.max(0.4, Math.min(2.2, r * r * r));
             fireRateMean += (rate - fireRateMean) * 0.15;
             fireCount++;
+            if (kRate > 0) {
+                double q = rate / kRate;
+                lastKr = (float) Math.max(0.4, Math.min(2.2, q * q * q));
+            }
+            kRate = kRate <= 0 ? rate : kRate * 0.35 + rate * 0.65;
             if (fireCount > 3) {
                 k = 0.6f * kr * sessionK + 0.4f * k;
             }
@@ -969,6 +1034,11 @@ final class StarshipGame extends GameView {
     }
 
     private void fire(float k) {
+        if (BuildConfig.SCREENSHOT_UPLOAD) {
+            android.util.Log.d("WAKE-SHOT", "shot t " + Math.round(sessionSeconds * 10) / 10.0 + " k "
+                    + Math.round(k * 100) / 100.0 + " trough " + Math.round(trough * 100) / 100.0
+                    + " strokes " + strokesSeen + (sceneLive() ? "" : " (no scene)"));
+        }
         lastFireAt = sessionSeconds;
         lastFireK = k;
         if (sceneLive()) {

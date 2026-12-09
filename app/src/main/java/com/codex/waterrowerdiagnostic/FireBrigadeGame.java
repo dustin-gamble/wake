@@ -17,8 +17,9 @@ import android.graphics.RectF;
  * STARSHIP is fun because "it is fun to see it shooting". So this is built on STARSHIP's drive: every
  * drive fires one fat jet of water from the engine's cannon, half way through the pull, so the water
  * leaves while the rower is still pulling. {@link #liveK()} is STARSHIP's; {@link #stepDrive()} finds
- * the drive as a rise off the phase's low point instead of STARSHIP's fixed re-arm at 0.25, which a
- * 31 spm recovery never gets back down to (the demo surge fired 2 shots in 6 strokes; now 6).
+ * the drive as a rise off the phase's low point instead of the fixed re-arm at 0.25 STARSHIP had, which
+ * a 31 spm recovery never gets back down to (the demo surge fired 2 shots in 6 strokes; now 6).
+ * STARSHIP took this detector and {@link #shotK()} back in 3.35.1.
  *
  * <p><b>Power sets height.</b> That stroke's power over the rower's own typical ({@code k}) decides how
  * high the jet reaches: an easy stroke reaches the ground floor, a typical one about two thirds of
@@ -665,7 +666,7 @@ final class FireBrigadeGame extends GameView {
         if (!driving) {
             // Recovery: follow the phase down. A rise off the lowest point is the next drive, wherever
             // that low point was: at 31 spm the recovery is too short for the phase to get back near 0,
-            // so arming at a fixed low phase (STARSHIP's 0.25) skipped every surge stroke.
+            // so arming at a fixed low phase (STARSHIP's 0.25 before 3.35.1) skipped every surge stroke.
             if (ph < trough) {
                 trough = ph;
             }
