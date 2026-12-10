@@ -34,7 +34,8 @@ var Scene = (function () {
     // the planet's lava lights everything from below and behind it, warm and dim
     fill: new Float32Array(norm3([0.34, -0.7, 0.62])),
     fillCol: new Float32Array([0.26, 0.1, 0.045]),
-    amb: new Float32Array([0.06, 0.06, 0.1]),
+    // starlight and nebula glow: enough that a face turned from the sun still shows its plating
+    amb: new Float32Array([0.13, 0.13, 0.19]),
     rim: new Float32Array([0.16, 0.2, 0.42])
   };
 

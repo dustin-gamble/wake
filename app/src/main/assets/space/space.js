@@ -177,8 +177,9 @@ function reportPerf() {
 
 var cam = {
   x: 0, y: 0, z: 0, ox: 0, oy: CAM_UP, oz: -CAM_BACK,
-  F: [0, 0, 1], U: [0, 1, 0], R: [-1, 0, 0], up: [0, 1, 0], aim: [0, 0, 1],
-  fov: BASE_FOV * Math.PI / 180, shake: 0, kick: 0, vx: 0, vy: 0, vz: 0, px: 0, py: 0, pz: 0
+  // F the framed view direction (eased); V the drawn one (F plus shake)
+  F: [0, 0, 1], V: [0, 0, 1], U: [0, 1, 0], R: [-1, 0, 0], up: [0, 1, 0], aim: [0, 0, 1],
+  fov: BASE_FOV * Math.PI / 180, shake: 0, kick: 0, recoil: 0, vx: 0, vy: 0, vz: 0, px: 0, py: 0, pz: 0
 };
 
 function norm(v) {
@@ -189,14 +190,122 @@ function norm(v) {
   return v;
 }
 
+// Framing: the target in the upper middle, our fighter in the lower third, at any range. The camera
+// height is solved each frame for the angle that puts them that far apart on screen, then the view
+// is aimed between them. (A fixed height let a close target sit on the canopy.)
+var FRAME_TY = 0.27;        // the target's screen height, NDC (+ up)
+var FRAME_FY = -0.36;       // our fighter's centre (its tail and engines hang lower)
+var camH = CAM_UP;
+var frameP = [0, 0, 0];
+var frameR = [0, 0, 150];   // the framed point relative to our fighter (eased in that frame, not the world's)
+var camTY = FRAME_TY;       // the target's screen height after the safe-area rule
+var camBack = CAM_BACK;     // how far behind the fighter, pulled back when a close target is big
+var hudTop = 100;           // CSS px: the lowest bottom edge of the top HUD panels
+var FIGHTER_UP = 3.5;       // metres of our fighter (nose, guns) above its centre, as the camera sees it
+var camUpRef = [0, 1, 0];
+var camWantF = [0, 0, 1];
+var vT = [0, 0, 0];
+var vF = [0, 0, 0];
+
+/** The target bracket's radius as a share of the ship's bounding sphere. The gunship is long and
+ * seen mostly end-on, so its sphere is far bigger than its outline. */
+function bracketK(kind) {
+  return kind === 'gunship' ? 0.55 : 0.8;
+}
+
+function sepAt(H, B, d, y) {
+  return Math.atan2(H, B) + Math.atan2(y - H, d + B);
+}
+
+/** The height above the fighter that sets the angle between it and a point d ahead, y up, to `want`. */
+function solveCamH(B, d, y, want) {
+  var lo = 1.5;
+  var hi = 30;
+  if (sepAt(lo, B, d, y) >= want) {
+    return lo;
+  }
+  if (sepAt(hi, B, d, y) <= want) {
+    return hi;
+  }
+  for (var i = 0; i < 14; i++) {
+    var mid = (lo + hi) * 0.5;
+    if (sepAt(mid, B, d, y) < want) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return (lo + hi) * 0.5;
+}
+
 function stepCamera(dt) {
   var P = Game.player;
+  var back = CAM_BACK + Math.min(5, P.v / 50);
+  // up: half the fighter's bank, half the world's
+  camUpRef[0] = 0.45 * P.U[0];
+  camUpRef[1] = 0.55 + 0.45 * P.U[1];
+  camUpRef[2] = 0.45 * P.U[2];
+  norm(camUpRef);
+  // what to frame with the fighter: the target if it is ahead, else a point 150 m out
+  var tg = Game.hud.target;
+  var useT = false;
+  if (tg) {
+    var ad = (tg.pos[0] - P.pos[0]) * P.F[0] + (tg.pos[1] - P.pos[1]) * P.F[1] + (tg.pos[2] - P.pos[2]) * P.F[2];
+    useT = ad > 25;
+  }
+  var kf = 1 - Math.exp(-dt * 3);
+  var gx = useT ? tg.pos[0] - P.pos[0] : P.F[0] * 150;
+  var gy = useT ? tg.pos[1] - P.pos[1] : P.F[1] * 150;
+  var gz = useT ? tg.pos[2] - P.pos[2] : P.F[2] * 150;
+  if (frames < 2) {
+    kf = 1;
+  }
+  // Eased so a new target swings into place rather than jumping - and eased RELATIVE to our
+  // fighter: eased in the world, at 150 m/s it trailed 50 m behind the target, so at close range
+  // the camera framed a point beside the fighter, climbed to separate them, and the real target
+  // rode up under the top HUD.
+  frameR[0] += (gx - frameR[0]) * kf;
+  frameR[1] += (gy - frameR[1]) * kf;
+  frameR[2] += (gz - frameR[2]) * kf;
+  frameP[0] = P.pos[0] + frameR[0];
+  frameP[1] = P.pos[1] + frameR[1];
+  frameP[2] = P.pos[2] + frameR[2];
+  var rx = frameR[0];
+  var ry = frameR[1];
+  var rz = frameR[2];
+  var dAl = Math.max(30, rx * P.F[0] + ry * P.F[1] + rz * P.F[2]);
+  var yUp = rx * camUpRef[0] + ry * camUpRef[1] + rz * camUpRef[2];
+  var tanH = Math.tan(cam.fov / 2);
+  // The whole bracket stays in the safe area: below the top HUD and above our fighter. A big close
+  // target is framed lower first, then the camera backs off until it fits; it never climbs.
+  var tyW = FRAME_TY;
+  var bkW = back;
+  if (useT) {
+    var rb = Ships.get(tg.kind).radius * bracketK(tg.kind);
+    var dist = Math.sqrt(rx * rx + ry * ry + rz * rz);
+    var safe = 1 - 2 * (hudTop + 16) / cssH;
+    for (var it = 0; it < 12; it++) {
+      var rN = rb / ((dist + bkW) * tanH);
+      var fTop = FRAME_FY + FIGHTER_UP / (Math.sqrt(bkW * bkW + camH * camH) * tanH) + 0.05;
+      tyW = Math.min(FRAME_TY, safe - rN);
+      if (tyW - rN >= fTop) {
+        break;
+      }
+      bkW += 4;
+    }
+  }
+  var kb = frames < 2 ? 1 : 1 - Math.exp(-dt * 3);
+  camTY += (tyW - camTY) * kb;
+  camBack += (bkW - camBack) * kb;
+  back = camBack;
+  var want = Math.atan(camTY * tanH) + Math.atan(-FRAME_FY * tanH);
+  var hWant = solveCamH(back, dAl, yUp, want);
+  camH += (hWant - camH) * (1 - Math.exp(-dt * 2.5));
   // Behind and above the fighter, held in its frame so 150 m/s never drags the camera back; the
   // offset itself eases, so the fighter swings across the screen as it turns.
-  var back = CAM_BACK + Math.min(5, P.v / 50);
-  var tx = -P.F[0] * back + P.U[0] * CAM_UP;
-  var ty = -P.F[1] * back + P.U[1] * CAM_UP;
-  var tz = -P.F[2] * back + P.U[2] * CAM_UP;
+  var tx = -P.F[0] * back + camUpRef[0] * camH;
+  var ty = -P.F[1] * back + camUpRef[1] * camH;
+  var tz = -P.F[2] * back + camUpRef[2] * camH;
   var k = 1 - Math.exp(-dt * 4.5);
   cam.ox += (tx - cam.ox) * k;
   cam.oy += (ty - cam.oy) * k;
@@ -212,54 +321,58 @@ function stepCamera(dt) {
     cam.vy = (cam.y - cam.py) / dt;
     cam.vz = (cam.z - cam.pz) / dt;
   }
-  // Aim: ahead of the fighter, drawn toward the target so it stays on screen.
-  var ax = P.F[0];
-  var ay = P.F[1];
-  var az = P.F[2];
-  var tg = Game.hud.target;
-  if (tg) {
-    var dx = tg.pos[0] - cam.x;
-    var dy = tg.pos[1] - cam.y;
-    var dz = tg.pos[2] - cam.z;
-    var dl = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
-    var ahead = (dx * P.F[0] + dy * P.F[1] + dz * P.F[2]) / dl;
-    var w = ahead > 0.2 ? 0.3 : 0;
-    ax += (dx / dl - ax) * w;
-    ay += (dy / dl - ay) * w;
-    az += (dz / dl - az) * w;
-  }
-  var ka = 1 - Math.exp(-dt * 3.5);
-  cam.aim[0] += (ax - cam.aim[0]) * ka;
-  cam.aim[1] += (ay - cam.aim[1]) * ka;
-  cam.aim[2] += (az - cam.aim[2]) * ka;
-  norm(cam.aim);
-  // Look at a point 60 m out along the aim from the fighter.
-  var lx = P.pos[0] + cam.aim[0] * 60 - cam.x;
-  var ly = P.pos[1] + cam.aim[1] * 60 - cam.y;
-  var lz = P.pos[2] + cam.aim[2] * 60 - cam.z;
-  cam.F[0] = lx;
-  cam.F[1] = ly;
-  cam.F[2] = lz;
+  // Aim between the two, tilted so their midpoint lands half way between their screen places.
+  vT[0] = frameP[0] - cam.x;
+  vT[1] = frameP[1] - cam.y;
+  vT[2] = frameP[2] - cam.z;
+  vF[0] = P.pos[0] - cam.x;
+  vF[1] = P.pos[1] - cam.y;
+  vF[2] = P.pos[2] - cam.z;
+  norm(vT);
+  norm(vF);
+  var mx = vT[0] + vF[0];
+  var my = vT[1] + vF[1];
+  var mz = vT[2] + vF[2];
+  var ml = Math.sqrt(mx * mx + my * my + mz * mz) || 1;
+  mx /= ml;
+  my /= ml;
+  mz /= ml;
+  var tilt = Math.atan(-(camTY + FRAME_FY) * 0.5 * tanH) + cam.recoil * 0.018;
+  var ud = camUpRef[0] * mx + camUpRef[1] * my + camUpRef[2] * mz;
+  var px = camUpRef[0] - mx * ud;
+  var py = camUpRef[1] - my * ud;
+  var pz = camUpRef[2] - mz * ud;
+  var pl = Math.sqrt(px * px + py * py + pz * pz) || 1;
+  var ct = Math.cos(tilt);
+  var st = Math.sin(tilt) / pl;
+  camWantF[0] = mx * ct + px * st;
+  camWantF[1] = my * ct + py * st;
+  camWantF[2] = mz * ct + pz * st;
+  var ka = frames < 2 ? 1 : 1 - Math.exp(-dt * 6);
+  cam.F[0] += (camWantF[0] - cam.F[0]) * ka;
+  cam.F[1] += (camWantF[1] - cam.F[1]) * ka;
+  cam.F[2] += (camWantF[2] - cam.F[2]) * ka;
   norm(cam.F);
+  cam.recoil = Math.max(0, cam.recoil - dt * 6);
   // Shake turns the view (it moves the whole world, not just the ship).
+  cam.V[0] = cam.F[0];
+  cam.V[1] = cam.F[1];
+  cam.V[2] = cam.F[2];
   if (cam.shake > 0.001) {
     var s = cam.shake * 0.012;
-    cam.F[0] += (Math.sin(T * 61) + Math.sin(T * 37)) * s;
-    cam.F[1] += (Math.sin(T * 53 + 1) + Math.sin(T * 29)) * s;
-    cam.F[2] += Math.sin(T * 47 + 2) * s;
-    norm(cam.F);
+    cam.V[0] += (Math.sin(T * 61) + Math.sin(T * 37)) * s;
+    cam.V[1] += (Math.sin(T * 53 + 1) + Math.sin(T * 29)) * s;
+    cam.V[2] += Math.sin(T * 47 + 2) * s;
+    norm(cam.V);
     cam.shake = Math.max(0, cam.shake - dt * 2.4);
   }
   // Up leans with the fighter's bank, about half as much.
-  var ux = 0.45 * P.U[0];
-  var uy = 0.55 + 0.45 * P.U[1];
-  var uz = 0.45 * P.U[2];
   var ku = 1 - Math.exp(-dt * 3);
-  cam.up[0] += (ux - cam.up[0]) * ku;
-  cam.up[1] += (uy - cam.up[1]) * ku;
-  cam.up[2] += (uz - cam.up[2]) * ku;
-  // Camera right and up for billboards: right = F x up, up = right x F.
-  var F = cam.F;
+  cam.up[0] += (camUpRef[0] - cam.up[0]) * ku;
+  cam.up[1] += (camUpRef[1] - cam.up[1]) * ku;
+  cam.up[2] += (camUpRef[2] - cam.up[2]) * ku;
+  // Camera right and up for billboards: right = V x up, up = right x V.
+  var F = cam.V;
   var u = cam.up;
   var rx = F[1] * u[2] - F[2] * u[1];
   var ry = F[2] * u[0] - F[0] * u[2];
@@ -271,7 +384,7 @@ function stepCamera(dt) {
   cam.U[0] = cam.R[1] * F[2] - cam.R[2] * F[1];
   cam.U[1] = cam.R[2] * F[0] - cam.R[0] * F[2];
   cam.U[2] = cam.R[0] * F[1] - cam.R[1] * F[0];
-  // Field of view opens with speed, and kicks on a heavy shot.
+  // Field of view opens with speed, and kicks on every shot (harder on a heavy one).
   var fov = BASE_FOV + Math.min(9, P.v / 22) + cam.kick * 2.2;
   cam.kick = Math.max(0, cam.kick - dt * 4);
   cam.fov += (fov * Math.PI / 180 - cam.fov) * (1 - Math.exp(-dt * 3));
@@ -459,7 +572,32 @@ function stepParticles(dt) {
 }
 
 /** Particles into the effect buffer. Pass 0 writes the over-blended kinds, pass 1 the additive. */
+/* Big soft puffs (smoke, fire) are capped on screen and fade near the camera and the frame's edge:
+ * as the camera turned away from a kill, one puff swelled into a flat orange slab across the edge. */
+var puffK = 1;      // set by limitPuff: scale for the size
+var puffA = 1;      // and for the alpha
+
+function limitPuff(x, y, z, s, capPx, tanH, aspect) {
+  var V = cam.V;
+  var zc = x * V[0] + y * V[1] + z * V[2];
+  if (zc < 2) {
+    puffA = 0;
+    return;
+  }
+  var px = s * pxk / zc;
+  puffK = px > capPx ? capPx / px : 1;
+  puffA = Math.max(0, Math.min(1, (zc - 6) / 40));
+  var nx = Math.abs(x * cam.R[0] + y * cam.R[1] + z * cam.R[2]) / (zc * tanH * aspect);
+  var ny = Math.abs(x * cam.U[0] + y * cam.U[1] + z * cam.U[2]) / (zc * tanH);
+  var edge = Math.max(nx, ny);
+  if (edge > 0.7) {
+    puffA *= Math.max(0, Math.min(1, (1.05 - edge) / 0.35));
+  }
+}
+
 function drawParticles(pass) {
+  var tanH = Math.tan(cam.fov / 2);
+  var aspect = cssW / cssH;
   for (var i = 0; i < PMAX; i++) {
     if (!pOn[i]) {
       continue;
@@ -485,16 +623,17 @@ function drawParticles(pass) {
       var g = 90 + 165 * heat * heat;
       var b = 30 + 200 * heat * heat * heat;
       a *= heat * (0.6 + 0.4 * heat);
-      sprite(x, y, z, s, pRot[i], C.FIRE, r, g, b, a, 0);
+      limitPuff(x, y, z, s, 130, tanH, aspect);
+      if (puffA > 0.01) {
+        sprite(x, y, z, s * puffK, pRot[i], C.FIRE, r, g, b, a * puffA, 0);
+      }
     } else if (k === K_SMOKE) {
       var fin = u < 0.12 ? u / 0.12 : 1;
       a *= fin * (1 - u);
-      // smoke right at the camera would be a screen-filling grey slab: fade it out there
-      var dd = x * x + y * y + z * z;
-      if (dd < 400) {
-        a *= dd / 400;
+      limitPuff(x, y, z, s, 150, tanH, aspect);
+      if (puffA > 0.01) {
+        sprite(x, y, z, s * puffK, pRot[i], C.SMOKE, pR[i], pG[i], pB[i], a * puffA, 1);
       }
-      sprite(x, y, z, s, pRot[i], C.SMOKE, pR[i], pG[i], pB[i], a, 1);
     } else if (k === K_SPARK) {
       a *= 1 - u;
       var vx = pVX[i];
@@ -651,7 +790,9 @@ var MAXF = Game.foes.length;
 var foeVel = new Float32Array(MAXF * 3);
 var foePrev = new Float32Array(MAXF * 3);
 var foeSeen = new Uint8Array(MAXF);
-var TRN = 14;
+var TRN = 10;
+var TRAIL_DT = 0.045;
+var TRAIL_DRIFT = 40;       // m/s the contrail streams back from its ship
 var trail = new Float32Array(MAXF * TRN * 3);
 var trailN = new Uint8Array(MAXF);
 var trailHead = new Uint8Array(MAXF);
@@ -671,7 +812,7 @@ function trackShips(dt) {
   pPrev[1] = P.pos[1];
   pPrev[2] = P.pos[2];
   trailClock += dt;
-  var rec = trailClock > 0.045;
+  var rec = trailClock > TRAIL_DT;
   if (rec) {
     trailClock = 0;
   }
@@ -697,14 +838,16 @@ function trackShips(dt) {
     foePrev[o + 1] = f.pos[1];
     foePrev[o + 2] = f.pos[2];
     if (rec && f.kind === 'raider') {
-      // the engine's position, behind the ship
+      // The engine's position, kept relative to OUR fighter: both fly at ~150 m/s, so a trail of
+      // world positions is a 90 m beam that reaches past the camera. Relative positions keep only
+      // the weave, and the trail streams back from the ship at TRAIL_DRIFT.
       var h = (trailHead[i] + 1) % TRN;
       trailHead[i] = h;
       var t = (i * TRN + h) * 3;
       var ez = Ships.get(f.kind).engines[0].p[2];
-      trail[t] = f.pos[0] + f.F[0] * ez;
-      trail[t + 1] = f.pos[1] + f.F[1] * ez;
-      trail[t + 2] = f.pos[2] + f.F[2] * ez;
+      trail[t] = f.pos[0] + f.F[0] * ez - P.pos[0];
+      trail[t + 1] = f.pos[1] + f.F[1] * ez - P.pos[1];
+      trail[t + 2] = f.pos[2] + f.F[2] * ez - P.pos[2];
       if (trailN[i] < TRN) {
         trailN[i]++;
       }
@@ -729,8 +872,8 @@ function trackShips(dt) {
 
 /* ---------------- game events -> effects, HUD, records ---------------- */
 
-var banner = { until: 0, el: null, bad: false };
-var say = { until: 0 };
+var banner = { until: 0, el: null, bad: false, box: [0, 0, 0, 0] };
+var say = { until: 0, box: [0, 0, 0, 0] };
 
 function drainEvents() {
   var e = Game.nextEvent();
@@ -754,6 +897,10 @@ function velOf(ref, out) {
 }
 
 var ev3 = [0, 0, 0];
+var CRIT_K = 1.6;
+var TIER_WORD = ['GRAZE', 'HIT', 'HEAVY', 'CRIT'];
+var TIER_CLS = ['graze', 'hit', 'heavy', 'crit'];
+var TIER_COL = [[150, 190, 230], [120, 235, 255], [255, 196, 70], [255, 90, 200]];
 
 function handle(e) {
   var P = Game.player;
@@ -779,7 +926,7 @@ function handle(e) {
         } catch (x) { /* records are best-effort */ }
       }
       v = velOf(e.ref, ev3);
-      callout(e.b > 1 ? 'KILL  x' + e.b : 'KILL', 'kill', e.x, e.y, e.z, v[0], v[1], v[2], 1.4);
+      callout(e.b > 1 ? 'KILL x' + e.b : 'KILL', 'kill', e.x, e.y, e.z, v[0], v[1], v[2], 1.4);
       cam.shake = Math.min(1.2, cam.shake + 0.35);
       break;
     case 'boom':
@@ -790,13 +937,28 @@ function handle(e) {
       }
       break;
     case 'muzzle':
-      cam.kick = e.b > 0 ? 1 : 0.35;
+      // one per wing gun: a star flash at each, one light and one kick for the pair
+      cam.kick = Math.max(cam.kick, e.b > 0 ? 1.7 : 0.75);
+      cam.recoil = e.b > 0 ? 1 : 0.6;
+      cam.shake = Math.min(1.2, cam.shake + (e.b > 0 ? 0.22 : 0.08));
       fireFlash = 1;
       fireHeavy = e.b > 0;
-      flashLight(e.x, e.y, e.z, pVel[0], pVel[1], pVel[2], 18, e.b > 0 ? 2.4 : 0.8, e.b > 0 ? 1.8 : 1.8, e.b > 0 ? 0.8 : 2.4,
-        0.16);
-      emitP(K_GLOW, C.CORE, e.x, e.y, e.z, pVel[0], pVel[1], pVel[2], 0.12, e.b > 0 ? 3.2 : 2.2, e.b > 0 ? 5 : 3.4,
-        e.b > 0 ? 255 : 170, e.b > 0 ? 230 : 240, e.b > 0 ? 160 : 255, 255, 0);
+      if (e.a === 0) {
+        flashLight(e.x, e.y, e.z, pVel[0], pVel[1], pVel[2], 22, e.b > 0 ? 2.6 : 0.9, e.b > 0 ? 1.8 : 2.0,
+          e.b > 0 ? 0.7 : 2.6, 0.16);
+      }
+      emitP(K_GLOW, C.CORE, e.x, e.y, e.z, pVel[0], pVel[1], pVel[2], 0.12, e.b > 0 ? 3.6 : 2.6, e.b > 0 ? 6 : 4.2,
+        e.b > 0 ? 255 : 190, e.b > 0 ? 220 : 245, e.b > 0 ? 140 : 255, 255, 0);
+      emitP(K_GLOW, C.FLARE, e.x, e.y, e.z, pVel[0], pVel[1], pVel[2], 0.1, e.b > 0 ? 7 : 5, e.b > 0 ? 11 : 7.5,
+        e.b > 0 ? 255 : 120, e.b > 0 ? 190 : 225, e.b > 0 ? 90 : 255, 230, 0);
+      break;
+    case 'spark':
+      // the twin bolt landing beside the scoring one: light only
+      v = velOf(e.ref, ev3);
+      sparks(e.x, e.y, e.z, v[0], v[1], v[2], e.a > 0 ? 8 : 5, e.a > 0 ? 90 : 60, 255, e.b > 0 ? 110 : 230,
+        e.b > 0 ? 170 : 200);
+      emitP(K_GLOW, C.CORE, e.x, e.y, e.z, v[0], v[1], v[2], 0.16, e.a > 0 ? 5 : 3, e.a > 0 ? 11 : 7,
+        e.a > 0 ? 255 : 200, e.a > 0 ? 210 : 240, e.a > 0 ? 130 : 255, 230, 0);
       break;
     case 'foeMuzzle':
       v = velOf(e.ref, ev3);
@@ -804,14 +966,19 @@ function handle(e) {
         255, 0);
       break;
     case 'hit':
+      // e.b is the shot's k: the word and colour say how hard it was, never the number
       v = velOf(e.ref, ev3);
-      sparks(e.x, e.y, e.z, v[0], v[1], v[2], e.a > 0 ? 22 : 12, e.a > 0 ? 110 : 70, 255, e.a > 0 ? 210 : 235,
-        e.a > 0 ? 120 : 200);
-      emitP(K_GLOW, C.CORE, e.x, e.y, e.z, v[0], v[1], v[2], 0.22, e.a > 0 ? 6 : 3.5, e.a > 0 ? 14 : 8,
-        e.a > 0 ? 255 : 190, e.a > 0 ? 220 : 240, e.a > 0 ? 150 : 255, 255, 0);
-      flashLight(e.x, e.y, e.z, v[0], v[1], v[2], 40, 1.6, 1.4, 1.2, 0.25);
-      callout(e.a > 0 ? 'HEAVY  ' + Game.input.k.toFixed(1) + 'x' : 'HIT  ' + Game.input.k.toFixed(1) + 'x',
-        e.a > 0 ? 'heavy' : 'hit', e.x, e.y, e.z, v[0], v[1], v[2], 1.0);
+      var tier = e.b >= CRIT_K ? 3 : (e.a > 0 ? 2 : (e.b >= 0.8 ? 1 : 0));
+      var tc = TIER_COL[tier];
+      sparks(e.x, e.y, e.z, v[0], v[1], v[2], 10 + tier * 7, 60 + tier * 25, tc[0], tc[1], tc[2]);
+      emitP(K_GLOW, C.CORE, e.x, e.y, e.z, v[0], v[1], v[2], 0.22, 4 + tier * 1.6, 10 + tier * 4, 255,
+        (255 + tc[1]) >> 1, (255 + tc[2]) >> 1, 255, 0);
+      emitP(K_RING, C.RING, e.x, e.y, e.z, v[0], v[1], v[2], 0.3, 2, 12 + tier * 6, tc[0], tc[1], tc[2], 220, 0);
+      flashLight(e.x, e.y, e.z, v[0], v[1], v[2], 45 + tier * 12, 1.4 + tier * 0.3, 1.2 + tier * 0.1, 1.1, 0.25);
+      // the killing shot says KILL instead
+      if (!(e.ref && e.ref.hp <= 0)) {
+        callout(TIER_WORD[tier], TIER_CLS[tier], e.x, e.y, e.z, v[0], v[1], v[2], 0.95);
+      }
       break;
     case 'deflect':
       v = velOf(e.ref, ev3);
@@ -829,6 +996,9 @@ function handle(e) {
       }
       break;
     case 'ouch':
+      // the shield takes it: a ring of light where it struck, on top of the bubble's ripple
+      emitP(K_RING, C.RING, e.x, e.y, e.z, pVel[0], pVel[1], pVel[2], 0.35, 1.5, 9, e.a > 0 ? 255 : 110,
+        e.a > 0 ? 120 : 210, e.a > 0 ? 70 : 255, 230, 0);
       cam.shake = Math.min(1.4, cam.shake + (e.a > 0 ? 0.9 : 0.45));
       sparks(e.x, e.y, e.z, pVel[0], pVel[1], pVel[2], e.a > 0 ? 14 : 8, 40, e.a > 0 ? 255 : 120,
         e.a > 0 ? 160 : 210, e.a > 0 ? 80 : 255);
@@ -935,6 +1105,13 @@ function drawShips() {
       continue;
     }
     var m = Ships.get(f.kind);
+    // a ship right on the camera (a pass gone close) is a flat slab across a corner: skip it
+    var cdx = f.pos[0] - cam.x;
+    var cdy = f.pos[1] - cam.y;
+    var cdz = f.pos[2] - cam.z;
+    if (cdx * cdx + cdy * cdy + cdz * cdz < m.radius * m.radius * 1.4) {
+      continue;
+    }
     var fl = f.flash * 0.7;
     var fe = f.kind === 'gunship' ? 1.1 : 1.0 + 0.25 * Math.sin(T * 9 + i);
     var dying = f.dying > 0 && f.kind === 'gunship' ? 0.35 + 0.35 * Math.sin(T * 30) : 0;
@@ -1019,7 +1196,8 @@ function drawShields() {
     if (!pr) {
       pr = beginShields(hc);
     }
-    drawShield(pr, P.pos[0], P.pos[1], P.pos[2], P.L, P.U, P.F, Ships.get('player').shield, 0,
+    // the whole bubble flickers on for a moment as the ripple runs out from the hit
+    drawShield(pr, P.pos[0], P.pos[1], P.pos[2], P.L, P.U, P.F, Ships.get('player').shield, P.flash * 0.3,
       P.down ? 1.0 : 0.35, P.down ? 0.45 : 0.8, P.down ? 0.2 : 1.0);
   }
   if (pr) {
@@ -1121,9 +1299,9 @@ function drawSun() {
   var GA = [60, 45, 34, 26];
   for (var g = 0; g < 4; g++) {
     var k = GH[g];
-    var dx = cam.F[0] + cam.R[0] * nx * k * tx + cam.U[0] * ny * k * ty;
-    var dy = cam.F[1] + cam.R[1] * nx * k * tx + cam.U[1] * ny * k * ty;
-    var dz = cam.F[2] + cam.R[2] * nx * k * tx + cam.U[2] * ny * k * ty;
+    var dx = cam.V[0] + cam.R[0] * nx * k * tx + cam.U[0] * ny * k * ty;
+    var dy = cam.V[1] + cam.R[1] * nx * k * tx + cam.U[1] * ny * k * ty;
+    var dz = cam.V[2] + cam.R[2] * nx * k * tx + cam.U[2] * ny * k * ty;
     var dl = Math.sqrt(dx * dx + dy * dy + dz * dz);
     var r = 3 / dl;
     sprite(dx * r, dy * r, dz * r, GS[g] * 3, 0, C.GHOST, g % 2 ? 140 : 255, g % 2 ? 220 : 170, g % 2 ? 255 : 110,
@@ -1141,14 +1319,22 @@ function engineWorld(o, e, out) {
 }
 
 /** An engine: hot core, halo, and a plume back along the ship's axis. */
-function drawEngine(o, e, thrust, plume) {
+/** An engine's glow and plume. minPx: the core's radius never drops below this many CSS pixels. */
+function drawEngine(o, e, thrust, plume, minPx) {
   engineWorld(o, e.p, engW);
   var x = engW[0] - cam.x;
   var y = engW[1] - cam.y;
   var z = engW[2] - cam.z;
   var c = e.col;
   var r = e.r;
+  if (minPx > 0) {
+    r = Math.max(r, minPx * Math.sqrt(x * x + y * y + z * z) / pxk);
+  }
   var th = Math.min(1.4, thrust);
+  if (minPx > 0) {
+    drawFoeEngine(o, x, y, z, r, c, th, plume);
+    return;
+  }
   // a white-hot core tinted toward the exhaust colour, a coloured halo, and the plume
   sprite(x, y, z, r * (0.5 + 0.25 * th), T * 3, C.CORE, 70 + c[0] * 0.72, 70 + c[1] * 0.72, 70 + c[2] * 0.72,
     130 + 60 * th, 0);
@@ -1158,7 +1344,36 @@ function drawEngine(o, e, thrust, plume) {
     c[0], c[1], c[2], 160 + 60 * th, 0, 0);
 }
 
-function drawLights(model, o, pos, minAng) {
+/**
+ * An enemy engine: a small white-yellow core, a hot orange body and a soft red falloff, all capped in
+ * screen pixels - up close a size in metres became a flat orange disc as big as the ship. The
+ * exhaust is short and flickers, and fades out when it points at the camera (a raider flying away
+ * from us), where it read as a beam fired straight at our fighter.
+ */
+function drawFoeEngine(o, x, y, z, r, c, th, plume) {
+  var d = Math.sqrt(x * x + y * y + z * z) || 1;
+  var mpp = d / pxk;                       // metres per CSS pixel at this distance
+  var fl = 0.86 + 0.08 * Math.sin(T * 41 + o.phase * 7) + 0.06 * Math.sin(T * 67 + o.phase * 3);
+  var rc = Math.min(r * (0.44 + 0.14 * th), 15 * mpp) * fl;
+  var rm = Math.min(r * (0.8 + 0.3 * th), 24 * mpp) * fl;
+  var rh = Math.min(r * (1.9 + 0.7 * th), 58 * mpp);
+  sprite(x, y, z, rh, 0, C.BLOB, c[0], c[1] * 0.55, c[2] * 0.5, (55 + 35 * th) * fl, 0);
+  sprite(x, y, z, rm, 0, C.BLOB, 255, 160 + c[1] * 0.2, 80, (105 + 45 * th) * fl, 0);
+  sprite(x, y, z, rc, T * 3, C.CORE, 255, 248, 225, 255, 0);
+  sprite(x, y, z, rc * 0.55, 0, C.BLOB, 255, 255, 240, 200, 0);
+  // the exhaust: how much it points back at the camera decides whether to draw it at all
+  var away = (o.F[0] * x + o.F[1] * y + o.F[2] * z) / d;
+  var show = Math.max(0, Math.min(1, (0.82 - away) / 0.3));
+  if (show > 0.02) {
+    var len = Math.min(r * plume * (1.6 + 2.2 * th), 60 * mpp) * fl;
+    var w = Math.min(r * (0.5 + 0.2 * th), 13 * mpp);
+    streak(x, y, z, x - o.F[0] * len, y - o.F[1] * len, z - o.F[2] * len, w, C.STREAK, true,
+      255, 120 + c[1] * 0.3, 60, (170 + 50 * th) * show * fl, 0, 0);
+  }
+}
+
+/** A model's lights. minPx: the core's radius never drops below this many CSS pixels. */
+function drawLights(model, o, pos, minPx) {
   var ls = model.lights;
   for (var i = 0; i < ls.length; i++) {
     var l = ls[i];
@@ -1187,7 +1402,7 @@ function drawLights(model, o, pos, minAng) {
     var y = wy - cam.y;
     var z = wz - cam.z;
     var d = Math.sqrt(x * x + y * y + z * z);
-    var s = Math.max(l.size, d * minAng);
+    var s = Math.max(l.size, d * minPx / pxk);
     sprite(x, y, z, s, 0, C.CORE, l.col[0], l.col[1], l.col[2], 255 * on, 0);
     sprite(x, y, z, s * 2.6, 0, C.BLOB, l.col[0], l.col[1], l.col[2], 70 * on, 0);
   }
@@ -1195,8 +1410,18 @@ function drawLights(model, o, pos, minAng) {
 
 var STATION_POS = [0, 0, 0];
 
+/** CSS pixels per metre at one metre: sizes with a pixel floor divide by this. */
+var pxk = 400;
+
+/**
+ * Bolts. From the chase camera a bolt flies almost straight away (ours) or straight at us (theirs),
+ * and a short streak foreshortens to a dot. So ours draw from the head back toward the wing gun that
+ * fired it - half the flight long - which keeps a diagonal line on screen for the whole 0.25-0.4 s,
+ * and every part has a minimum width in pixels.
+ */
 function drawBolts() {
   var B = Game.bolts;
+  var P = Game.player;
   for (var i = 0; i < B.length; i++) {
     var b = B[i];
     if (!b.on || b.t > b.T) {
@@ -1205,43 +1430,49 @@ function drawBolts() {
     var x = b.x - cam.x;
     var y = b.y - cam.y;
     var z = b.z - cam.z;
-    var len;
+    var d = Math.sqrt(x * x + y * y + z * z) || 1;
+    var minW = d / pxk;     // metres per pixel at the head
     var w;
-    var cr;
-    var cg;
-    var cb;
-    var gr;
-    var gg;
-    var gb;
-    // Long tracers: from the chase camera a bolt flies almost straight away, so a short one
-    // foreshortens to a dot. A long fading tail draws the line from the wing gun to the target.
+    var len;
+    var trav;
     if (b.mine) {
-      len = b.heavy ? 95 : 75;
-      w = b.heavy ? 1.6 : 1.0;
-      if (b.heavy) {
-        cr = 255; cg = 238; cb = 190; gr = 255; gg = 170; gb = 60;
-      } else {
-        cr = 200; cg = 248; cb = 255; gr = 40; gg = 200; gb = 255;
+      var heavy = b.heavy;
+      var crit = b.k >= CRIT_K;
+      // where the gun is now (the start rides with the ship), how far the bolt has come, the whole path
+      var nx = b.sx + P.F[0] * P.v * b.t;
+      var ny = b.sy + P.F[1] * P.v * b.t;
+      var nz = b.sz + P.F[2] * P.v * b.t;
+      trav = Math.sqrt((b.x - nx) * (b.x - nx) + (b.y - ny) * (b.y - ny) + (b.z - nz) * (b.z - nz));
+      var u = Math.max(0.05, b.t / b.T);
+      len = Math.min(trav, Math.max(10, 0.55 * trav / u));
+      w = Math.max(heavy ? 1.4 : 0.85, (heavy ? 3.2 : 2.2) * minW);
+      var tx = x - b.dx * len;
+      var ty = y - b.dy * len;
+      var tz = z - b.dz * len;
+      var cr = heavy ? 255 : 215;
+      var cg = heavy ? 236 : 250;
+      var cb = heavy ? 180 : 255;
+      var gr = crit ? 255 : (heavy ? 255 : 50);
+      var gg = crit ? 110 : (heavy ? 160 : 205);
+      var gb = crit ? 200 : (heavy ? 40 : 255);
+      streak(tx, ty, tz, x, y, z, w * 3.4, C.STREAK, false, gr, gg, gb, 0, 190, 0);
+      streak(tx, ty, tz, x, y, z, w, C.BOLT, false, cr, cg, cb, 50, 255, 0);
+      sprite(x, y, z, w * (heavy ? 9 : 7), 0, C.BLOB, gr, gg, gb, 190, 0);
+      sprite(x, y, z, w * (heavy ? 3.4 : 2.6), 0, C.CORE, cr, cg, cb, 255, 0);
+      if (heavy) {
+        sprite(x, y, z, w * 6, T * 4 + i, C.FLARE, gr, gg, gb, 200, 0);
       }
     } else {
-      len = b.heavy ? 40 : 30;
-      w = b.heavy ? 1.3 : 0.8;
-      cr = 255; cg = 170; cb = 150; gr = 255; gg = 50; gb = 30;
+      // theirs: a short hot slug coming at you, its head never smaller than a few pixels
+      w = Math.max(b.heavy ? 1.4 : 0.95, (b.heavy ? 4.4 : 3.6) * minW);
+      len = Math.min(b.heavy ? 18 : 12, 4 + b.t * 60);
+      streak(x - b.dx * len, y - b.dy * len, z - b.dz * len, x, y, z, w * 2.6, C.STREAK, false, 255, 50, 30, 0, 200, 0);
+      streak(x - b.dx * len * 0.7, y - b.dy * len * 0.7, z - b.dz * len * 0.7, x, y, z, w, C.BOLT, false, 255, 205, 170,
+        60, 255, 0);
+      sprite(x, y, z, w * 8, 0, C.BLOB, 255, 60, 35, 210, 0);
+      sprite(x, y, z, w * 3.2, T * 5 + i, C.FLARE, 255, 150, 110, 240, 0);
+      sprite(x, y, z, w * 1.8, 0, C.CORE, 255, 225, 200, 255, 0);
     }
-    // never longer than the distance travelled, so it leaves the gun rather than appearing behind it
-    var trav = Math.sqrt((b.x - b.sx) * (b.x - b.sx) + (b.y - b.sy) * (b.y - b.sy) + (b.z - b.sz) * (b.z - b.sz));
-    if (b.mine) {
-      trav = Math.max(trav - Game.player.v * b.t, 2);
-    }
-    len = Math.min(len, Math.max(2, trav));
-    var tx = x - b.dx * len;
-    var ty = y - b.dy * len;
-    var tz = z - b.dz * len;
-    // a glow sheath, the hot core, and a bright head that stays readable as the bolt flies away
-    streak(tx, ty, tz, x, y, z, w * 3.2, C.STREAK, false, gr, gg, gb, 0, 170, 0);
-    streak(tx, ty, tz, x, y, z, w, C.BOLT, false, cr, cg, cb, 40, 255, 0);
-    sprite(x, y, z, w * 7, 0, C.BLOB, gr, gg, gb, 170, 0);
-    sprite(x, y, z, w * 2.4, 0, C.CORE, cr, cg, cb, 255, 0);
   }
 }
 
@@ -1254,9 +1485,10 @@ function drawShipFx() {
     thrust *= 0.5 + 0.5 * Math.abs(Math.sin(T * 17));
   }
   for (i = 0; i < pm.engines.length; i++) {
-    drawEngine(P, pm.engines[i], thrust, 1.0);
+    drawEngine(P, pm.engines[i], thrust, 1.0, 0);
   }
   drawLights(pm, P, null, 0);
+
   for (i = 0; i < MAXF; i++) {
     var f = Game.foes[i];
     if (!f.on) {
@@ -1270,23 +1502,45 @@ function drawShipFx() {
       continue;
     }
     var th = f.kind === 'gunship' ? 1.0 : 0.9 + 0.25 * Math.sin(T * 9 + i);
+    var raider = f.kind === 'raider';
+    // a raider never shrinks below a few pixels of engine and four red points
     for (var e = 0; e < m.engines.length; e++) {
-      drawEngine(f, m.engines[e], th, f.kind === 'gunship' ? 1.6 : 1.4);
+      drawEngine(f, m.engines[e], th, raider ? 1.4 : 1.6, raider ? 9 : 2);
     }
-    drawLights(m, f, null, 0.003);
-    // the engine trail: where the raider has been
-    var n = trailN[i];
-    if (n > 1 && f.kind === 'raider') {
+    drawLights(m, f, null, raider ? 5 : 2.5);
+    // the engine trail: where the raider has been, relative to us, streaming back
+    var n = Math.min(5, trailN[i]);
+    var tAway = (f.F[0] * fx + f.F[1] * fy + f.F[2] * fz) / (Math.sqrt(fx * fx + fy * fy + fz * fz) || 1);
+    var tShow = Math.max(0, Math.min(1, (0.8 - tAway) / 0.3)) * (0.8 + 0.2 * Math.sin(T * 53 + i * 2.1));
+    if (n > 1 && raider && tShow > 0.02) {
       var h = trailHead[i];
       var base = i * TRN;
       var c = m.engines[0].col;
+      var tw = m.engines[0].r;
+      var bx = P.pos[0] - cam.x;
+      var by = P.pos[1] - cam.y;
+      var bz = P.pos[2] - cam.z;
+      var dr = TRAIL_DRIFT * TRAIL_DT;
       for (var k = 0; k < n - 1; k++) {
         var a0 = ((h - k + TRN) % TRN + base) * 3;
         var a1 = ((h - k - 1 + TRN) % TRN + base) * 3;
-        var al0 = 170 * (1 - k / (n - 1));
-        var al1 = 170 * (1 - (k + 1) / (n - 1));
-        streak(trail[a0] - cam.x, trail[a0 + 1] - cam.y, trail[a0 + 2] - cam.z, trail[a1] - cam.x, trail[a1 + 1] - cam.y,
-          trail[a1 + 2] - cam.z, 1.1 + k * 0.2, C.TRAIL, false, c[0], c[1] * 0.8, c[2] * 0.7, al0, al1, 0);
+        var s0 = dr * k;
+        var s1 = dr * (k + 1);
+        var x0 = bx + trail[a0] - f.F[0] * s0;
+        var y0 = by + trail[a0 + 1] - f.F[1] * s0;
+        var z0 = bz + trail[a0 + 2] - f.F[2] * s0;
+        var x1 = bx + trail[a1] - f.F[0] * s1;
+        var y1 = by + trail[a1 + 1] - f.F[1] * s1;
+        var z1 = bz + trail[a1 + 2] - f.F[2] * s1;
+        // never across the camera: stop the trail short of it
+        if (x1 * cam.V[0] + y1 * cam.V[1] + z1 * cam.V[2] < 30) {
+          break;
+        }
+        // exhaust, not a contrail: short, thinning fast, flickering
+        var q0 = 1 - k / (n - 1);
+        var q1 = 1 - (k + 1) / (n - 1);
+        streak(x0, y0, z0, x1, y1, z1, tw * (0.45 * q0 + 0.1), C.TRAIL, false, c[0], c[1] * 0.8, c[2] * 0.7,
+          150 * q0 * q0 * tShow, 150 * q1 * q1 * tShow, 0);
       }
     }
     // arriving from a warp: a streak of light that snaps into the ship
@@ -1298,7 +1552,7 @@ function drawShipFx() {
     }
   }
   var st = Ships.get('station');
-  drawLights(st, null, STATION_POS, 0.0035);
+  drawLights(st, null, STATION_POS, 2.4);
   for (i = 0; i < st.engines.length; i++) {
     var se = st.engines[i];
     var sx = se.p[0] - cam.x;
@@ -1344,6 +1598,7 @@ function drawFx(dt) {
 function render(dt) {
   fs.draws = 0;
   fs.tris = 0;
+  pxk = 0.5 * cssH / Math.tan(cam.fov / 2);
   var w = canvas.width;
   var h = canvas.height;
   gl.viewport(0, 0, w, h);
@@ -1351,8 +1606,8 @@ function render(dt) {
   gl.depthRange(0, 1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   var aspect = w / h;
-  R3.viewProj(vpFar, cam.fov, aspect, FAR_NEAR, FAR_FAR, cam.F, cam.up);
-  R3.viewProj(vpNear, cam.fov, aspect, NEAR, FAR, cam.F, cam.up);
+  R3.viewProj(vpFar, cam.fov, aspect, FAR_NEAR, FAR_FAR, cam.V, cam.up);
+  R3.viewProj(vpNear, cam.fov, aspect, NEAR, FAR, cam.V, cam.up);
   R3.frustum(planes, vpNear);
   Scene.drawFar(vpFar, T, quality.scale, fs);
   gl.depthRange(0, 0.7);
@@ -1390,14 +1645,6 @@ function setShow(e, on) {
   if (e.__s !== on) {
     e.__s = on;
     e.style.display = on ? 'block' : 'none';
-  }
-}
-
-function setOpacity(e, v) {
-  v = Math.round(v * 20) / 20;
-  if (e.__o !== v) {
-    e.__o = v;
-    e.style.opacity = String(v);
   }
 }
 
@@ -1455,7 +1702,9 @@ function initHud() {
     var d = document.createElement('div');
     d.className = 'call';
     host.appendChild(d);
-    calls.push({ el: d, on: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, life: 1, screen: false, cls: '' });
+    calls.push({ el: d, on: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, life: 1, screen: false, cls: '',
+      slot: -1, seq: 0, w: 120, h: 34, text: '', ax: 0, ay: 0, sx: 0, sy: 0, dx: 0, dy: 0, vis: false, placed: false,
+      fixed: false, shown: false });
   }
   H.pipEls = [];
   H.pipKey = '';
@@ -1476,16 +1725,262 @@ function callout(text, cls, x, y, z, vx, vy, vz, life) {
   c.vx = vx; c.vy = vy; c.vz = vz;
   c.age = 0;
   c.life = life;
+  c.slot = -1;
+  c.seq = ++callSeq;
   if (c.cls !== cls) {
     c.el.className = 'call ' + cls;
     c.cls = cls;
   }
   setText(c.el, text);
+  c.text = text;
+  c.shown = false;
+  // A word about a hit stays where the hit was on screen when it landed: anchored in the world it
+  // swings about with the camera, and the placement pass makes it hop from slot to slot.
+  c.fixed = false;
+  if (project(x, y, z)) {
+    c.fixed = true;
+    c.ax = pj[0];
+    c.ay = pj[1];
+  }
+  setShow(c.el, true);
+  // measured once, at its resting size (transforms do not change offset sizes)
+  c.w = c.el.offsetWidth || 120;
+  c.h = c.el.offsetHeight || 34;
 }
 
 function screenCallout(text, cls, life) {
+  // the same word twice is one callout popped again, not a stack of them
+  for (var i = 0; i < CALLS; i++) {
+    var o = calls[i];
+    if (o.on && o.screen && o.text === text) {
+      o.age = 0;
+      o.life = life;
+      return;
+    }
+  }
   callout(text, cls, 0, 0, 0, 0, 0, 0, life);
-  calls[(callNext + CALLS - 1) % CALLS].screen = true;
+  var c = calls[(callNext + CALLS - 1) % CALLS];
+  c.screen = true;
+  c.fixed = false;
+}
+
+/* Rectangles nothing may cover: the fighter, the target's bracket and label, the HUD panels. */
+var RMAX = 32;
+var rects = new Float32Array(RMAX * 4);
+var rectN = 0;
+var hudRects = new Float32Array(6 * 4);
+var hudRectN = 0;
+var hudRectsAt = -1;
+var fighterRect = [0, 0, 0, 0];
+var callSeq = 0;
+var order = [];
+// where a callout may sit, relative to its anchor (CSS px), in order of preference
+var SLOTS = [0, -58, 104, -44, -104, -44, 0, -112, 150, -98, -150, -98, 0, -166, 200, -150, -200, -150, 104, 30, -104, 30,
+  0, -230, 260, -200, -260, -200, 260, -60, -260, -60, 320, 20, -320, 20];
+
+function addRect(x0, y0, x1, y1) {
+  if (rectN >= RMAX) {
+    return;
+  }
+  var o = rectN * 4;
+  rects[o] = x0;
+  rects[o + 1] = y0;
+  rects[o + 2] = x1;
+  rects[o + 3] = y1;
+  rectN++;
+}
+
+function readHudRects() {
+  var ids = ['shieldBox', 'waveBox', 'scoreBox', 'gapBox', 'surgeBox', 'launch'];
+  hudRectN = 0;
+  var top = 0;
+  for (var j = 0; j < 3; j++) {
+    var b = H[ids[j]].getBoundingClientRect();
+    if (b.height > 0) {
+      top = Math.max(top, b.bottom);
+    }
+  }
+  if (top > 0) {
+    hudTop = top;
+  }
+  for (var i = 0; i < ids.length; i++) {
+    var e = H[ids[i]];
+    if (!e || e.__s === false) {
+      continue;
+    }
+    var r = e.getBoundingClientRect();
+    if (r.width < 1) {
+      continue;
+    }
+    var o = hudRectN * 4;
+    hudRects[o] = r.left - 6;
+    hudRects[o + 1] = r.top - 6;
+    hudRects[o + 2] = r.right + 6;
+    hudRects[o + 3] = r.bottom + 6;
+    hudRectN++;
+  }
+}
+
+function freeAt(x0, y0, x1, y1, upto) {
+  if (x0 < 8 || y0 < 8 || x1 > cssW - 8 || y1 > cssH - 8) {
+    return false;
+  }
+  for (var i = 0; i < upto; i++) {
+    var o = i * 4;
+    if (x0 < rects[o + 2] && x1 > rects[o] && y0 < rects[o + 3] && y1 > rects[o + 1]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Placed in two passes. First every callout that already has a slot keeps it if that slot is still
+ * clear of the fighter, the target's bracket and label, the HUD panels and the banners; then the
+ * rest, oldest first, take the first clear slot round their anchor. So a callout never hops
+ * because a newer one arrived, only when something it must not cover moves onto it.
+ */
+function placeCallouts(dt) {
+  var i;
+  var n;
+  var c;
+  order.length = 0;
+  for (i = 0; i < CALLS; i++) {
+    if (calls[i].on) {
+      order.push(calls[i]);
+    }
+  }
+  order.sort(bySeq);
+  for (i = 0; i < hudRectN && rectN < RMAX; i++) {
+    addRect(hudRects[i * 4], hudRects[i * 4 + 1], hudRects[i * 4 + 2], hudRects[i * 4 + 3]);
+  }
+  // banners win: a callout moves out of their way
+  if (T < banner.until) {
+    addRect(banner.box[0], banner.box[1], banner.box[2], banner.box[3]);
+  }
+  if (T < say.until) {
+    addRect(say.box[0], say.box[1], say.box[2], say.box[3]);
+  }
+  var fixed = rectN;
+  // age, move and anchor each one
+  for (n = 0; n < order.length; n++) {
+    c = order[n];
+    c.age += dt;
+    c.vis = false;
+    c.placed = false;
+    if (c.age >= c.life) {
+      c.on = false;
+      c.slot = -1;
+      continue;
+    }
+    if (c.screen) {
+      c.ax = retPos[0];
+      c.ay = retPos[1];
+    } else if (!c.fixed) {
+      c.x += c.vx * dt;
+      c.y += c.vy * dt;
+      c.z += c.vz * dt;
+      if (!project(c.x, c.y, c.z)) {
+        c.shown = false;
+        continue;
+      }
+      c.ax = pj[0];
+      c.ay = pj[1];
+    }
+    c.vis = true;
+  }
+  // pass 1: keep a slot that is still clear of the fixed rects and of the callouts kept before it
+  for (n = 0; n < order.length; n++) {
+    c = order[n];
+    if (c.vis && c.slot >= 0 && slotFree(c, c.slot, rectN)) {
+      takeSlot(c, c.slot);
+    }
+  }
+  // pass 2: everyone else, oldest first
+  for (n = 0; n < order.length; n++) {
+    c = order[n];
+    if (!c.vis || c.placed) {
+      continue;
+    }
+    c.slot = -1;
+    for (var k = 0; k < SLOTS.length / 2; k++) {
+      if (slotFree(c, k, rectN)) {
+        takeSlot(c, k);
+        break;
+      }
+    }
+  }
+  for (n = 0; n < order.length; n++) {
+    c = order[n];
+    if (!c.placed) {
+      // expired, behind the camera, or nowhere clear: hidden rather than drawn over something
+      setShow(c.el, false);
+      c.shown = false;
+      continue;
+    }
+    // pop in past full size, settle, then pop out: scale only, always opaque
+    var u = c.age / c.life;
+    var pop;
+    if (u < 0.1) {
+      pop = 0.35 + u / 0.1 * 0.95;
+    } else if (u < 0.2) {
+      pop = 1.3 - (u - 0.1) / 0.1 * 0.3;
+    } else if (u > 0.88) {
+      pop = Math.max(0.05, (1 - u) / 0.12);
+    } else {
+      pop = 1;
+    }
+    // a forced move slides rather than jumps
+    if (!c.shown) {
+      c.shown = true;
+      c.dx = c.sx;
+      c.dy = c.sy;
+    } else {
+      var ke = 1 - Math.exp(-dt * 22);
+      c.dx += (c.sx - c.dx) * ke;
+      c.dy += (c.sy - c.dy) * ke;
+    }
+    setShow(c.el, true);
+    setXform(c.el, c.dx, c.dy, ' translate(-50%,-50%) scale(' + pop.toFixed(2) + ')');
+  }
+  rectN = fixed;
+}
+
+function slotY(c, k) {
+  return c.ay + SLOTS[k * 2 + 1] - c.age / c.life * 26;
+}
+
+function slotFree(c, k, upto) {
+  var hw = c.w * 0.5 + 6;
+  var hh = c.h * 0.5 + 4;
+  var x = c.ax + SLOTS[k * 2];
+  var y = slotY(c, k);
+  return freeAt(x - hw, y - hh, x + hw, y + hh, upto);
+}
+
+function takeSlot(c, k) {
+  var hw = c.w * 0.5 + 6;
+  var hh = c.h * 0.5 + 4;
+  c.slot = k;
+  c.placed = true;
+  c.sx = c.ax + SLOTS[k * 2];
+  c.sy = slotY(c, k);
+  addRect(c.sx - hw, c.sy - hh, c.sx + hw, c.sy + hh);
+}
+
+function bySeq(a, b) {
+  return a.seq - b.seq;
+}
+
+function boxOf(wrap, e, out) {
+  // measured at full size: show it unscaled for the one layout read
+  setShow(wrap, true);
+  setXform(e, 0, 0, '');
+  var r = e.getBoundingClientRect();
+  out[0] = r.left - 8;
+  out[1] = r.top - 8;
+  out[2] = r.right + 8;
+  out[3] = r.bottom + 8;
 }
 
 function showBanner(text, secs, bad) {
@@ -1493,12 +1988,14 @@ function showBanner(text, secs, bad) {
   setCls(H.banner, 'bad', !!bad);
   banner.until = T + (secs || 2.5);
   banner.start = T;
+  boxOf(H.banner, H.bannerText, banner.box);
 }
 
 function showSay(text, secs) {
   setText(H.sayText, text);
   say.until = T + (secs || 3);
   say.start = T;
+  boxOf(H.say, H.sayText, say.box);
 }
 
 var retPos = [0, 0];
@@ -1528,6 +2025,22 @@ function stepHud(dt) {
   setCls(H.ret, 'heavy', fireFlash > 0.05 && fireHeavy);
   fireFlash = Math.max(0, fireFlash - dt * 3.5);
   shieldBurst = Math.max(0, shieldBurst - dt * 1.5);
+  // ---- our fighter's footprint on screen, which nothing may cover ----
+  rectN = 0;
+  if (project(P.pos[0], P.pos[1], P.pos[2])) {
+    var fw = 8.5 * pxk / pj[2];
+    var fh = 5 * pxk / pj[2];
+    fighterRect[0] = pj[0] - fw;
+    // seen from above and behind, the tail and engines hang below its centre
+    fighterRect[1] = pj[1] - fh * 0.9;
+    fighterRect[2] = pj[0] + fw;
+    fighterRect[3] = pj[1] + fh * 1.7;
+    addRect(fighterRect[0], fighterRect[1], fighterRect[2], fighterRect[3]);
+  }
+  if (hudRectsAt < 0 || T - hudRectsAt > 2) {
+    hudRectsAt = T;
+    readHudRects();
+  }
   // ---- target bracket ----
   var tg = h.target;
   var showB = false;
@@ -1539,13 +2052,32 @@ function stepHud(dt) {
     if (vis && pj[0] > margin && pj[0] < cssW - margin && pj[1] > margin && pj[1] < cssH - margin) {
       showB = true;
       var f = 1 / Math.tan(cam.fov / 2);
-      var rp = Math.max(26, Math.min(220, m.radius * 0.8 / pj[2] * f * cssH * 0.5));
+      // the gunship is long and seen mostly end-on, so its sphere is far bigger than its outline
+      var rp = Math.max(26, Math.min(220, m.radius * bracketK(tg.kind) / pj[2] * f * cssH * 0.5));
       setXform(H.brk, pj[0], pj[1]);
       setXform(H.cTL, -rp, -rp);
       setXform(H.cTR, rp, -rp);
       setXform(H.cBL, -rp, rp);
       setXform(H.cBR, rp, rp);
-      setXform(H.tLbl, 0, rp + 14);
+      // The label sits beside the bracket, never under it: under is where the bolts fly from our
+      // wings to the target, and where our fighter is. Right side, or left near the screen edge,
+      // or above if both sides would touch the fighter.
+      var lh = 62;
+      var lw = 80;
+      var lx = rp + 14 + lw;
+      var ly = -lh / 2;
+      if (pj[0] + lx + lw > cssW - 16) {
+        lx = -lx;
+      }
+      if (pj[1] + ly + lh > fighterRect[1] && pj[1] + ly < fighterRect[3] && pj[0] + lx - lw < fighterRect[2]
+        && pj[0] + lx + lw > fighterRect[0]) {
+        lx = 0;
+        ly = -rp - 12 - lh;
+      }
+      setXform(H.tLbl, lx, ly);
+      // the ship itself (the bracket's corners may be covered, the ship may not)
+      addRect(pj[0] - rp * 0.7, pj[1] - rp * 0.7, pj[0] + rp * 0.7, pj[1] + rp * 0.7);
+      addRect(pj[0] + lx - lw, pj[1] + ly, pj[0] + lx + lw, pj[1] + ly + lh);
       setCls(H.brk, 'inrange', h.inRange);
       setText(H.tName, tg.kind === 'gunship' ? (tg.shieldUp ? 'GUNSHIP - SHIELDED' : 'GUNSHIP - OPEN') : 'RAIDER');
       setText(H.tDist, Math.round(h.gap) + ' m');
@@ -1570,42 +2102,12 @@ function stepHud(dt) {
   }
   setShow(H.brk, showB);
   setShow(H.arrow, showA);
-  // ---- callouts ----
-  for (i = 0; i < CALLS; i++) {
-    var c = calls[i];
-    if (!c.on) {
-      continue;
-    }
-    c.age += dt;
-    if (c.age >= c.life) {
-      c.on = false;
-      setOpacity(c.el, 0);
-      continue;
-    }
-    var u = c.age / c.life;
-    var sx;
-    var sy;
-    if (c.screen) {
-      sx = retPos[0];
-      sy = retPos[1] - 64;
-    } else {
-      c.x += c.vx * dt;
-      c.y += c.vy * dt;
-      c.z += c.vz * dt;
-      if (!project(c.x, c.y, c.z)) {
-        setOpacity(c.el, 0);
-        continue;
-      }
-      sx = pj[0] + 30;
-      sy = pj[1] - 30;
-    }
-    var pop = u < 0.12 ? 0.6 + u / 0.12 * 0.5 : (u < 0.22 ? 1.1 - (u - 0.12) : 1);
-    setXform(c.el, sx, sy - u * 40, ' translate(-50%,-50%) scale(' + pop.toFixed(2) + ')');
-    setOpacity(c.el, u > 0.7 ? (1 - u) / 0.3 : 1);
-  }
+  // the reticle's ring
+  addRect(retPos[0] - 30, retPos[1] - 30, retPos[0] + 30, retPos[1] + 30);
+  placeCallouts(dt);
   // ---- banners ----
-  setOpacity(H.banner, bannerAlpha(banner));
-  setOpacity(H.say, bannerAlpha(say));
+  popBanner(H.banner, H.bannerText, banner);
+  popBanner(H.say, H.sayText, say);
   // ---- slower panels, ten times a second ----
   hudTick -= dt;
   if (hudTick > 0) {
@@ -1693,13 +2195,33 @@ function stepHud(dt) {
   }
 }
 
-function bannerAlpha(b) {
+/* Banners pop in past full size, settle, and pop out: scale only, always opaque. A banner faded
+ * through alpha is a grey slab over the fight for half a second. 0 = hidden. */
+function bannerPop(b) {
   if (T > b.until) {
     return 0;
   }
-  var a = Math.min(1, (T - b.start) / 0.15);
-  var out = Math.min(1, (b.until - T) / 0.4);
-  return Math.min(a, out);
+  var out = (b.until - T) / 0.22;
+  if (out < 1) {
+    return Math.max(0.05, out);
+  }
+  var a = (T - b.start) / 0.2;
+  if (a < 0.6) {
+    return 0.5 + a / 0.6 * 0.62;
+  }
+  if (a < 1) {
+    return 1.12 - (a - 0.6) / 0.4 * 0.12;
+  }
+  return 1;
+}
+
+function popBanner(wrap, text, b) {
+  var sc = bannerPop(b);
+  setShow(wrap, sc > 0);
+  if (sc > 0) {
+    sc = Math.round(sc * 20) / 20;
+    setXform(text, 0, 0, sc === 1 ? '' : ' scale(' + sc + ')');
+  }
 }
 
 function updatePips(h) {
@@ -1762,7 +2284,7 @@ window.wakeFeed = function (d) {
   feed.driveTarget = Math.max(0, Math.min(1, Number(d.d) || 0));
   feed.prog = d.c === undefined ? -1 : Number(d.c);
   feed.at = T;
-  if (d.f && d.f.length) {
+  if (d.f && d.f.length && !dbg.freeze) {
     for (var i = 0; i < d.f.length; i++) {
       Game.fire(Math.max(0.3, Math.min(2.2, Number(d.f[i]) || 1)));
     }
@@ -1801,6 +2323,11 @@ function step(now) {
   var dtMs = lastFrame ? now - lastFrame : 16.7;
   lastFrame = now;
   var dt = Math.min(0.1, Math.max(0, dtMs / 1000));
+  if (dbg.freeze) {
+    // the harness's frame-by-frame mode: time moves only when it says so
+    dt = dbg.steps > 0 ? 1 / 30 : 0;
+    dbg.steps = Math.max(0, dbg.steps - 1);
+  }
   T += dt;
   if (!Scene.isFull()) {
     Scene.pump(splashShown ? 40 : (Game.hud.phase === 'launch' ? 8 : 3));
@@ -1835,6 +2362,8 @@ function step(now) {
 
 /* ---------------- harness and debugging hooks ---------------- */
 
+var dbg = { freeze: false, steps: 0 };
+
 window.wakeDebug = {
   wave: function (n) {
     Game.debugWave(n);
@@ -1851,6 +2380,16 @@ window.wakeDebug = {
   },
   fire: function (k) {
     Game.fire(k || 1);
+  },
+  gap: function (m) {
+    Game.debugGap(m);
+  },
+  freeze: function (on) {
+    dbg.freeze = !!on;
+    dbg.steps = 0;
+  },
+  advance: function (n) {
+    dbg.steps += n || 1;
   },
   finishBake: function () {
     Scene.pump(1e9);
@@ -1927,6 +2466,7 @@ function boot() {
       kills = bridge.kills ? Number(bridge.kills()) || 0 : 0;
     } catch (e) { /* a fresh start */ }
   }
+  Game.setLandmarks(Scene.PLANET.dir, STATION_POS);
   Game.init(best, kills);
   initDust();
   var P = Game.player;

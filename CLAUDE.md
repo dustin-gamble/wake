@@ -241,7 +241,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.36.0-debug
+3.36.1-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1249,6 +1249,17 @@ floor, the fallback is pre-rendered sprites (render the ships from many angles o
   the only sign is a `not renderable` line in logcat.** The quick planet texture was 192x96 with
   REPEAT; now 256x128. Grep logcat for it after any texture change.
 - Launch: `--ez demo true --es screen SPACE`.
+- **3.36.1, two review rounds from film:**
+  - Every drive is twin bolts from the wing guns, with a muzzle flash, a camera kick and an impact flash. Heavy shots are gold, crits pink.
+  - Callouts are words (GRAZE / HIT / HEAVY / CRIT / KILL xN), placed in one pass.
+  - Raiders are drawn 3.4x size and fight mostly at 60-150 m.
+  - The chase camera keeps the target bracket below the top HUD and above the fighter. It backs off and never climbs.
+  - Engine glows are capped sprites over a dark nozzle (a lit orange cap read as a flat plate), and trails are short flickering exhaust.
+  - Kill smoke is capped at 150 px and fades near the camera.
+  - The route is an 8 km loop past the lava limb, the ring and the station, so a set piece is behind the target about 70% of the time.
+  - Emulator unchanged at p50 17 / p90 33 ms at 0.6.
+- **Kill the agent's headless Chrome when a page harness finishes.** One left running at 426% CPU doubled
+  the emulator's frame times and nearly read as a regression. `pgrep -fl chrome-prof` before measuring.
 - Cut first if the tablet stutters: the resolution cap (stop scaling past 0.8), dust and sun
   ghosts, raider trails and particles, station greebles / windows / floodlights / ring, planet
   sphere 80x44 -> 48x28 and stars 3600 -> 2000, shield bubble, sky bake 256 -> 128 and planet

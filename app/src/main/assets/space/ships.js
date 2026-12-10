@@ -176,6 +176,61 @@ var Ships = (function () {
     q4(mb, a, b, d, e, col, al, [c[0] - n[0], c[1] - n[1], c[2] - n[2]]);
   }
 
+  /**
+   * A big plated block that reads from close up: panel texture, lit window runs on its long faces,
+   * and bright trim along its long edges, so a face turned from the sun is still a named thing - a
+   * dark slab you cannot name reads as a rendering fault. Centre c, half-extent vectors ax (long),
+   * ay, az. Windows go on the +/-ay and +/-az faces, in runs along ax.
+   */
+  function litBox(mb, c, ax, ay, az, col, rnd, win) {
+    var mat = mb.mat;
+    mb.mat = PANEL;
+    obox(mb, c, ax, ay, az, col, 255);
+    mb.mat = PLAIN;
+    var la = Math.sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+    var ua = [ax[0] / la, ax[1] / la, ax[2] / la];
+    var faces = [[ay, az], [az, ay]];
+    for (var fi = 0; fi < 2; fi++) {
+      var nv = faces[fi][0];
+      var tv = faces[fi][1];
+      var ln = Math.sqrt(nv[0] * nv[0] + nv[1] * nv[1] + nv[2] * nv[2]);
+      var lt = Math.sqrt(tv[0] * tv[0] + tv[1] * tv[1] + tv[2] * tv[2]);
+      var un = [nv[0] / ln, nv[1] / ln, nv[2] / ln];
+      var ut = [tv[0] / lt, tv[1] / lt, tv[2] / lt];
+      for (var sg = -1; sg <= 1; sg += 2) {
+        var fc = [c[0] + nv[0] * sg * 1.004, c[1] + nv[1] * sg * 1.004, c[2] + nv[2] * sg * 1.004];
+        var n = [un[0] * sg, un[1] * sg, un[2] * sg];
+        // trim: a bright band along both long edges of the face
+        for (var e = -1; e <= 1; e += 2) {
+          var ec = [fc[0] + ut[0] * e * (lt - 0.7), fc[1] + ut[1] * e * (lt - 0.7), fc[2] + ut[2] * e * (lt - 0.7)];
+          decal(mb, ec, [ua[0] * (la - 0.5), ua[1] * (la - 0.5), ua[2] * (la - 0.5)], [ut[0] * 0.45, ut[1] * 0.45, ut[2] * 0.45],
+            n, [205, 214, 230], 222);
+        }
+        if (!win || lt < 3) {
+          continue;
+        }
+        // window runs: rows across the face, broken into lit stretches along its length
+        var rows = Math.max(1, Math.min(6, Math.floor((lt * 2 - 3) / 3.4)));
+        for (var r = 0; r < rows; r++) {
+          var off = (rows === 1 ? 0 : (r / (rows - 1) - 0.5) * (lt * 2 - 4));
+          var z = -la + 2 + rnd.next() * 6;
+          var wc = rnd.next() < 0.75 ? WIN_WARM : WIN_COOL;
+          while (z < la - 4) {
+            var run = Math.min(la - 2 - z, 4 + rnd.next() * 16);
+            if (rnd.next() < 0.8) {
+              var zc = z + run / 2;
+              decal(mb, [fc[0] + ut[0] * off + ua[0] * zc, fc[1] + ut[1] * off + ua[1] * zc, fc[2] + ut[2] * off + ua[2] * zc],
+                [ua[0] * run / 2, ua[1] * run / 2, ua[2] * run / 2], [ut[0] * 0.7, ut[1] * 0.7, ut[2] * 0.7], n, wc,
+                138 + Math.floor(rnd.next() * 34));
+            }
+            z += run + 2 + rnd.next() * 7;
+          }
+        }
+      }
+    }
+    mb.mat = mat;
+  }
+
   function cross(a, b) {
     return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   }
@@ -327,7 +382,10 @@ var Ships = (function () {
   var CRIMSON = [168, 30, 38];
   var RAID_GLOW = [255, 60, 44];
   var ENG_RED = [255, 96, 40];
-  var RAIDER_SCALE = 2.0;
+  // an enemy nozzle's throat: dark, warm and only faintly glowing. Painted ENG_RED it was lit by the
+  // sun as a bright orange plate, whatever its emission; the engine sprite is the glow now.
+  var THROAT = [110, 44, 28];
+  var RAIDER_SCALE = 3.4;
 
   function buildRaider() {
     var mb = new R3.MeshBuilder(6000, 9000);
@@ -377,11 +435,13 @@ var Ships = (function () {
     hexa(mb, [[0.55, 0.22, 2.75], [-0.55, 0.22, 2.75], [-0.55, 0.05, 2.75], [0.55, 0.05, 2.75],
       [0.32, 0.2, 3.35], [-0.32, 0.2, 3.35], [-0.32, 0.07, 3.35], [0.32, 0.07, 3.35]], RAID_GLOW, 130);
     // Engine: a heavy bell with a red-hot core.
-    cyl(mb, [0, 0, -3.4], [0, 0, -4.6], 0.75, 0.95, 8, RAID_DARK, 255, null, [ENG_RED, 0]);
+    // the nozzle's mouth glows only dimly: the engine sprite is the glow (a full-bright cap was a flat
+    // orange disc up close)
+    cyl(mb, [0, 0, -3.4], [0, 0, -4.6], 0.75, 0.95, 12, RAID_DARK, 255, null, [THROAT, 80]);
     // Spines on the back.
     cyl(mb, [0, 1.1, -0.6], [0, 2.1, -2.4], 0.14, 0.03, 4, RAID_DARK, 255);
     cyl(mb, [0, -1.05, -0.6], [0, -1.8, -2.2], 0.12, 0.03, 4, RAID_DARK, 255);
-    // Built at fighter size, flown at 2x: at 150-250 m a raider has to read as a shape, not a dot.
+    // Built at fighter size, flown at 3.4x (27 m tip to tip): at 60-160 m that is 110-300 px across.
     var K = RAIDER_SCALE;
     scaleBuilt(mb, K);
     return finish(mb, {
@@ -401,9 +461,10 @@ var Ships = (function () {
 
   /* ---------------- the gunship ---------------- */
 
-  var GS_HULL = [74, 62, 66];
-  var GS_DARK = [36, 32, 38];
-  var GS_RED = [140, 34, 40];
+  // Lighter than it looks: we mostly chase it, so we see its shadowed stern.
+  var GS_HULL = [112, 100, 106];
+  var GS_DARK = [58, 52, 60];
+  var GS_RED = [172, 44, 52];
 
   function buildGunship() {
     var mb = new R3.MeshBuilder(20000, 30000);
@@ -427,6 +488,11 @@ var Ships = (function () {
         var z = 6 - v * 5.2;
         decal(mb, [21.0 * s + 0.15 * s, -0.8, z - 1.5 - v * 0.2], [0, 0, 1.6], [0, 0.55, 0], [s, 0, 0], RAID_GLOW, 150);
       }
+      // and two exhaust slits on its stern, the face we chase
+      for (var sl = 0; sl < 2; sl++) {
+        decal(mb, [18 * s + 0.05 * s, 1.2 - sl * 3.6, -25.15], [s * 2.3 * 0.949, 0, 2.3 * 0.316], [0, 0.42, 0],
+          [s * 0.316, 0, -0.949], RAID_GLOW, 160);
+      }
       mb.mat = PANEL;
     }
     // The bridge tower, with a band of lit ports.
@@ -435,6 +501,8 @@ var Ships = (function () {
     mb.mat = PLAIN;
     for (var w = 0; w < 7; w++) {
       decal(mb, [3.0 - w * 1.0, 12.2, -5.85 - 0.12], [0.32, 0, 0], [0, 0.42, 0.18], [0, 0.4, 0.92], [255, 120, 80], 140);
+      // the same band round the back of the tower
+      decal(mb, [3.0 - w * 1.0, 12.2, -18.7], [0.32, 0, 0], [0, 0.4, 0.124], [0, 0.3, -0.95], [255, 150, 90], 140);
     }
     mb.mat = PANEL;
     // Turrets: four, each a squat drum with twin barrels.
@@ -458,7 +526,7 @@ var Ships = (function () {
       mb.mat = PANEL;
       cyl(mb, [q[0], q[1], q[2] + 6], [q[0], q[1], q[2] - 3], 4.2, 4.6, 10, GS_DARK, 255, null, null);
       mb.mat = PLAIN;
-      cyl(mb, [q[0], q[1], q[2] - 3], [q[0], q[1], q[2] - 4.2], 4.6, 3.8, 10, GS_DARK, 255, null, [ENG_RED, 0]);
+      cyl(mb, [q[0], q[1], q[2] - 3], [q[0], q[1], q[2] - 4.2], 4.6, 3.8, 10, GS_DARK, 255, null, [THROAT, 80]);
       eng.push({ p: [q[0], q[1], q[2] - 4.4], r: 2.6, col: ENG_RED });
     }
     // Antennae.
@@ -472,7 +540,11 @@ var Ships = (function () {
       lights: [
         { p: [2.5, 22, -17], col: [255, 40, 40], blink: 1.1, phase: 0, size: 2.2 },
         { p: [21, 4, -24], col: [255, 80, 40], blink: 0, phase: 0, size: 1.6 },
-        { p: [-21, 4, -24], col: [255, 80, 40], blink: 0, phase: 0, size: 1.6 }
+        { p: [-21, 4, -24], col: [255, 80, 40], blink: 0, phase: 0, size: 1.6 },
+        // stern running lights, so its outline reads from behind
+        { p: [10.5, 5.5, -33.5], col: [255, 170, 90], blink: 0, phase: 0, size: 1.3 },
+        { p: [-10.5, 5.5, -33.5], col: [255, 170, 90], blink: 0, phase: 0, size: 1.3 },
+        { p: [0, 7.5, -33.5], col: [255, 60, 40], blink: 1.6, phase: 0.5, size: 1.5 }
       ],
       shield: [34, 22, 52]
     });
@@ -572,10 +644,11 @@ var Ships = (function () {
     }
     // the bow: a stepped command block, its bridge, a hangar mouth, masts and a dish
     mb.mat = PANEL;
-    box(mb, 0, 0, 445, 58, 34, 45, ST_LIGHT, 255);
-    box(mb, 0, 6, 505, 42, 26, 15, ST_MID, 255);
-    box(mb, 0, 46, 452, 30, 12, 26, ST_MID, 255);
-    box(mb, 0, 62, 448, 18, 6, 14, ST_DARK, 255);
+    litBox(mb, [0, 0, 445], [0, 0, 45], [58, 0, 0], [0, 34, 0], ST_LIGHT, rnd, true);
+    litBox(mb, [0, 6, 505], [0, 0, 15], [42, 0, 0], [0, 26, 0], ST_MID, rnd, true);
+    litBox(mb, [0, 46, 452], [0, 0, 26], [30, 0, 0], [0, 12, 0], ST_MID, rnd, true);
+    litBox(mb, [0, 62, 448], [0, 0, 14], [18, 0, 0], [0, 6, 0], ST_DARK, rnd, false);
+    mb.mat = PANEL;
     mb.mat = PLAIN;
     // hangar mouth: dark frame, glowing interior
     box(mb, 0, -10, 520.6, 30, 11, 0.5, ST_DEEP, 255);
@@ -632,8 +705,7 @@ var Ships = (function () {
     }
     // solar wings: two masts with four panels each side
     for (var sw = -1; sw <= 1; sw += 2) {
-      mb.mat = PLAIN;
-      box(mb, sw * 270, 0, 200, 230, 3, 3, ST_DARK, 255);
+      litBox(mb, [sw * 270, 0, 200], [230, 0, 0], [0, 3, 0], [0, 0, 3], ST_MID, rnd, false);
       for (var sp = 0; sp < 4; sp++) {
         var spx = sw * (95 + sp * 112);
         mb.mat = PANEL;
@@ -648,8 +720,10 @@ var Ships = (function () {
     for (var da = 0; da < 3; da++) {
       var ax = Math.cos(armA[da]);
       var ay = Math.sin(armA[da]);
-      obox(mb, [ax * 110, ay * 110, 300], [ax * 68, ay * 68, 0], [-ay * 4, ax * 4, 0], [0, 0, 5], ST_MID, 255);
-      obox(mb, [ax * 182, ay * 182, 300], [ax * 8, ay * 8, 0], [-ay * 16, ax * 16, 0], [0, 0, 16], ST_DARK, 255);
+      litBox(mb, [ax * 110, ay * 110, 300], [ax * 68, ay * 68, 0], [-ay * 4, ax * 4, 0], [0, 0, 5], ST_MID, rnd, true);
+      litBox(mb, [ax * 182, ay * 182, 300], [-ay * 16, ax * 16, 0], [ax * 8, ay * 8, 0], [0, 0, 16], ST_MID, rnd, true);
+      // the clamp's mouth: a lit docking collar on its outer face
+      decal(mb, [ax * 190.3, ay * 190.3, 300], [-ay * 11, ax * 11, 0], [0, 0, 11], [ax, ay, 0], [150, 220, 255], 150);
       lights.push({ p: [ax * 192, ay * 192, 300], col: [255, 90, 40], blink: 1.0, phase: da * 0.33, size: 5 });
     }
     // turrets: drums with twin barrels on the spine

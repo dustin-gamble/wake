@@ -21,12 +21,17 @@ var Game = (function () {
   /* ---------------- tuning ---------------- */
 
   var G = 40;                 // space metres per boat metre: 3.85 m/s rowing is 154 m/s here
-  var RANGE = 220;            // guns reach this far
-  var MIN_GAP = 45;           // never closer than this to the target
-  var START_GAP = 300;
-  var LOSE_GAP = 1000;        // a target this far ahead turns and comes at you instead
-  var BOLT_V = 600;           // player bolts, relative: slow enough to watch fly (8-10 frames)
-  var FOE_BOLT_V = 430;
+  // The fight happens at 60-160 m, where a raider is 110-300 px across: further out it is a speck.
+  var RANGE = 160;            // guns reach this far
+  var MIN_GAP = 60;           // never closer than this to a raider
+  var GUNSHIP_GAP = 150;      // nor this to the gunship, which would fill the screen
+  var START_GAP = 180;
+  var debugGap = 0;
+  var LOSE_GAP = 700;         // a target this far ahead turns and comes at you instead
+  // Player bolts take 0.25-0.4 s whatever the range, so every shot is seen to fly (8-12 frames).
+  var BOLT_T0 = 0.25;
+  var BOLT_T1 = 0.4;
+  var FOE_BOLT_V = 260;       // slow enough to see coming
   var HEAVY_K = 1.25;
   var SURGE_K = 1.12;         // a stroke this far over typical counts toward the gunship's surge
   var SURGE_SECONDS = 10;
@@ -41,16 +46,24 @@ var Game = (function () {
   var pathN = 0;
   var LEN = 0;
 
-  // A figure of eight through the station. Each lobe swings out about 2.7 km and turns back, so
-  // the station is ahead on every return leg, and both crossings pass 200-250 m over its spine. (A
-  // loop round it kept it 90 degrees off the nose the whole time.) The return legs head -z, with the
-  // sun behind: the station's bow - hangar, bridge - comes up lit; the outbound legs face the planet
-  // and the sun.
+  // A long loop laid along the planet's bearing, 8 km end to end. The outbound leg flies straight at
+  // the planet's lava limb and its ring; the far turn swings the ring across the screen; the inbound
+  // leg runs at the station, passes it about 700 m off its flank, and turns tight behind its stern.
+  // Modelled from the chase camera over the whole loop: something big sits behind the fight about
+  // 75% of the way round (the old figure of eight, whose lobes ran across the planet's bearing: 60%).
+  // Tightest turn 410 m, nearest the station's centre 700 m.
+  var AZ = Math.atan2(0.34, 0.87);
+  var UX = Math.sin(AZ);
+  var UZ = Math.cos(AZ);
   function rawPath(t, out) {
-    out[0] = 2700 * Math.sin(t);
-    out[1] = 90 + 130 * Math.cos(2 * t) + 50 * Math.sin(3 * t + 0.5);
-    out[2] = 120 - 1700 * Math.sin(2 * t);
+    var c = Math.cos(t);
+    var u = 3000 + 4000 * c;
+    var w = 800 * Math.sin(t) * (1 + 0.6 * c * c);
+    out[0] = UX * u + UZ * w;
+    out[1] = 120 + 100 * Math.cos(2 * t) + 45 * Math.sin(3 * t + 0.5);
+    out[2] = UZ * u - UX * w;
   }
+  var START_T = 1.7;          // on the inbound leg, the station 2.5 km ahead
 
   function buildPath() {
     var N = 6000;
@@ -201,7 +214,7 @@ var Game = (function () {
   for (var bi = 0; bi < MAXB; bi++) {
     bolts.push({ on: false, mine: true, heavy: false, k: 1, t: 0, T: 1, sx: 0, sy: 0, sz: 0, foe: null, hit: false,
       ox: 0, oy: 0, oz: 0, x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 1, over: 0, dmg: 0, shielded: false, gun: 0,
-      reason: '' });
+      reason: '', twin: false, ex: 0, ey: 0, ez: 0 });
   }
   var boltNext = 0;
 
@@ -303,8 +316,10 @@ var Game = (function () {
 
   /* ---------------- waves ---------------- */
 
+  // Typical rowing closes on a wave-1 raider at ~20 m/s (the coasted boat speed averages below the
+  // peak), so the fight comes in to 60-150 m; by wave 10 it takes a hard pull to gain.
   function fleeFactor(w) {
-    return Math.min(1.02, 0.83 + 0.02 * (w - 1));
+    return Math.min(1.0, 0.77 + 0.025 * (w - 1));
   }
 
   function raiderHp(w) {
@@ -403,6 +418,10 @@ var Game = (function () {
    * The next target: the gunship while it lives, else the nearest raider flying ahead in the
    * formation. One making a pass at you is left alone until it has rejoined, so nothing ever jumps.
    */
+  function minGap(f) {
+    return f.kind === 'gunship' ? GUNSHIP_GAP : MIN_GAP;
+  }
+
   function pickTarget() {
     var best = null;
     for (var i = 0; i < MAXF; i++) {
@@ -434,8 +453,8 @@ var Game = (function () {
     game.target = best;
     if (best) {
       best.mode = 'target';
-      if (best.kind === 'gunship' && best.d < MIN_GAP) {
-        best.d = MIN_GAP;
+      if (best.d < minGap(best)) {
+        best.d = minGap(best);
       }
       game.gap = best.d;
       game.gapRate = 0;
@@ -443,6 +462,11 @@ var Game = (function () {
   }
 
   /* ---------------- the shot ---------------- */
+
+  /** Flight time for a bolt to a target this far away: 0.25 s close, 0.4 s at the edge of range. */
+  function boltTime(range) {
+    return BOLT_T0 + (BOLT_T1 - BOLT_T0) * Math.max(0, Math.min(1, (range - MIN_GAP) / (RANGE - MIN_GAP)));
+  }
 
   /** A drive landed in Java with power k (over typical). Called from the feed. */
   function fire(k) {
@@ -454,51 +478,51 @@ var Game = (function () {
     }
     var heavy = k >= HEAVY_K;
     var tgt = game.target;
-    var b = bolts[boltNext];
-    boltNext = (boltNext + 1) % MAXB;
-    var side = player.gunSide;
-    player.gunSide = 1 - side;
-    b.on = true;
-    b.mine = true;
-    b.heavy = heavy;
-    b.k = k;
-    b.t = 0;
-    b.gun = side;
-    b.foe = tgt;
-    b.shielded = false;
-    var gx = side ? -6.15 : 6.15;
     var P = player;
-    b.sx = P.pos[0] + P.L[0] * gx + P.U[0] * -0.34 + P.F[0] * 1.2;
-    b.sy = P.pos[1] + P.L[1] * gx + P.U[1] * -0.34 + P.F[1] * 1.2;
-    b.sz = P.pos[2] + P.L[2] * gx + P.U[2] * -0.34 + P.F[2] * 1.2;
     var range = tgt ? dist(P.pos, tgt.pos) : 9999;
-    var inRange = tgt && tgt.dying === 0 && range <= RANGE + (heavy ? 40 : 0);
-    var evade = tgt && tgt.kind === 'raider' && !heavy ? Math.min(0.28, 0.04 * (game.wave - 1)) * (range < 150 ? 0.5 : 1) : 0;
-    b.hit = !!inRange && rand() >= evade;
-    b.reason = inRange ? 'jink' : 'range';
-    b.dmg = k * (heavy ? 1.5 : 1);
-    b.over = 0;
-    if (tgt) {
-      b.T = Math.max(0.12, range / BOLT_V);
-      if (!inRange) {
-        b.T = (RANGE + 40) / BOLT_V;
-      }
+    var inRange = tgt && tgt.dying === 0 && range <= RANGE + (heavy ? 30 : 0);
+    var evade = tgt && tgt.kind === 'raider' && !heavy ? Math.min(0.28, 0.04 * (game.wave - 1)) * (range < 110 ? 0.5 : 1) : 0;
+    var hit = !!inRange && rand() >= evade;
+    var T = tgt && inRange ? boltTime(range) : BOLT_T1;
+    var ox = (rand() - 0.5) * 2;
+    var oy = (rand() - 0.5) * 2;
+    // Both wing guns fire together. The left bolt carries the shot (damage, score, callout); the
+    // right one is its twin and only makes light. They arrive together.
+    for (var g = 0; g < 2; g++) {
+      var b = bolts[boltNext];
+      boltNext = (boltNext + 1) % MAXB;
+      b.on = true;
+      b.mine = true;
+      b.twin = g === 1;
+      b.heavy = heavy;
+      b.k = k;
+      b.t = 0;
+      b.gun = g;
+      b.foe = tgt;
+      b.shielded = false;
+      var gx = g ? -6.15 : 6.15;
+      b.sx = P.pos[0] + P.L[0] * gx + P.U[0] * -0.34 + P.F[0] * 1.2;
+      b.sy = P.pos[1] + P.L[1] * gx + P.U[1] * -0.34 + P.F[1] * 1.2;
+      b.sz = P.pos[2] + P.L[2] * gx + P.U[2] * -0.34 + P.F[2] * 1.2;
+      b.hit = hit;
+      b.reason = inRange ? 'jink' : 'range';
+      b.dmg = b.twin ? 0 : k * (heavy ? 1.5 : 1);
+      b.over = 0;
+      b.T = T;
       // a miss passes beside the target, a long shot dies short of it
-      b.ox = (rand() - 0.5) * 2;
-      b.oy = (rand() - 0.5) * 2;
+      b.ox = ox + (g ? -0.15 : 0.15);
+      b.oy = oy;
       b.oz = 0;
-    } else {
-      b.T = (RANGE + 40) / BOLT_V;
+      emit('muzzle', b.sx, b.sy, b.sz, g, heavy ? 1 : 0, null, '');
     }
     if (tgt && !inRange) {
       hud.lastMiss = 'range';
       hud.missT = game.t;
-    } else if (tgt && !b.hit) {
+    } else if (tgt && !hit) {
       hud.lastMiss = 'jink';
       hud.missT = game.t;
     }
     player.recoil = 1;
-    emit('muzzle', b.sx, b.sy, b.sz, side, heavy ? 1 : 0, null, '');
   }
 
   function stepBolts(dt) {
@@ -522,16 +546,16 @@ var Game = (function () {
           ty = f.pos[1] + (f.L[1] * b.ox + f.U[1] * b.oy) * sc;
           tz = f.pos[2] + (f.L[2] * b.ox + f.U[2] * b.oy) * sc;
           var range = dist(P.pos, f.pos);
-          if (range > RANGE + 40 && !b.hit) {
-            var k = (RANGE + 40) / range;
+          if (range > RANGE + 30 && !b.hit) {
+            var k = (RANGE + 30) / range;
             tx = b.sx + (tx - b.sx) * k;
             ty = b.sy + (ty - b.sy) * k;
             tz = b.sz + (tz - b.sz) * k;
           }
         } else {
-          tx = b.sx + P.F[0] * (RANGE + 40);
-          ty = b.sy + P.F[1] * (RANGE + 40);
-          tz = b.sz + P.F[2] * (RANGE + 40);
+          tx = b.sx + P.F[0] * (RANGE + 30);
+          ty = b.sy + P.F[1] * (RANGE + 30);
+          tz = b.sz + P.F[2] * (RANGE + 30);
         }
         // the start rides with the ship so the bolt leaves the gun, not the empty space behind it
         var nx = b.sx + P.F[0] * P.v * b.t;
@@ -560,9 +584,10 @@ var Game = (function () {
         tx = Q.pos[0] + (Q.L[0] * b.ox + Q.U[0] * b.oy) * (b.hit ? 0 : 14);
         ty = Q.pos[1] + (Q.L[1] * b.ox + Q.U[1] * b.oy) * (b.hit ? 0 : 14);
         tz = Q.pos[2] + (Q.L[2] * b.ox + Q.U[2] * b.oy) * (b.hit ? 0 : 14);
-        var ex = b.sx;
-        var ey = b.sy;
-        var ez = b.sz;
+        // the start rides along the path with the shooter, so the bolt comes from the raider at you
+        var ex = b.sx + b.ex * b.t;
+        var ey = b.sy + b.ey * b.t;
+        var ez = b.sz + b.ez * b.t;
         b.x = ex + (tx - ex) * u;
         b.y = ey + (ty - ey) * u;
         b.z = ez + (tz - ez) * u;
@@ -587,6 +612,12 @@ var Game = (function () {
   /** The player's bolt arrives: this is where the score is decided. */
   function land(b) {
     var f = b.foe;
+    if (b.twin) {
+      if (b.hit && f && f.on && !(f.dying > 0)) {
+        emit('spark', b.x, b.y, b.z, b.heavy ? 1 : 0, f.kind === 'gunship' && f.shieldUp ? 1 : 0, f, '');
+      }
+      return;
+    }
     if (!f || !f.on || f.dying > 0) {
       emit('fizzle', b.x, b.y, b.z, 0, 0, null, '');
       return;
@@ -604,7 +635,7 @@ var Game = (function () {
     var dmg = b.dmg * (f.kind === 'gunship' ? 2 : 1);
     f.hp -= dmg;
     f.flash = 1;
-    emit('hit', b.x, b.y, b.z, b.heavy ? 1 : 0, dmg, f, '');
+    emit('hit', b.x, b.y, b.z, b.heavy ? 1 : 0, b.k, f, '');
     if (f.hp <= 0) {
       kill(f);
     }
@@ -679,7 +710,11 @@ var Game = (function () {
     var rx = player.pos[0] - b.sx;
     var ry = player.pos[1] - b.sy;
     var rz = player.pos[2] - b.sz;
-    b.T = Math.max(0.35, Math.sqrt(rx * rx + ry * ry + rz * rz) / FOE_BOLT_V);
+    b.T = Math.max(0.45, Math.sqrt(rx * rx + ry * ry + rz * rz) / FOE_BOLT_V);
+    b.ex = f.F[0] * f.v;
+    b.ey = f.F[1] * f.v;
+    b.ez = f.F[2] * f.v;
+    b.twin = false;
     var acc = Math.min(0.8, 0.45 + 0.035 * game.wave) * (input.resting ? 0.6 : 1);
     b.hit = rand() < acc;
     b.dmg = Math.min(18, (gunship ? 8 : 6) + 1.2 * game.wave);
@@ -723,6 +758,45 @@ var Game = (function () {
 
   /* ---------------- motion ---------------- */
 
+  /* Landmarks the chase leans toward: the planet (a direction) and the station (a place). */
+  var landPlanet = [0.34, -0.36, 0.87];
+  var landStation = [0, 0, 0];
+  var frLook = newFrame();
+  var lookP = [0, 0, 0];
+
+  function setLandmarks(planetDir, stationPos) {
+    landPlanet = planetDir;
+    landStation = stationPos;
+  }
+
+  /**
+   * Metres to slide the target sideways so a landmark a little off the nose sits behind it: the
+   * fighter follows the target and the camera frames both, so the fight swings in front of the
+   * station or the planet's limb instead of empty nebula. Visual only - the gap is untouched.
+   */
+  function lookBias(s, gap) {
+    frameAt(s, frLook);
+    pathAt(s, lookP);
+    var T = frLook.T;
+    var L = frLook.L;
+    var dx = landStation[0] - lookP[0];
+    var dy = landStation[1] - lookP[1];
+    var dz = landStation[2] - lookP[2];
+    var ds = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+    var hT = (dx * T[0] + dy * T[1] + dz * T[2]) / ds;
+    var hL = (dx * L[0] + dy * L[1] + dz * L[2]) / ds;
+    if (ds > 4500 || hT < 0.26) {
+      // the station is far or behind: the planet, if it is ahead at all
+      hT = landPlanet[0] * T[0] + landPlanet[1] * T[1] + landPlanet[2] * T[2];
+      hL = landPlanet[0] * L[0] + landPlanet[1] * L[1] + landPlanet[2] * L[2];
+      if (hT < 0.26) {
+        return 0;
+      }
+    }
+    var ang = Math.atan2(hL, hT);
+    return Math.max(-1, Math.min(1, ang / 0.5)) * Math.min(40, gap * 0.27);
+  }
+
   function placeFoe(f, dt) {
     var s = player.s + f.d;
     var t = game.t;
@@ -730,7 +804,8 @@ var Game = (function () {
       // weave: wider and quicker in later waves, gentle for the gunship
       var amp = f.kind === 'gunship' ? 18 : Math.min(55, 16 + 4 * game.wave);
       var w = f.kind === 'gunship' ? 0.18 : 0.42 + 0.02 * game.wave;
-      f.tlx = Math.sin(t * w + f.phase) * amp + Math.sin(t * w * 2.3 + f.phase * 2) * amp * 0.35;
+      f.tlx = Math.sin(t * w + f.phase) * amp + Math.sin(t * w * 2.3 + f.phase * 2) * amp * 0.35
+        + lookBias(s, f.d);
       f.tly = Math.sin(t * w * 0.8 + f.phase * 1.7) * amp * 0.45 + (f.kind === 'gunship' ? 16 : 6);
     } else if (f.mode === 'form') {
       var side = (f.slot % 2 ? -1 : 1);
@@ -801,8 +876,11 @@ var Game = (function () {
         var speed = f.kind === 'gunship' ? vE * 0.92 : vE;
         f.v = speed;
         game.gap += (speed - vP) * dt;
-        if (game.gap < MIN_GAP) {
-          game.gap = MIN_GAP;
+        if (game.gap < minGap(f)) {
+          game.gap = minGap(f);
+        }
+        if (debugGap > 0) {
+          game.gap = debugGap;   // the harness holds a range to check the framing
         }
         f.d = game.gap;
         if (game.gap > LOSE_GAP && f.kind === 'raider' && !resting) {
@@ -811,8 +889,9 @@ var Game = (function () {
           f.strafeT = 0;
           f.burst = 3;
           f.burstAt = game.t + 0.6;
-          f.tlx = f.side * 26;
-          f.tly = 10;
+          // the pass goes wide of us and over: through the chase camera it was a wing filling a corner
+          f.tlx = player.lx + f.side * 50;
+          f.tly = player.ly + 20;
           emit('say', 0, 0, 0, 2.5, 0, null, 'IT GOT AWAY — HERE IT COMES');
           game.target = null;
         } else if (game.gap > LOSE_GAP) {
@@ -821,15 +900,15 @@ var Game = (function () {
         }
       } else if (f.mode === 'form') {
         f.v = vE;
-        var tgtD = (game.target ? game.gap : START_GAP) + 50 + f.slot * 38;
+        var tgtD = (game.target ? game.gap : START_GAP) + 30 + f.slot * 28;
         f.d += (tgtD - f.d) * Math.min(1, dt * 0.5);
         // now and then one peels off for a pass at you
         if (!resting && game.t > f.strafeT + 9 && game.phase === 'fight' && w >= 2 && rand() < dt * (0.05 + 0.012 * w)) {
           f.mode = 'strafe';
           f.burst = 2 + Math.floor(w / 3);
           f.burstAt = game.t + 0.5;
-          f.tlx = f.side * (18 + rand() * 18);
-          f.tly = (rand() - 0.3) * 20;
+          f.tlx = player.lx + f.side * (44 + rand() * 20);
+          f.tly = player.ly + 16 + rand() * 12;
         }
       } else if (f.mode === 'strafe') {
         // head-on at a closing speed of ~300 m/s, past, and away behind
@@ -845,7 +924,7 @@ var Game = (function () {
         f.v = vE;
         // with nothing else to shoot at, it hurries back into the fight
         f.d += (game.target ? 140 : 260) * dt;
-        var slotD = (game.target ? game.gap : START_GAP) + 50 + f.slot * 38;
+        var slotD = (game.target ? game.gap : START_GAP) + 30 + f.slot * 28;
         if (f.d > slotD - 10) {
           f.mode = 'form';
           f.strafeT = game.t;
@@ -1029,8 +1108,8 @@ var Game = (function () {
     buildPath();
     hud.best = best || 0;
     hud.lifeKills = lifeKills || 0;
-    // Start on a return leg with the station about two kilometres ahead.
-    player.s = nearestS(2.62);
+    // Start on the inbound leg with the station about 2.5 km ahead.
+    player.s = nearestS(START_T);
     placeOnPath(player, player.s, 0, 0, frP);
     setBasis(player, frP.T[0], frP.T[1], frP.T[2], frP.U[0], frP.U[1], frP.U[2], 0);
   }
@@ -1047,6 +1126,10 @@ var Game = (function () {
     fire: fire,
     nextEvent: nextEvent,
     debugWave: debugWave,
+    setLandmarks: setLandmarks,
+    debugGap: function (m) {
+      debugGap = m || 0;
+    },
     input: input,
     player: player,
     foes: foes,
