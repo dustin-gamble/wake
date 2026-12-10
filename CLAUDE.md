@@ -241,7 +241,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.35.1-debug
+3.36.0-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1218,6 +1218,41 @@ with `getPackageArchiveInfo` (this package, the advertised code) and handed to `
   `python3 -m http.server` from a scratch `downloads/` with a `version.json`, and start the
   emulator's WAKE with `-d "ergattarowdiag://connect?server=http://10.0.2.2:PORT"`. Point it back
   at the real dashboard afterwards (the URL is saved).
+
+## SPACE: a real-3D dogfight on trial (3.36.0)
+
+The rower saw a coworker's three.js space dogfight (detailed AI-generated GLB ships, ~58 MB of
+models, drawn at 3200x1800) and asked for "something like this on my rower". **Ours is original** -
+no name, ships or art from that game. The open question is whether this tablet can carry real 3D
+at a sharp resolution, so SPACE ships as a **test opened from the diagnostics drawer** ("SPACE (3D
+test)"), not a home card, until its `perf` events say it can stay. If p50 is over ~33 ms at the 0.5
+floor, the fallback is pre-rendered sprites (render the ships from many angles on the Mac).
+
+- Page: `app/src/main/assets/space/` - `gl.js` (a copy of Coast Flight's renderer plus space
+  shaders; Coast Flight's own copy is untouched), `bake.js` (nebula cube, planet, panels, atlas -
+  quick bake at boot, full bake in slices: ~13 s of script on the emulator), `ships.js` (every
+  model behind `Ships.get/define` so the rower's AI-generated GLBs can replace them later - no
+  loader yet), `scene.js`, `game.js`, `space.js`, `space.html`. Chrome-70 safe; run scan70.
+- `SpaceGame extends GameView`, built like `CoastFlightGame` (WebView over the GameView, feed via
+  `window.wakeFeed`, public static `Bridge`, network refused). Drive detection is FIRE BRIGADE's
+  `stepDrive`/`shotK`/`liveK`; each shot is pushed to the page at once with its k (local builds log
+  `WAKE-SHOT`). The page reloads on every visit and unloads 0.6 s after leaving, to free GPU memory.
+- Play: three strokes launch, every drive fires (k >= 1.25 heavy), the coasted speed closes on the
+  target, waves get better, shields recharge while you row, no game over (shields down = limp at
+  72%), every 4th wave a gunship whose shield needs a 10 s surge. Records `space.best` (wave),
+  `space.kills` (lifetime).
+- Forced `space` events: `engine`, `scale` (adaptive resolution 0.7 start, 0.5 floor, 1.0 cap),
+  `perf` every 60 s (p50/p90/jank/js/scale/draws/tris), page errors. **Read `perf` from the tablet
+  before anything else.** Emulator (swiftshader, ranking only): p50 17 / p90 33 ms at scale 0.6,
+  10-14 draws, 18-21k triangles.
+- **WebGL1 cannot sample a non-power-of-two texture with REPEAT or mipmaps - it draws black, and
+  the only sign is a `not renderable` line in logcat.** The quick planet texture was 192x96 with
+  REPEAT; now 256x128. Grep logcat for it after any texture change.
+- Launch: `--ez demo true --es screen SPACE`.
+- Cut first if the tablet stutters: the resolution cap (stop scaling past 0.8), dust and sun
+  ghosts, raider trails and particles, station greebles / windows / floodlights / ring, planet
+  sphere 80x44 -> 48x28 and stars 3600 -> 2000, shield bubble, sky bake 256 -> 128 and planet
+  1024 -> 512, the three-sprite engine glow -> one.
 
 ## The lineup cut, and FIRE BRIGADE (3.35.0)
 

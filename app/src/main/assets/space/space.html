@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+    <title>WAKE - Space</title>
+    <script>
+      /* First, before anything can fail: page errors go to the laptop through the bridge (the
+         tablet has no other way to show them). The first twelve only. */
+      (function () {
+        var sent = 0;
+        var m = /Chrome\/(\d+)/.exec(navigator.userAgent);
+        window.__WAKE_CHROME__ = m ? parseInt(m[1], 10) : 0;
+        window.onerror = function (msg, src, line, col) {
+          if (sent < 12 && window.WakeNative && WakeNative.report) {
+            sent++;
+            try {
+              WakeNative.report('page-error', String(msg) + ' @' + String(src || '').split('/').pop()
+                + ':' + line + ':' + col);
+            } catch (e) { /* nothing more to do */ }
+          }
+          return false;
+        };
+      })();
+    </script>
+    <style>
+      /* This page runs inside WAKE's WebView on the Ergatta tablet, which is Chrome 70.
+         Not available there, so never used here:
+           - the `inset` shorthand (Chrome 87)  -> top/right/bottom/left
+           - `gap` on a flex container (Chrome 84) -> margins
+           - unprefixed `backdrop-filter` (Chrome 76) -> and the GPU could not afford it anyway
+         The GPU is the bottleneck: no full-screen translucent layer sits over the 3D view, the HUD
+         is small opaque panels, and everything that moves every frame moves by transform. */
+      :root {
+        --ink: #e9f0fb; --dim: #8fa0ba; --faint: #56637a;
+        --cyan: #5fe3ff; --gold: #ffcc5c; --red: #ff5a4f; --green: #6dff9e;
+        --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #04050a;
+        font-family: var(--sans); color: var(--ink);
+        -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+      #gl { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: block; }
+      .hud { position: absolute; pointer-events: none; }
+      .panel { background: rgba(5, 9, 18, 0.9); border: 1px solid rgba(120, 180, 255, 0.24);
+        border-radius: 10px; padding: 9px 14px 11px; }
+      .cap { font-size: 14px; font-weight: 800; letter-spacing: 0.16em; color: var(--dim); white-space: nowrap; }
+      .num { font-family: var(--mono); font-weight: 800; }
+
+      /* --- shields, top left --- */
+      #shieldBox { left: 16px; top: 14px; width: 360px; }
+      #shieldBox .row { position: relative; height: 22px; margin-top: 7px; border-radius: 6px; overflow: hidden;
+        background: rgba(255, 255, 255, 0.08); }
+      #shieldFill { position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+        background: linear-gradient(90deg, #1f7dff, #5fe3ff); -webkit-transform-origin: 0 50%;
+        transform-origin: 0 50%; }
+      #shieldBox.low #shieldFill { background: linear-gradient(90deg, #ff3b30, #ff9a3c); }
+      #shieldPct { position: absolute; right: 14px; top: 8px; font-size: 18px; }
+      #shieldNote { margin-top: 6px; font-size: 14px; font-weight: 800; letter-spacing: 0.1em; color: var(--red);
+        display: none; }
+      #shieldBox.down #shieldNote { display: block; }
+
+      /* --- wave, top centre --- */
+      #waveBox { left: 50%; top: 14px; width: 440px; margin-left: -220px; text-align: center; }
+      #waveText { font-size: 30px; font-weight: 900; letter-spacing: 0.16em; line-height: 1.05; }
+      #pips { margin-top: 8px; height: 16px; }
+      #pips span { display: inline-block; width: 13px; height: 13px; margin: 0 5px; border-radius: 2px;
+        -webkit-transform: rotate(45deg); transform: rotate(45deg); background: var(--red);
+        box-shadow: 0 0 8px rgba(255, 80, 70, 0.7); }
+      #pips span.gs { width: 18px; height: 18px; background: #ff2d6f; }
+      #pips span.dead { background: rgba(255, 255, 255, 0.14); box-shadow: none; }
+      #restNote { margin-top: 8px; font-size: 14px; font-weight: 800; letter-spacing: 0.12em; color: var(--gold);
+        display: none; }
+      #waveBox.rest #restNote { display: block; }
+
+      /* --- score, top right --- */
+      #scoreBox { right: 16px; top: 14px; text-align: right; white-space: nowrap; }
+      .stat { display: inline-block; margin-left: 22px; vertical-align: top; }
+      .stat .num { display: block; font-size: 30px; line-height: 1.1; }
+      #streakNum { color: var(--gold); }
+
+      /* --- the reticle: where the guns point. Its ring fills with the drive. --- */
+      #ret { left: 0; top: 0; width: 84px; height: 84px; margin: -42px 0 0 -42px; will-change: transform; }
+      #ret svg { width: 84px; height: 84px; overflow: visible; }
+      #retRing { fill: none; stroke: rgba(150, 230, 255, 0.25); stroke-width: 3; }
+      #retFill { fill: none; stroke: var(--cyan); stroke-width: 5; stroke-linecap: round;
+        stroke-dasharray: 220; stroke-dashoffset: 220; }
+      #ret.fired #retFill { stroke: #ffffff; }
+      #ret.heavy #retFill { stroke: var(--gold); }
+      .tick { stroke: rgba(200, 240, 255, 0.85); stroke-width: 2.5; }
+
+      /* --- the target bracket, its label and the off-screen arrow --- */
+      #brk { left: 0; top: 0; width: 0; height: 0; will-change: transform; display: none; }
+      .cn { position: absolute; left: -11px; top: -11px; width: 22px; height: 22px; border: 0 solid var(--red);
+        will-change: transform; }
+      #brk.inrange .cn { border-color: var(--green); }
+      #cTL { border-left-width: 4px; border-top-width: 4px; }
+      #cTR { border-right-width: 4px; border-top-width: 4px; }
+      #cBL { border-left-width: 4px; border-bottom-width: 4px; }
+      #cBR { border-right-width: 4px; border-bottom-width: 4px; }
+      #tLbl { position: absolute; left: -80px; top: 0; width: 160px; text-align: center; will-change: transform; }
+      #tName { font-size: 13px; font-weight: 900; letter-spacing: 0.16em; color: #ffd0cc;
+        text-shadow: 0 1px 2px #000; }
+      #tDist { font-family: var(--mono); font-size: 17px; font-weight: 800; text-shadow: 0 1px 2px #000; }
+      #tHp { position: relative; height: 7px; margin: 3px 22px 0; background: rgba(0, 0, 0, 0.7);
+        border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 4px; overflow: hidden; }
+      #tHpFill { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: var(--red);
+        -webkit-transform-origin: 0 50%; transform-origin: 0 50%; }
+      #arrow { left: 0; top: 0; width: 0; height: 0; display: none; will-change: transform; }
+      #arrow i { position: absolute; left: -16px; top: -14px; width: 0; height: 0;
+        border-top: 14px solid transparent; border-bottom: 14px solid transparent; border-left: 30px solid var(--red); }
+
+      /* --- the chase: distance to the target against gun range, bottom centre --- */
+      #gapBox { left: 50%; bottom: 14px; width: 660px; margin-left: -330px; }
+      #gapHead { position: relative; height: 22px; }
+      #gapText { position: absolute; right: 0; top: 0; font-size: 18px; }
+      #gapTrack { position: relative; height: 18px; margin-top: 6px; border-radius: 5px;
+        background: rgba(255, 255, 255, 0.07); overflow: hidden; }
+      #gapRange { position: absolute; left: 0; top: 0; height: 100%; background: rgba(109, 255, 158, 0.24);
+        border-right: 2px solid rgba(109, 255, 158, 0.8); }
+      #gapMark { position: absolute; left: -9px; top: -1px; width: 18px; height: 20px; background: var(--red);
+        border-radius: 3px; will-change: transform; }
+      #gapBox.inrange #gapMark { background: var(--green); }
+      #gapHint { margin-top: 7px; font-size: 16px; font-weight: 800; letter-spacing: 0.08em; text-align: center; }
+      .good { color: var(--green); }
+      .bad { color: var(--red); }
+      .warn { color: var(--gold); }
+
+      /* --- gunship: surge to break its shield --- */
+      #surgeBox { left: 50%; bottom: 128px; width: 560px; margin-left: -280px; display: none;
+        border-color: rgba(255, 70, 110, 0.5); }
+      #surgeTrack { position: relative; height: 16px; margin-top: 7px; border-radius: 5px; overflow: hidden;
+        background: rgba(255, 255, 255, 0.08); }
+      #surgeFill { position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+        background: linear-gradient(90deg, #ff7a2f, #ffd85c); -webkit-transform-origin: 0 50%;
+        transform-origin: 0 50%; }
+      #surgeBox.open #surgeFill { background: linear-gradient(90deg, #ff2d6f, #ff8fb1); }
+
+      /* --- banners and callouts --- */
+      #banner { left: 0; right: 0; top: 24%; text-align: center; opacity: 0; }
+      #bannerText { display: inline-block; padding: 10px 34px 12px; border-radius: 12px; background: rgba(4, 7, 15, 0.92);
+        border: 2px solid rgba(95, 227, 255, 0.55); font-size: 46px; font-weight: 900; letter-spacing: 0.16em; }
+      #banner.bad #bannerText { border-color: rgba(255, 90, 79, 0.8); color: #ffd5d1; }
+      #say { left: 0; right: 0; top: 36%; text-align: center; opacity: 0; }
+      #sayText { display: inline-block; padding: 7px 20px 9px; border-radius: 9px; background: rgba(4, 7, 15, 0.9);
+        font-size: 21px; font-weight: 800; letter-spacing: 0.1em; color: var(--gold); }
+      .call { position: absolute; left: 0; top: 0; white-space: nowrap; font-size: 24px; font-weight: 900;
+        letter-spacing: 0.08em; text-shadow: 0 2px 0 #000, 0 0 10px rgba(0, 0, 0, 0.9); opacity: 0;
+        will-change: transform, opacity; }
+      .call.hit { color: #bff4ff; }
+      .call.heavy { color: var(--gold); font-size: 30px; }
+      .call.kill { color: #ffffff; font-size: 34px; }
+      .call.miss { color: #9aa7bd; font-size: 20px; }
+      .call.bad { color: var(--red); }
+
+      /* --- launch and splash --- */
+      #launch { left: 50%; top: 17%; width: 560px; margin-left: -280px; text-align: center; padding: 14px 18px 16px; }
+      #launchText { font-size: 28px; font-weight: 900; letter-spacing: 0.14em; }
+      #launchPips { margin-top: 10px; }
+      #launchPips span { display: inline-block; width: 26px; height: 26px; margin: 0 9px; border-radius: 50%;
+        border: 3px solid var(--cyan); }
+      #launchPips span.on { background: var(--cyan); box-shadow: 0 0 14px var(--cyan); }
+      #launchSub { margin-top: 10px; font-size: 15px; color: var(--dim); font-weight: 700; letter-spacing: 0.06em; }
+      #splash { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #04050a;
+        text-align: center; -webkit-transition: opacity 0.8s ease-out; transition: opacity 0.8s ease-out; }
+      #splash.gone { opacity: 0; }
+      #splashTitle { margin-top: 30vh; font-size: 84px; font-weight: 900; letter-spacing: 0.5em;
+        padding-left: 0.5em; color: #dff6ff; text-shadow: 0 0 30px rgba(95, 227, 255, 0.55); }
+      #splashSub { margin-top: 12px; font-size: 18px; font-weight: 800; letter-spacing: 0.3em; color: var(--dim); }
+      #splashState { margin-top: 34px; font-size: 15px; color: var(--faint); letter-spacing: 0.1em; }
+    </style>
+  </head>
+  <body>
+    <canvas id="gl"></canvas>
+
+    <div id="brk" class="hud">
+      <div class="cn" id="cTL"></div><div class="cn" id="cTR"></div>
+      <div class="cn" id="cBL"></div><div class="cn" id="cBR"></div>
+      <div id="tLbl"><div id="tName">RAIDER</div><div id="tDist">-</div><div id="tHp"><div id="tHpFill"></div></div></div>
+    </div>
+    <div id="arrow" class="hud"><i></i></div>
+    <div id="ret" class="hud">
+      <svg viewBox="-42 -42 84 84">
+        <circle id="retRing" r="35"></circle>
+        <circle id="retFill" r="35" transform="rotate(-90)"></circle>
+        <line class="tick" x1="-12" y1="0" x2="-5" y2="0"></line><line class="tick" x1="5" y1="0" x2="12" y2="0"></line>
+        <line class="tick" x1="0" y1="-12" x2="0" y2="-5"></line><line class="tick" x1="0" y1="5" x2="0" y2="12"></line>
+      </svg>
+    </div>
+    <div id="calls" class="hud" style="left:0;top:0;width:0;height:0"></div>
+
+    <div id="shieldBox" class="hud panel">
+      <div class="cap">SHIELDS</div>
+      <span id="shieldPct" class="num">100%</span>
+      <div class="row"><div id="shieldFill"></div></div>
+      <div id="shieldNote">LIMPING - KEEP ROWING TO RECHARGE</div>
+    </div>
+    <div id="waveBox" class="hud panel">
+      <div id="waveText">WAVE 1</div>
+      <div id="pips"></div>
+      <div id="restNote">RESTING - THE RAIDERS REGROUP</div>
+    </div>
+    <div id="scoreBox" class="hud panel">
+      <div class="stat"><div class="cap">KILLS</div><span id="killNum" class="num">0</span></div>
+      <div class="stat"><div class="cap">STREAK</div><span id="streakNum" class="num">0</span></div>
+      <div class="stat"><div class="cap">BEST WAVE</div><span id="bestNum" class="num">0</span></div>
+    </div>
+    <div id="surgeBox" class="hud panel">
+      <div class="cap" id="surgeCap">BREAK ITS SHIELD - SURGE FOR 10 SECONDS</div>
+      <div id="surgeTrack"><div id="surgeFill"></div></div>
+    </div>
+    <div id="gapBox" class="hud panel">
+      <div id="gapHead"><span class="cap">TARGET RANGE</span><span id="gapText" class="num">-</span></div>
+      <div id="gapTrack"><div id="gapRange"></div><div id="gapMark"></div></div>
+      <div id="gapHint">ROW TO CLOSE IN</div>
+    </div>
+
+    <div id="banner" class="hud"><span id="bannerText">WAVE 1</span></div>
+    <div id="say" class="hud"><span id="sayText"></span></div>
+    <div id="launch" class="hud panel">
+      <div id="launchText">ROW TO LAUNCH</div>
+      <div id="launchPips"><span></span><span></span><span></span></div>
+      <div id="launchSub">EVERY DRIVE FIRES - PULL HARDER, HIT HARDER</div>
+    </div>
+
+    <div id="splash">
+      <div id="splashTitle">SPACE</div>
+      <div id="splashSub">ANVIL REFINERY - RAIDERS INBOUND</div>
+      <div id="splashState">Building the sky...</div>
+    </div>
+
+    <script src="gl.js"></script>
+    <script src="bake.js"></script>
+    <script src="ships.js"></script>
+    <script src="scene.js"></script>
+    <script src="game.js"></script>
+    <script src="space.js"></script>
+  </body>
+</html>

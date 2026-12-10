@@ -81,7 +81,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity
-        implements CoastFlightGame.Host, HandleSensor.Listener, HeartRateSensor.Listener {
+        implements CoastFlightGame.Host, SpaceGame.Host, HandleSensor.Listener, HeartRateSensor.Listener {
     private static final String ACTION_USB_PERMISSION =
             "com.codex.waterrowerdiagnostic.USB_PERMISSION";
     private static final String APP_NAME = "WAKE";
@@ -124,6 +124,8 @@ public class MainActivity extends Activity
     private GameView currentGame;
     /** Kept for the life of the app: one WebView, reused, rather than one per entry. */
     private CoastFlightGame coastFlight;
+    /** SPACE (3.36 test): the 3D dogfight page. Opened from the drawer until it earns a card. */
+    private SpaceGame space;
     private TextView gameClock;
     private GaugeStripView gameStrip;
     /** Local builds only: the camera button over every screen. Null in the published build. */
@@ -931,7 +933,7 @@ public class MainActivity extends Activity
             }
             // Screens that are not home cards:
             // --es screen RECORDS | HISTORY | PROFILES | HELP | CALIBRATE | CANYON_DRIVE | SESSION_ART
-            //            | STRENGTH | STRENGTH_SAMPLE | ATTRACT
+            //            | STRENGTH | STRENGTH_SAMPLE | ATTRACT | SPACE
             String screen = intent.getStringExtra("screen");
             if (screen != null) {
                 screenHost.postDelayed(() -> {
@@ -963,6 +965,9 @@ public class MainActivity extends Activity
                             break;
                         case "ATTRACT":
                             startAttract();
+                            break;
+                        case "SPACE":
+                            openSpace();
                             break;
                         case "STRENGTH_SAMPLE":
                             // Generated rows, never stored, labelled SAMPLE DATA on screen: lets
@@ -2671,6 +2676,7 @@ public class MainActivity extends Activity
         // It captured the old rower's records when it was built, and it is kept for the life of
         // the app; drop it so the next visit builds one bound to this rower.
         coastFlight = null;
+        space = null;
 
         // A game built for the last rower still holds their records object, so never leave one on
         // screen across a switch. The picker is opened from home, so this is a guard, not a jolt.
@@ -4227,6 +4233,18 @@ public class MainActivity extends Activity
         publishSimpleEvent("coast-flight-opened", true);
     }
 
+    /**
+     * SPACE (3.36, a test): a 3D dogfight in its own WebGL page, every drive fires. Opened from
+     * the diagnostics drawer, not a home card, until the tablet shows it can carry real 3D.
+     */
+    private void openSpace() {
+        if (space == null) {
+            space = new SpaceGame(this, personalBests, this);
+        }
+        showGame(space, gameScreen("SPACE", space, null, space.webView()));
+        publishSimpleEvent("space-opened", true);
+    }
+
     /* ---------- HandleSensor.Listener ---------- */
 
     @Override
@@ -4367,6 +4385,27 @@ public class MainActivity extends Activity
         }
         return String.format(Locale.US, "%s  |  roll %+.1f\u00b0  steer %+.2f",
                 handleState, handleRoll, steering);
+    }
+
+    /* ---------- SpaceGame.Host ---------- */
+
+    @Override
+    public void onSpaceHome() {
+        showHome();
+    }
+
+    /** Forced like Coast Flight's: engine, perf and page errors are how the tablet is judged. */
+    @Override
+    public void onSpaceReport(String stage, String detail) {
+        log("Space " + stage + ": " + detail);
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("stage", stage);
+            payload.put("detail", detail == null ? "" : detail);
+            publishEvent("space", payload, true);
+        } catch (JSONException e) {
+            setUploadStatus("Event failed: " + e.getMessage());
+        }
     }
 
     /* ---------- CoastFlightGame.Host ---------- */
@@ -5729,6 +5768,14 @@ public class MainActivity extends Activity
         });
         heartControls.addView(maxHeart, weightParams());
         panel.addView(heartControls, marginTop(dp(4)));
+
+        // SPACE is on trial: reachable here until the tablet's frame timing says it can stay.
+        Button spaceTest = button("SPACE (3D test)");
+        spaceTest.setOnClickListener(v -> {
+            setDiagnosticsOpen(false);
+            openSpace();
+        });
+        panel.addView(spaceTest, marginTop(dp(6)));
 
         controllerView = new TextView(this);
         controllerView.setText("Controller: none paired");
