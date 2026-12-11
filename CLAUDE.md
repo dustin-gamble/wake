@@ -81,6 +81,17 @@ nothing leaves the local network any more - not the library, not tiles, not a to
   `home()`, `report()`. The bridge class is **public and static** on purpose -
   `addJavascriptInterface` reaches it by reflection, which is unreliable on anonymous or private
   classes. The map-mode and token methods are gone.
+- **The second visit in one app run was broken twice over until 3.36.3.** MainActivity keeps one
+  `CoastFlightGame` (and its WebView and loaded page) for the app's life, so a second visit reuses
+  them. (1) `gameScreen` detached the reused WebView from its old screen but not the reused
+  GameView, so START threw "The specified child already has a parent" and **closed WAKE**. SPACE,
+  also kept for the app's life, crashed the same way. `gameScreen` now detaches the game too.
+  (2) Behind the crash: the page calls `ready()` once at boot and is not reloaded, while `onStop`
+  and `onStart` clear `pageReady`. So the feed never reopened: the gull glided down on the last
+  values while the rower rowed. `pageLoaded` now remembers the boot call, and `onStart` reopens the
+  feed from it. Verified on the emulator: the second visit's feed was 15-38 s stale before the fix
+  and under 80 ms after it, with its own rowing clock. `onStop`'s `wakeSave` banks the trip on
+  every exit, before and after. **Test any game kept between visits by opening it twice.**
 - The WebView refuses network loads and cross-origin file access. Page failures still reach the
   laptop as forced `coast-flight` events (engine version at boot, first 12 console errors).
 - Saved data: `flight.along` carries over to the same km on the new coast. Leg times are `l<k>`.
@@ -241,7 +252,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.36.2-debug
+3.36.3-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)

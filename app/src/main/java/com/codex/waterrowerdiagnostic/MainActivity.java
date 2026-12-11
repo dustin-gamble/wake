@@ -4837,6 +4837,12 @@ public class MainActivity extends Activity
         LinearLayout.LayoutParams gameParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
         gameParams.topMargin = dp(4);
+        // Coast Flight and SPACE keep one game for the app's life, so on a second visit it is
+        // still inside the screen it was last shown in. Adding it again threw "The specified
+        // child already has a parent" and closed WAKE (3.36.3).
+        if (game.getParent() instanceof ViewGroup) {
+            ((ViewGroup) game.getParent()).removeView(game);
+        }
         if (overlay == null) {
             root.addView(game, gameParams);
         } else {

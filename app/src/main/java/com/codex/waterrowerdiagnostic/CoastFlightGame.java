@@ -95,6 +95,12 @@ class CoastFlightGame extends GameView {
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private volatile boolean pageReady;
+    /**
+     * The loaded page has called {@code ready()}. It does so once, at boot, and the page is kept
+     * between visits, so a second visit has to re-open the feed from this (3.36.3: it stayed shut,
+     * and the gull glided down on the last values pushed while the rower rowed).
+     */
+    private volatile boolean pageLoaded;
     private String notice = "Building the coast\u2026";
     private boolean loadStarted;
     private boolean failed;
@@ -181,9 +187,11 @@ class CoastFlightGame extends GameView {
         if (!loadStarted || failed) {
             loadStarted = true;
             failed = false;
+            pageLoaded = false;
             web.loadUrl(PAGE);
         } else {
             web.onResume();
+            pageReady = pageLoaded;
         }
     }
 
@@ -525,6 +533,7 @@ class CoastFlightGame extends GameView {
         /** The page is up and listening; the feed can start. */
         @JavascriptInterface
         public void ready() {
+            flight.pageLoaded = true;
             flight.pageReady = true;
             flight.ui.post(flight::postInvalidateOnAnimation);
         }

@@ -21,8 +21,8 @@ android {
         applicationId 'com.codex.waterrowerdiagnostic'
         minSdk 23
         targetSdk 28
-        versionCode 137
-        versionName '3.36.2'
+        versionCode 138
+        versionName '3.36.3'
         buildConfigField 'String', 'DEFAULT_SERVER_URL', "\"${escapedDiagnosticServerUrl}\""
         buildConfigField 'boolean', 'SCREENSHOT_UPLOAD', "${screenshotUpload == 'true'}"
         buildConfigField 'String', 'SEED_ROWERS', "\"${seedRowers}\""
