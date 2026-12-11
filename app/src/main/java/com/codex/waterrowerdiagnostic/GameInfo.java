@@ -48,11 +48,12 @@ final class GameInfo {
             {"WAVE RIDER", "3.27"},
             {"COMICS", "3.33"}, {"STARSHIP", "3.33"}, {"DUNGEON", "3.33"}, {"COAST FLIGHT", "3.33"},
             {"FIRE BRIGADE", "3.35"},
+            {"SPACE", "3.36"},
     };
 
     /** Cards that are new games rather than redraws: their pill says NEW, not NEW LOOK. */
     static boolean brandNew(String title) {
-        return "COMICS".equals(title) || "FIRE BRIGADE".equals(title);
+        return "COMICS".equals(title) || "FIRE BRIGADE".equals(title) || "SPACE".equals(title);
     }
 
     /** The version whose new look this card carries, or null. */
@@ -68,6 +69,8 @@ final class GameInfo {
     /** What the redraw changed, for the popup's WHAT'S NEW block. Null for cards not redrawn. */
     static String whatsNew(String title) {
         switch (title) {
+            case "SPACE":
+                return "New game, in real 3D: fly a fighter past a lava planet and a space station. Every drive fires your twin guns, and the harder you pull the harder they hit.";
             case "FIRE BRIGADE":
                 return "New game: you are the pump. Every drive fires the engine's water cannon, and the harder you pull the higher it reaches - get the residents out, save the building, then on to a taller one.";
             case "COMICS":
@@ -106,6 +109,8 @@ final class GameInfo {
     /** One tip for the cards with nothing new to show, each true to the game's source. */
     static String tip(String title) {
         switch (title) {
+            case "SPACE":
+                return "Shields only recharge while you keep rowing. If they go down you just fly slower until they come back - there is no game over.";
             case "FIRE BRIGADE":
                 return "Stop for 8 s and the fire slows right down, so a rest never comes back to a lost building. Three short shots in a row and the crew runs the boom out a little further.";
             case "COMICS":
@@ -146,6 +151,18 @@ final class GameInfo {
 
     static GameInfo of(String title) {
         switch (title) {
+            case "SPACE":
+                return new GameInfo(title,
+                        "A 3D dogfight. Your fighter chases raiders around a lava planet and a space station, and every drive fires its twin guns.",
+                        new String[]{
+                                "Each stroke's power against your own typical watts sets how hard the shot hits - about 1.25x your typical is a gold HEAVY shot",
+                                "Boat speed closes the gap on the raider you are chasing - ease off and it pulls away",
+                                "Steady rowing keeps your shields recharging"},
+                        new String[]{
+                                "Three strokes launch the fighter; after that it flies itself after the nearest raider",
+                                "Every drive fires - stay in range and keep pulling to take each wave down",
+                                "Every fourth wave a gunship arrives: row about 12% over your typical for 10 seconds to break its shield",
+                                "If your shields fail you limp along slower until they recharge - no game over"});
             case "FIRE BRIGADE":
                 return new GameInfo(title,
                         "You are the pump: every drive fires the fire engine's water cannon at a burning building. Pull harder to reach the higher floors and get everyone out.",
@@ -431,6 +448,15 @@ final class GameInfo {
         List<String> out = new ArrayList<>();
         double split = prof.typicalSplit();
         switch (title) {
+            case "SPACE":
+                out.add(b.has(SpaceGame.K_BEST)
+                        ? "Best visit: wave " + round(b, SpaceGame.K_BEST) + " - reach the next one"
+                        : "Launch and clear your first wave");
+                out.add(b.get(SpaceGame.K_KILLS, 0f) >= 1f
+                        ? round(b, SpaceGame.K_KILLS) + " raiders destroyed - keep the count climbing"
+                        : "Destroy your first raider");
+                out.add("Fire a HEAVY shot: pull about " + Math.round(prof.typicalWatts() * 1.25) + " W");
+                break;
             case "FIRE BRIGADE":
                 out.add(b.has(FireBrigadeGame.K_BEST)
                         ? "Best visit " + round(b, FireBrigadeGame.K_BEST) + " residents rescued - beat it"

@@ -1306,6 +1306,8 @@ public class MainActivity extends Activity
         cards.add(gridCard("SHUFFLE", GameIconView.Kind.SHUFFLE, 0xFFB48CFF, "shuffle.minutes", "min", v -> startShuffle()));
         // 3.35: every drive fires the water cannon - Starship's template, the rower as a pump.
         cards.add(gridCard("FIRE BRIGADE", GameIconView.Kind.FIRE, 0xFFFF6B35, "fire.best", "saved", v -> openFireBrigade()));
+        // 3.36.2: the 3D dogfight, moved out of the diagnostics drawer - nobody found it there.
+        cards.add(gridCard("SPACE", GameIconView.Kind.STARSHIP, 0xFF8FA8FF, "space.best", "", v -> openSpace()));
         // 3.29: story campaigns, the rower's request - up front where they are seen first.
         cards.add(gridCard("STARSHIP", GameIconView.Kind.STARSHIP, 0xFF7FB2FF, "story.starship", "", v -> openStarship()));
         cards.add(gridCard("DUNGEON", GameIconView.Kind.DUNGEON, 0xFFFF9A4D, "story.dungeon", "", v -> openDungeon()));
@@ -1560,6 +1562,9 @@ public class MainActivity extends Activity
         }
         if (key.equals("comics.panels")) {
             return ComicGame.cardLine(personalBests);
+        }
+        if (key.equals("space.best")) {
+            return personalBests.has(key) ? SpaceGame.cardLine(personalBests) : null;
         }
         if (!personalBests.has(key)) {
             return null;
@@ -4217,6 +4222,8 @@ public class MainActivity extends Activity
         if (key.equals("surf.ride")) return "Wave Rider - longest ride";
         if (key.equals("fire.best")) return "Fire Brigade - most saved in one visit";
         if (key.equals("fire.buildings")) return "Fire Brigade - buildings saved";
+        if (key.equals("space.best")) return "Space - highest wave in one visit";
+        if (key.equals("space.kills")) return "Space - raiders destroyed";
         return key;
     }
 
@@ -5768,14 +5775,6 @@ public class MainActivity extends Activity
         });
         heartControls.addView(maxHeart, weightParams());
         panel.addView(heartControls, marginTop(dp(4)));
-
-        // SPACE is on trial: reachable here until the tablet's frame timing says it can stay.
-        Button spaceTest = button("SPACE (3D test)");
-        spaceTest.setOnClickListener(v -> {
-            setDiagnosticsOpen(false);
-            openSpace();
-        });
-        panel.addView(spaceTest, marginTop(dp(6)));
 
         controllerView = new TextView(this);
         controllerView.setText("Controller: none paired");

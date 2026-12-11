@@ -241,7 +241,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.36.1-debug
+3.36.2-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1224,8 +1224,11 @@ with `getPackageArchiveInfo` (this package, the advertised code) and handed to `
 The rower saw a coworker's three.js space dogfight (detailed AI-generated GLB ships, ~58 MB of
 models, drawn at 3200x1800) and asked for "something like this on my rower". **Ours is original** -
 no name, ships or art from that game. The open question is whether this tablet can carry real 3D
-at a sharp resolution, so SPACE ships as a **test opened from the diagnostics drawer** ("SPACE (3D
-test)"), not a home card, until its `perf` events say it can stay. If p50 is over ~33 ms at the 0.5
+at a sharp resolution. It shipped in 3.36.0/3.36.1 as a test opened only from the diagnostics drawer
+("SPACE (3D test)"), and the rower rowed a whole morning without finding it - telemetry showed no
+`space-opened` at all. **3.36.2 made it a home card** (second row, NEW pill, popup text in `GameInfo`,
+preview clip and flipbook, an attract hook) and removed the drawer button: a feature nobody can find
+is a missing feature. It is still on trial: if the tablet's `perf` p50 is over ~33 ms at the 0.5
 floor, the fallback is pre-rendered sprites (render the ships from many angles on the Mac).
 
 - Page: `app/src/main/assets/space/` - `gl.js` (a copy of Coast Flight's renderer plus space
@@ -1248,7 +1251,8 @@ floor, the fallback is pre-rendered sprites (render the ships from many angles o
 - **WebGL1 cannot sample a non-power-of-two texture with REPEAT or mipmaps - it draws black, and
   the only sign is a `not renderable` line in logcat.** The quick planet texture was 192x96 with
   REPEAT; now 256x128. Grep logcat for it after any texture change.
-- Launch: `--ez demo true --es screen SPACE`.
+- Launch: `--ez demo true --es screen SPACE` (or `--es game "'SPACE'"`, since it is a home card).
+  Card line `SpaceGame.cardLine` ("WAVE n"), shown only once `space.best` exists.
 - **3.36.1, two review rounds from film:**
   - Every drive is twin bolts from the wing guns, with a muzzle flash, a camera kick and an impact flash. Heavy shots are gold, crits pink.
   - Callouts are words (GRAZE / HIT / HEAVY / CRIT / KILL xN), placed in one pass.
@@ -1279,7 +1283,8 @@ cuts and build fire brigade". The review lives in the gitignored `server/data/li
 - **HEAD RACE is RACE's PACK mode:** a `MODE: DUEL` / `MODE: PACK` chip swaps `openRace()` and
   `openHeadRace()` (both titled RACE), like CANYON's FLY/DRIVE. SHUFFLE still deals HEAD RACE by name.
   CONTINUE maps a saved `last.game` of HEAD RACE to RACE and offers nothing for a cut card.
-- Home is 16 cards, a 4 x 4 grid. Watch list for the next review: WAVE RIDER, ROW RUNNER, DUNGEON.
+- Home was 16 cards, a 4 x 4 grid; SPACE (3.36.2) made it 17, which the grid lays out 5 x 4 by itself.
+  Watch list for the next review: WAVE RIDER, ROW RUNNER, DUNGEON.
 - `tools/record-previews.sh` no longer lists the cut cards (`--es game` only opens home cards).
 
 **FIRE BRIGADE** (`FireBrigadeGame`, art baked in `FireBrigadeArt`): a night street, a burning

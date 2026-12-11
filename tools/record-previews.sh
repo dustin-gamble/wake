@@ -38,7 +38,8 @@ skyline|SKYLINE|30
 wave-rider|WAVE RIDER|14
 canyon|CANYON|30
 race|RACE|30
-fire-brigade|FIRE BRIGADE|10|--ei chapter 0 --ef progress 0.3"
+fire-brigade|FIRE BRIGADE|10|--ei chapter 0 --ef progress 0.3
+space|SPACE|30"
 
 echo "$CARDS" | while IFS='|' read -r ID TITLE DELAY EXTRA; do
   if [ $# -gt 0 ]; then
