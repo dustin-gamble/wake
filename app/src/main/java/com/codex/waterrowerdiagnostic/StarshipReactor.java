@@ -257,7 +257,7 @@ final class StarshipReactor extends StarshipScene {
         }
         float c01 = charge / 100f;
         boolean stalled = g.eventId() == EV_STALL;
-        rot += dt * (stalled ? 12f : 40f + 380f * c01 + 160f * push);
+        rot += dt * (stalled ? 12f : 40f + 380f * c01 + 160f * push + 420f * boost);
         wheel += dt * g.boatSpeed() * 220f;
         for (int i = 0; i < pulseT.length; i++) {
             if (pulseT[i] >= 0) {
@@ -563,11 +563,9 @@ final class StarshipReactor extends StarshipScene {
         boolean stalled = g.eventId() == EV_STALL;
         int t = zapTarget(-1);
         if (t < 0) {
-            // Nobody in the room: the bolt cracks into the hatch frame, and the next one comes sooner.
-            float tx = doorX - doorR * 0.85f;
-            float ty = doorY + (rnd.nextFloat() - 0.5f) * doorR;
-            zap(ringX, ringY, tx, ty, k * (stalled ? 0.6f : 1f), 0.22f);
-            g.sparks(tx, ty, 10, 380 * u, 0xFFBFF8FF);
+            // Nobody in the room to zap: the stroke goes through the ring to the ship's engines, and the
+            // next boarder comes sooner. A stalled ring only coughs.
+            afterburn(k * (stalled ? 0.5f : 1f), ringX, ringY, ringX, ringY - ringR * 0.55f);
             nextSpawn = Math.min(nextSpawn, now + 0.8);
             return;
         }
@@ -749,7 +747,7 @@ final class StarshipReactor extends StarshipScene {
         float zoom = 1f + 0.014f * zoomKick;
         c.scale(zoom, zoom, ringX, ringY);
         // The chamber, lit by how much of the ship is awake.
-        int level = 9 + Math.round(sections * 0.9f + push * 1.5f + flare * 3f + coreFlash * 2f);
+        int level = 9 + Math.round(sections * 0.9f + push * 1.5f + flare * 3f + coreFlash * 2f + boost * 2f);
         if (now - lastCutAt < 0.25) {
             level -= 3;
         }
@@ -803,7 +801,7 @@ final class StarshipReactor extends StarshipScene {
         rf.set(ringX - hx * 0.82f, ringY - hy * 0.82f, ringX + hx * 0.82f, ringY + hy * 0.82f);
         c.drawOval(rf, sp);
         // The core.
-        float core = (50 + 150 * c01 + 70 * push + 120 * flare + 90 * coreFlash) * u;
+        float core = (50 + 150 * c01 + 70 * push + 120 * flare + 90 * coreFlash + 110 * boost) * u;
         Fx.glow(c, ringX, ringY, core * 1.6f, ((int) (60 + 120 * Math.min(1f, c01 + flare + coreFlash)) << 24) | hue);
         p.setStyle(Paint.Style.FILL);
         p.setColor(((int) (120 + 135 * Math.min(1f, c01 + push * 0.3f + coreFlash)) << 24) | 0xE8FFFF);
@@ -811,7 +809,7 @@ final class StarshipReactor extends StarshipScene {
         // Plasma in the ring's channel: a broad glow band and a hot core line.
         sp.setStyle(Paint.Style.STROKE);
         sp.setColor(((int) (60 + 150 * Math.min(1f, c01 + 0.4f * push)) << 24) | hue);
-        sp.setStrokeWidth((10 + 26 * c01 + 18 * push + 20 * flare) * u);
+        sp.setStrokeWidth((10 + 26 * c01 + 18 * push + 20 * flare + 22 * boost) * u);
         rf.set(ringX - rx, ringY - ry, ringX + rx, ringY + ry);
         c.drawOval(rf, sp);
         sp.setColor(((int) (90 + 160 * c01) << 24) | 0xFFFFFF);

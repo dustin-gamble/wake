@@ -70,7 +70,7 @@ final class GameInfo {
     static String whatsNew(String title) {
         switch (title) {
             case "SPACE":
-                return "New game, in real 3D: fly a fighter past a lava planet and a space station. Every drive fires your twin guns, and the harder you pull the harder they hit.";
+                return "New game, in real 3D: fly a fighter past a lava planet and a space station. Every drive fires your twin guns - or, with nothing in reach, lights the afterburner.";
             case "FIRE BRIGADE":
                 return "New game: you are the pump. Every drive fires the engine's water cannon, and the harder you pull the higher it reaches - get the residents out, save the building, then on to a taller one.";
             case "COMICS":
@@ -153,14 +153,14 @@ final class GameInfo {
         switch (title) {
             case "SPACE":
                 return new GameInfo(title,
-                        "A 3D dogfight. Your fighter chases raiders around a lava planet and a space station, and every drive fires its twin guns.",
+                        "A 3D dogfight. Your fighter chases raiders around a lava planet and a space station, and every drive fires its twin guns - or boosts you on when there is nothing to shoot.",
                         new String[]{
                                 "Each stroke's power against your own typical watts sets how hard the shot hits - about 1.25x your typical is a gold HEAVY shot",
                                 "Boat speed closes the gap on the raider you are chasing - ease off and it pulls away",
                                 "Steady rowing keeps your shields recharging"},
                         new String[]{
                                 "Three strokes launch the fighter; after that it flies itself after the nearest raider",
-                                "Every drive fires - stay in range and keep pulling to take each wave down",
+                                "Enemy in range: every drive fires. Nothing in range: every drive boosts - close the gap, or reach the next wave sooner",
                                 "Every fourth wave a gunship arrives: row about 12% over your typical for 10 seconds to break its shield",
                                 "If your shields fail you limp along slower until they recharge - no game over"});
             case "FIRE BRIGADE":
@@ -206,7 +206,7 @@ final class GameInfo {
                                 "Power held for 8-10 s in challenges, and for 15 s at each SURGE-or-EASE decision",
                                 "How even your strokes are - in chapter 4 an uneven stroke makes noise"},
                         new String[]{
-                                "Just row: every drive fires - chain kills inside 4.5 s for a bonus; six chapters, about 39 minutes, saved where you stop",
+                                "Just row: every drive fires, or boosts the ship when nothing is near - chain kills inside 4.5 s for a bonus; six chapters, about 39 minutes, saved where you stop",
                                 "When a challenge flashes up, hold your power until the bar fills; in chapter 4 row steady or the searchlights find you",
                                 "At a decision, SURGE for 15 s for the bold route or row easy for the safe one - no game over"});
             case "SHUFFLE":

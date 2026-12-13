@@ -316,8 +316,10 @@ final class StarshipEscape extends StarshipScene {
     void step(float dt, float prog) {
         double now = g.now();
         float speed = g.boatSpeed();
-        float scroll = speed * ppm * dt;
-        worldM += speed * dt;
+        // The afterburner rushes the ground past; a trench or minefield keeps its own timing.
+        float rush = piece == 0 ? 1f + 0.9f * boost : 1f;
+        float scroll = speed * ppm * dt * rush;
+        worldM += speed * dt * rush;
         float d = g.drive();
         // Fast attack, slow release: the skiff lunges on the drive and settles through the recovery.
         push += (d - push) * Math.min(1f, dt * (d > push ? 9f : 2.2f));
@@ -367,7 +369,7 @@ final class StarshipEscape extends StarshipScene {
         stepScheduled(now);
         stepArty(dt, now, prog, play, scroll);
         stepCraters(dt, scroll);
-        stepStreaks(dt, speed);
+        stepStreaks(dt, speed * rush);
 
         // Shells: the challenge.
         if (shellNext < SHELL_AT.length && prog >= SHELL_AT[shellNext] && piece == 0) {
@@ -441,6 +443,12 @@ final class StarshipEscape extends StarshipScene {
     void onFire(float k) {
         double now = g.now();
         int t = target(-1);
+        if (t < 0) {
+            // Nobody behind us: the stroke goes to the engines, and we run into the next drone sooner.
+            afterburn(k, skiffX - skiffW * 0.5f, skiffY + skiffH * 0.6f, skiffX, skiffY - 90f * u);
+            nextSpawn = Math.min(nextSpawn, now + 0.6);
+            return;
+        }
         shoot(t, k, 0f, now);
         if (k >= 1.3f) {
             // A big pull: a second bolt, at another drone if there is one.
@@ -483,15 +491,8 @@ final class StarshipEscape extends StarshipScene {
         bTgt[b] = t;
         bX0[b] = muzzleX;
         bY0[b] = muzzleY;
-        if (t >= 0) {
-            bX1[b] = dX[t];
-            bY1[b] = dY[t];
-        } else {
-            // Nothing to shoot: into the dark, and the next drone comes sooner.
-            bX1[b] = -120f * u;
-            bY1[b] = muzzleY - (200f + rnd.nextFloat() * 120f) * u;
-            nextSpawn = Math.min(nextSpawn, now + 0.6);
-        }
+        bX1[b] = dX[t];
+        bY1[b] = dY[t];
         float dx = bX1[b] - bX0[b];
         float dy = bY1[b] - bY0[b];
         float dist = (float) Math.sqrt(dx * dx + dy * dy);
@@ -1206,11 +1207,11 @@ final class StarshipEscape extends StarshipScene {
     }
 
     private void drawStreaks(Canvas c) {
-        float a = clamp01((g.speedK() - 0.35f) / 0.7f);
+        float a = clamp01((g.speedK() - 0.35f) / 0.7f + boost);
         if (a < 0.02f) {
             return;
         }
-        float stretch = 0.5f + 0.7f * g.speedK();
+        float stretch = 0.5f + 0.7f * g.speedK() + 2.2f * boost;
         int n = 0;
         for (int i = 0; i < STN; i++) {
             if (stX[i] > w) {
@@ -1354,10 +1355,11 @@ final class StarshipEscape extends StarshipScene {
             }
         }
         float lead = (g.powerK - 1f) * 120f * u;
-        skiffX = w * 0.50f + 70f * u * push + Math.max(-90f * u, Math.min(110f * u, lead)) + exitK * w;
+        skiffX = w * 0.50f + 70f * u * push + Math.max(-90f * u, Math.min(110f * u, lead))
+                + 90f * u * boost + exitK * w;
         float sh = skiffH;
         skiffY = groundTop - sh - 26f * u + bob - jump;
-        float pitch = -4.5f * push + pitchKick + (piece == 1 && jumped && jump > 0 ? -9f : 0f);
+        float pitch = -4.5f * push - 2.5f * boost + pitchKick + (piece == 1 && jumped && jump > 0 ? -9f : 0f);
         float left = skiffX - skiffW * 0.5f;
         float ks = skiffW / 600f;
         // The stern gun's pivot and muzzle in screen space, through the skiff's pitch.
@@ -1385,10 +1387,12 @@ final class StarshipEscape extends StarshipScene {
         c.save();
         c.rotate(pitch, rcx, rcy);
         c.translate(left, skiffY);
-        float thrust = (30f + 150f * push * (0.55f + 0.45f * Math.min(1.6f, g.lastFireK))) * u;
+        float thrust = (30f + 150f * push * (0.55f + 0.45f * Math.min(1.6f, g.lastFireK)) + 230f * boost) * u;
+        boolean burning = boost > 0.25f;
         for (int i = 0; i < 2; i++) {
             float ny = sh * StarshipArt.SKIFF_NOZZLES[i * 2 + 1];
-            flame(c, 2 * u, ny, thrust * (i == 0 ? 1f : 0.85f), 11 * u, 0xC0FF6A20, 0xE0FFC040);
+            flame(c, 2 * u, ny, thrust * (i == 0 ? 1f : 0.85f), (11 + 8 * boost) * u,
+                    burning ? 0xD0409CFF : 0xC0FF6A20, burning ? 0xF0A8E4FF : 0xE0FFC040);
         }
         for (int i = 0; i < 2; i++) {
             float px = skiffW * StarshipArt.SKIFF_PADS[i * 2];

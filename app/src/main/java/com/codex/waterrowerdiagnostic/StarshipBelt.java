@@ -553,6 +553,12 @@ final class StarshipBelt extends StarshipScene {
                 }
             }
         }
+        if (type == 0) {
+            // Clear space ahead: nothing to shoot, so the stroke goes to the engines.
+            float ey = h * 0.70f;
+            afterburn(k, shipScreenX(), ey, shipScreenX(), ey - 200f * u);
+            return;
+        }
         recoil = 1f;
         float sx = shipScreenX();
         float sy = h * 0.70f - 26 * u * push;
@@ -1081,8 +1087,8 @@ final class StarshipBelt extends StarshipScene {
         c.save();
         c.rotate(bank, sx, sy);
         // Engine glow behind the hull, then the hull, then the hot throats.
-        float thrust = 0.35f + 0.65f * push * Math.min(1.5f, Math.max(0.5f, g.lastFireK));
-        boolean blue = piece == 2 && now - pieceAt < 6;
+        float thrust = Math.min(1.2f, 0.35f + 0.65f * push * Math.min(1.5f, Math.max(0.5f, g.lastFireK)) + 0.8f * boost);
+        boolean blue = (piece == 2 && now - pieceAt < 6) || boost > 0.25f;
         int hue = blue ? 0x6FA8FF : 0xFFA040;
         for (int i = 0; i < 3; i++) {
             float ex = sx - bw / 2f + bw * StarshipArt.REAR_ENGINES[i * 2];

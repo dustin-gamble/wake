@@ -1826,6 +1826,7 @@ final class StarshipGame extends GameView {
         scene = scenes[chapter];
         sceneChapter = chapter;
         scene.ensure(getWidth(), getHeight());
+        scene.boost = 0f;
         scene.enter(progress());
     }
 
@@ -1893,6 +1894,7 @@ final class StarshipGame extends GameView {
         float sdt = hitStop > 0 ? dt * 0.15f : dt;
         hitStop = Math.max(0f, hitStop - dt);
         if (scene != null && close < 0.999f) {
+            scene.stepBoost(sdt);
             scene.step(sdt, sceneChapter == chapter ? progress() : 1f);
         }
         shake.step(dt);

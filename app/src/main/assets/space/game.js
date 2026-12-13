@@ -5,11 +5,13 @@
  * space.js reads the state and turns Game.events into effects.
  *
  * Rowing is the only input:
- *   - Every drive fires (the shot and its k come from Java, STARSHIP / FIRE BRIGADE's detector).
+ *   - Every drive acts (its moment and its k come from Java, STARSHIP / FIRE BRIGADE's detector):
+ *     with an enemy in gun range it fires, with nothing in reach it lights the afterburner instead.
  *     k is that stroke's power over the rower's typical; k >= 1.25 is a heavy shot.
+ *   - The space between waves is a distance, not a wait: boosting brings the next wave sooner.
  *   - The coasted boat speed is your speed. The target flees at a fraction of the rower's typical
  *     speed, so steady rowing closes the gap, harder rowing closes it fast, and resting lets it go.
- *   - Shots only hit inside gun range. Damage counts when the bolt arrives, never when an animation
+ *   - The guns only fire inside gun range. Damage counts when the bolt arrives, never when an animation
  *     ends.
  *   - Shields recharge while you keep rowing. If they fail you limp (slower, smoking, streak lost)
  *     until rowing brings them back. Nobody game-overs.
@@ -38,6 +40,14 @@ var Game = (function () {
   var SHIELD_DOWN_SECONDS = 12;
   var REST_AFTER = 8;         // seconds without a stroke before the raiders back off
   var LAUNCH_STROKES = 3;
+  // The afterburner: extra speed on top of the boat's own, bleeding off over BOOST_TAU seconds, so
+  // one boost is worth about (speed added x BOOST_TAU) metres.
+  var BOOST_TAU = 1.0;
+  var BOOST_V = 150;          // m/s a typical pull adds: it doubles the fighter's speed for a moment
+  var BOOST_MAX = 280;
+  var BOOST_STAND_OFF = 115;  // chasing, a boost carries you to here and no closer
+  var NEXT_WAVE_M = 800;      // open space to cross between waves: ~5.5 s of rowing, ~3.5 s boosted
+  var DRIFT_V = 90;           // ...and the least it closes at, so a rest is never a dead end
 
   /* ---------------- the path: a loop round the station, arc-length parametrised ---------------- */
 
@@ -189,7 +199,9 @@ var Game = (function () {
   var player = {
     s: 0, lx: 0, ly: 0, vlx: 0, vly: 0,
     pos: [0, 0, 0], F: [0, 0, 1], U: [0, 1, 0], L: [1, 0, 0], bank: 0, v: 0,
-    shield: 100, down: false, flash: 0, hits: [], limp: 0, recoil: 0, gunSide: 0, eng: 1
+    shield: 100, down: false, flash: 0, hits: [], limp: 0, recoil: 0, gunSide: 0, eng: 1,
+    boost: 0,      // m/s the afterburner is adding right now
+    burn: 0        // 0..1.3, the afterburner as it looks (plume, camera, streaks)
   };
   for (var ph = 0; ph < 3; ph++) {
     player.hits.push({ x: 0, y: 0, z: 1, age: 9 });
@@ -214,7 +226,7 @@ var Game = (function () {
   for (var bi = 0; bi < MAXB; bi++) {
     bolts.push({ on: false, mine: true, heavy: false, k: 1, t: 0, T: 1, sx: 0, sy: 0, sz: 0, foe: null, hit: false,
       ox: 0, oy: 0, oz: 0, x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 1, over: 0, dmg: 0, shielded: false, gun: 0,
-      reason: '', twin: false, ex: 0, ey: 0, ez: 0 });
+      twin: false, ex: 0, ey: 0, ez: 0 });
   }
   var boltNext = 0;
 
@@ -256,12 +268,12 @@ var Game = (function () {
   var hud = {
     wave: 0, best: 0, kills: 0, lifeKills: 0, streak: 0, bestStreak: 0, left: 0, total: 0,
     gap: 0, gapRate: 0, inRange: false, target: null, surge: 0, gunship: false, shieldDownT: 0,
-    phase: 'launch', launchLeft: LAUNCH_STROKES, resting: false, breather: 0, lastMiss: '', missT: -100,
-    shots: 0, hitsLanded: 0
+    phase: 'launch', launchLeft: LAUNCH_STROKES, resting: false, ahead: 0, lastMiss: '', missT: -100,
+    shots: 0, hitsLanded: 0, boosts: 0
   };
 
   var game = {
-    t: 0, wave: 0, phase: 'launch', breather: 0, target: null, gap: START_GAP, gapRate: 0,
+    t: 0, wave: 0, phase: 'launch', ahead: 0, target: null, gap: START_GAP, gapRate: 0,
     startStrokes: -1, surge: 0, shieldDownT: 0, waveKills: 0, waveTotal: 0, gunshipDeathT: -1,
     gunshipBooms: 0, lastFoeFire: 0
   };
@@ -468,22 +480,29 @@ var Game = (function () {
     return BOLT_T0 + (BOLT_T1 - BOLT_T0) * Math.max(0, Math.min(1, (range - MIN_GAP) / (RANGE - MIN_GAP)));
   }
 
-  /** A drive landed in Java with power k (over typical). Called from the feed. */
+  /**
+   * A drive landed in Java with power k (over typical). Called from the feed. An enemy in reach gets
+   * the guns; otherwise the stroke goes to the engines (the rower: "rather than shooting if no
+   * enemies, have it boost in propulsion").
+   */
   function fire(k) {
     input.k = k;
     input.lastShotT = game.t;
-    hud.shots++;
-    if (game.phase === 'launch') {
+    var heavy = k >= HEAVY_K;
+    var tgt = game.phase === 'fight' ? game.target : null;
+    if (tgt && (!tgt.on || tgt.dying > 0)) {
+      tgt = null;
+    }
+    var P = player;
+    var range = tgt ? dist(P.pos, tgt.pos) : 0;
+    if (!tgt || range > RANGE + (heavy ? 30 : 0)) {
+      boost(k, range);
       return;
     }
-    var heavy = k >= HEAVY_K;
-    var tgt = game.target;
-    var P = player;
-    var range = tgt ? dist(P.pos, tgt.pos) : 9999;
-    var inRange = tgt && tgt.dying === 0 && range <= RANGE + (heavy ? 30 : 0);
-    var evade = tgt && tgt.kind === 'raider' && !heavy ? Math.min(0.28, 0.04 * (game.wave - 1)) * (range < 110 ? 0.5 : 1) : 0;
-    var hit = !!inRange && rand() >= evade;
-    var T = tgt && inRange ? boltTime(range) : BOLT_T1;
+    hud.shots++;
+    var evade = tgt.kind === 'raider' && !heavy ? Math.min(0.28, 0.04 * (game.wave - 1)) * (range < 110 ? 0.5 : 1) : 0;
+    var hit = rand() >= evade;
+    var T = boltTime(range);
     var ox = (rand() - 0.5) * 2;
     var oy = (rand() - 0.5) * 2;
     // Both wing guns fire together. The left bolt carries the shot (damage, score, callout); the
@@ -505,24 +524,36 @@ var Game = (function () {
       b.sy = P.pos[1] + P.L[1] * gx + P.U[1] * -0.34 + P.F[1] * 1.2;
       b.sz = P.pos[2] + P.L[2] * gx + P.U[2] * -0.34 + P.F[2] * 1.2;
       b.hit = hit;
-      b.reason = inRange ? 'jink' : 'range';
       b.dmg = b.twin ? 0 : k * (heavy ? 1.5 : 1);
       b.over = 0;
       b.T = T;
-      // a miss passes beside the target, a long shot dies short of it
+      // a miss passes beside the target
       b.ox = ox + (g ? -0.15 : 0.15);
       b.oy = oy;
       b.oz = 0;
       emit('muzzle', b.sx, b.sy, b.sz, g, heavy ? 1 : 0, null, '');
     }
-    if (tgt && !inRange) {
-      hud.lastMiss = 'range';
-      hud.missT = game.t;
-    } else if (tgt && !hit) {
+    if (!hit) {
       hud.lastMiss = 'jink';
       hud.missT = game.t;
     }
     player.recoil = 1;
+  }
+
+  /**
+   * The afterburner. range: metres to a target out of gun range, or 0 with nothing to chase. Chasing,
+   * the added speed is trimmed to arrive in gun range rather than shoot past it.
+   */
+  function boost(k, range) {
+    var P = player;
+    var add = BOOST_V * k;
+    if (range > 0) {
+      add = Math.min(add, Math.max(50, (range - BOOST_STAND_OFF) / BOOST_TAU - P.boost));
+    }
+    P.boost = Math.min(BOOST_MAX, P.boost + add);
+    P.burn = Math.min(1.3, Math.max(P.burn, 0.5 + 0.5 * k));
+    hud.boosts++;
+    emit('boost', P.pos[0], P.pos[1], P.pos[2], k, range > 0 ? 1 : 0, null, '');
   }
 
   function stepBolts(dt) {
@@ -623,7 +654,7 @@ var Game = (function () {
       return;
     }
     if (!b.hit) {
-      emit(b.reason === 'range' ? 'fizzle' : 'whiff', b.x, b.y, b.z, 0, 0, f, '');
+      emit('whiff', b.x, b.y, b.z, 0, 0, f, '');
       return;
     }
     hud.hitsLanded++;
@@ -955,10 +986,13 @@ var Game = (function () {
   function stepPlayer(dt) {
     var P = player;
     var boat = input.speed;
-    var v = boat * G * (P.down ? 0.72 : 1);
+    var v = boat * G;
     if (game.phase === 'launch') {
       v = Math.max(v, 38);   // idling along before the first strokes
     }
+    P.boost *= Math.exp(-dt / BOOST_TAU);
+    P.burn = Math.max(0, P.burn - dt * 0.75);
+    v = (v + P.boost) * (P.down ? 0.72 : 1);
     P.v += (v - P.v) * Math.min(1, dt * 6);
     P.s += P.v * dt;
     if (P.s > LEN * 1000) {
@@ -1063,14 +1097,14 @@ var Game = (function () {
       }
       if (liveFoes() === 0 && (game.gunshipDeathT < 0 || game.t - game.gunshipDeathT > 2.2)) {
         game.phase = 'breather';
-        game.breather = 5;
+        game.ahead = NEXT_WAVE_M;
         emit('banner', 0, 0, 0, 2.6, 0, null, 'WAVE ' + game.wave + ' CLEAR');
         emit('clear', 0, 0, 0, game.wave, 0, null, '');
       }
     } else if (game.phase === 'breather') {
       stepFoes(dt, P.v);
-      game.breather -= dt;
-      if (game.breather <= 0) {
+      game.ahead -= Math.max(DRIFT_V, P.v) * dt;
+      if (game.ahead <= 0) {
         startWave(game.wave + 1);
       }
     }
@@ -1099,7 +1133,7 @@ var Game = (function () {
     hud.shieldDownT = game.shieldDownT;
     hud.phase = game.phase;
     hud.resting = input.resting && game.phase !== 'launch';
-    hud.breather = game.breather;
+    hud.ahead = game.phase === 'breather' ? Math.max(0, game.ahead) : 0;
   }
 
   /* ---------------- set-up ---------------- */

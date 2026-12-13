@@ -252,7 +252,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.36.3-debug
+3.36.4-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -420,7 +420,10 @@ each replaced by a **symlink at its old path**, so every command in this file st
 - `work/android-sdk` and `work/tools` (Gradle) -> `/Volumes/Storage/Developer/wake/work/`
 - `~/wake-android-sdk` (emulator, platform-tools, system image) -> `/Volumes/Storage/Developer/wake/`
 - archived `server/data/events-*.jsonl` captures -> `/Volumes/Storage/Developer/wake/server-data/`
-  (the live `events.jsonl` stays on the Mac)
+- the live `server/data/events.jsonl` (moved 2026-12-13, owner's OK) -> same `server-data/` folder.
+  With the card out, the dashboard still runs but **new events are lost without an error**
+  (`appendFile` ignores failures). `POST /api/session/reset` renames the link, so the next capture
+  starts as a plain file on the Mac: link it to the card again.
 
 **With the card out, builds, adb and the emulator fail** with "No such file or directory" on a path
 that `ls` shows as a symlink. Plug the card in; nothing needs re-installing. Every move is listed in
@@ -1273,6 +1276,21 @@ floor, the fallback is pre-rendered sprites (render the ships from many angles o
   - Kill smoke is capped at 150 px and fades near the camera.
   - The route is an 8 km loop past the lava limb, the ring and the station, so a set piece is behind the target about 70% of the time.
   - Emulator unchanged at p50 17 / p90 33 ms at 0.6.
+- **3.36.4, a drive with nothing to shoot boosts instead** (the rower: "rather than shooting if no
+  enemies, have it boost in propulsion"). They had hit it in SPACE: eight waves in 2:16, each followed
+  by a 5 s wait, and every wave spawning 20 m beyond gun range.
+  - `Game.fire(k)` fires only with a live target in range (160 m, 190 heavy); otherwise `boost(k,
+    range)` adds up to 150 m/s x k, bleeding off over `BOOST_TAU` 1 s. A stroke does one or the other,
+    never both (checked by sampling `hud.shots` / `hud.boosts`). It still sets `input.k` and
+    `lastShotT`, so the gunship surge and shields are unchanged.
+  - The gap between waves is a **distance** (`NEXT_WAVE_M` 800), not a timer, so boosting brings the
+    next wave sooner; it always closes at 90 m/s or more. Chasing, a boost is trimmed to arrive at 115 m.
+  - Look (`player.burn`): long plumes, a shock ring, wider view, and `drawRush`'s 40 tapered streaks.
+    **Streak width depends on the atlas cell:** STREAK and SPARK are mostly soft falloff and draw as
+    hairlines; use TRAIL for a line that must read at half resolution. Cut first: RUSH 40 -> 20.
+- **First tablet `perf` (2026-12-13, 3.36.3): page p50 24 ms (~40 fps), p90 40-48 ms**, jank 44% in the
+  first minute then ~31%, js 4 ms, 8-14 draws, 10-20k triangles. It fell to the 0.5 resolution floor
+  within 11 s and stayed there. Under the 33 ms cut-off, so real 3D stays, but at half resolution.
 - **Kill the agent's headless Chrome when a page harness finishes.** One left running at 426% CPU doubled
   the emulator's frame times and nearly read as a regression. `pgrep -fl chrome-prof` before measuring.
 - Cut first if the tablet stutters: the resolution cap (stop scaling past 0.8), dust and sun
@@ -1606,6 +1624,16 @@ untouched.
   `WAKE-STROKE`; `adb logcat -v epoch -s WAKE-STROKE WAKE-SHOT` and pair each meter stroke with the
   shots before the next. The pulse meter misses a stroke or two while the paddle spins back up after a
   stop - check those against the S4 `counter` in the same lines before calling a shot spurious.
+
+### 3.36.4: STARSHIP boosts when nothing is near
+
+Same request as SPACE's. `StarshipScene.afterburn()` / `boost` (0..1.3, gone in ~1.2 s) replaces the shot
+into the dark in ESCAPE, REACTOR, BELT, STEALTH and WORMHOLE; the "next enemy comes sooner" line each
+already had is kept. It is **looks only**: plume, lunge, scroll and streaks, no score. STEALTH's `lunge` is
+subtracted where the sentry beams test the ship, and WORMHOLE's junk and throat keep the unboosted flow.
+BATTLE always has a cruiser to hit, and BELT nearly always has a rock, so those two almost never boost; on
+the demo rower STEALTH boosted 6 of 17 strokes and WORMHOLE 3 of 17. Local builds log `boost k` beside
+`shot t` under `WAKE-SHOT`.
 
 ## Home cards play a flipbook of the game (3.29.0)
 

@@ -233,10 +233,12 @@ final class StarshipWormhole extends StarshipScene {
         lastDrive = d;
         boolean gold = piece == 1 && now - pieceAt < 30;
         float flow = (2.5f + speed * 6.0f) * (1f + 0.35f * push) * (gold ? 1.35f : 1f) * (1f + 3f * exitK);
-        travel += flow * dt;
+        // The afterburner rushes the walls and streaks past; junk and the throat keep their own speed.
+        float rush = flow * (1f + 0.9f * boost);
+        travel += rush * dt;
         spin += dt * (0.15f + 0.25f * push);
         for (int i = 0; i < STREAKS; i++) {
-            sz[i] -= flow * 1.7f * dt;
+            sz[i] -= rush * 1.7f * dt;
             if (sz[i] < 0.8f) {
                 sa[i] = rnd.nextFloat() * 6.2832f;
                 sr[i] = 0.70f + rnd.nextFloat() * 0.25f;
@@ -501,11 +503,13 @@ final class StarshipWormhole extends StarshipScene {
         }
         double now = g.now();
         float kk = Math.min(2f, k);
-        muzzleAt = now;
-        muzzleK = kk;
-        g.shake.kick((2f + 2.5f * kk) * u);
         boolean throat = g.eventId() == EV_THROAT && thActive;
         int t = pickJunk(-1);
+        if (t >= 0 || throat) {
+            muzzleAt = now;
+            muzzleK = kk;
+            g.shake.kick((2f + 2.5f * kk) * u);
+        }
         if (t >= 0 && (!throat || jZ[t] < 16f || jSlab[t])) {
             fireBolt(t, kk);
             if (kk >= 1.3f) {
@@ -519,8 +523,8 @@ final class StarshipWormhole extends StarshipScene {
                 fireBolt(T_CLAMP + (clampNext++ & 3), kk * 0.7f);
             }
         } else {
-            // A shot into the light - and something up the pipe comes loose sooner.
-            fireBolt(T_FREE, kk);
+            // A clear pipe: the stroke goes to the engines - and something ahead comes loose sooner.
+            afterburn(kk, shipX(), shipY(), shipX(), shipY() - 190f * u);
             if (!g.decisionActive()) {
                 nextJunkAt = Math.min(nextJunkAt, now + 1.4);
             }
@@ -819,7 +823,7 @@ final class StarshipWormhole extends StarshipScene {
 
     private void drawStreaks(Canvas c) {
         int n = 0;
-        float len = 1.6f + 3f * push;
+        float len = 1.6f + 3f * push + 5f * boost;
         for (int i = 0; i < STREAKS; i++) {
             float z0 = sz[i];
             float z1 = z0 + len;
@@ -1118,8 +1122,8 @@ final class StarshipWormhole extends StarshipScene {
         boolean gold = piece == 1 && now - pieceAt < 30;
         c.save();
         c.rotate(bank, sx, sy);
-        float thrust = 0.35f + 0.65f * push * Math.min(1.3f, Math.max(0.5f, g.powerK));
-        int hue = gold ? 0xFFD070 : 0xC890FF;
+        float thrust = Math.min(1.2f, 0.35f + 0.65f * push * Math.min(1.3f, Math.max(0.5f, g.powerK)) + 0.8f * boost);
+        int hue = gold ? 0xFFD070 : boost > 0.25f ? 0x8FD8FF : 0xC890FF;
         for (int i = 0; i < 3; i++) {
             float ex = sx - bw / 2f + bw * StarshipArt.REAR_ENGINES[i * 2];
             float ey = sy - bh / 2f + bh * StarshipArt.REAR_ENGINES[i * 2 + 1];

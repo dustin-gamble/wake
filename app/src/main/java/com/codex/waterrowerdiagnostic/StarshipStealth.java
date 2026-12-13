@@ -71,6 +71,8 @@ final class StarshipStealth extends StarshipScene {
     private double sprintAt = -1;
     private float sprintK;
     private float surge;
+    /** How far the afterburner has thrown the ship forward; left out of who-can-see-us, it is only looks. */
+    private float lunge;
     private double shotAt = -10;
     private float shotY;
     private boolean shotHit;
@@ -268,7 +270,7 @@ final class StarshipStealth extends StarshipScene {
         surge = Math.max(0f, surge - dt * 1.4f);
         float dashTarget = piece == 1 && now - pieceAt < 4 ? 1f : 0f;
         dash += (dashTarget - dash) * Math.min(1f, dt * (dashTarget > dash ? 2.5f : 0.8f));
-        worldPx += speed * ppm * dt * (1f + 0.8f * sprintK + 0.5f * surge + 3f * exitK);
+        worldPx += speed * ppm * dt * (1f + 0.8f * sprintK + 0.5f * surge + 0.9f * boost + 3f * exitK);
         noise = Math.max(0f, noise - dt * 7f);
         placeShip(now);
 
@@ -323,7 +325,8 @@ final class StarshipStealth extends StarshipScene {
         float bob = (float) Math.sin(now * 0.9) * 8 * u;
         boolean shadow = piece == 2 && now - pieceAt < 8;
         float dip = shadow ? 90 * u * smooth((float) ((now - pieceAt) / 1.5)) * smooth((float) ((8 - (now - pieceAt)) / 1.5)) : 0;
-        shipX = w * 0.34f + 260 * u * dash + 44 * u * push + 170 * u * sprintK + 80 * u * surge + exitK * w;
+        lunge = 80 * u * boost;
+        shipX = w * 0.34f + 260 * u * dash + 44 * u * push + 170 * u * sprintK + 80 * u * surge + lunge + exitK * w;
         shipY = h * 0.55f + bob + dip;
     }
 
@@ -367,7 +370,7 @@ final class StarshipStealth extends StarshipScene {
                     float dist = (shipY - ly) / sin;
                     if (dist > 0 && dist < coneLen) {
                         float gx = lx + (float) Math.cos(r) * dist;
-                        if (Math.abs(gx - shipX) < hullHalf + dist * 0.12f) {
+                        if (Math.abs(gx - (shipX - lunge)) < hullHalf + dist * 0.12f) {
                             sOver[i] = true;
                             sSeen[i] += dt;
                             if (over < 0 || sSeen[i] > sSeen[over]) {
@@ -376,7 +379,7 @@ final class StarshipStealth extends StarshipScene {
                         }
                     }
                 }
-                if (!sPassed[i] && sX[i] < shipX - shipW * 0.5f - 60f * u) {
+                if (!sPassed[i] && sX[i] < shipX - lunge - shipW * 0.5f - 60f * u) {
                     sPassed[i] = true;
                     if (sSeen[i] > 0.6f && !alarm && play) {
                         // Its light sat on us and saw a garbage scow.
@@ -844,8 +847,9 @@ final class StarshipStealth extends StarshipScene {
                 }
             }
         } else {
-            // Nothing to jam: a ping into the dark - and something out there heard it.
-            fireDart(-1, kk);
+            // Nothing to jam: the stroke goes to the engines - a quiet blue push, no louder than the
+            // stroke itself - and the next sentry is closer.
+            afterburn(kk, shipX - shipW * 0.5f, shipY, shipX, popY(shipY - shipH * 0.95f));
             if (!alarm && !g.eventActive() && !g.decisionActive()) {
                 nextSentryAt = Math.min(nextSentryAt, now + 2.2);
             }
@@ -993,7 +997,7 @@ final class StarshipStealth extends StarshipScene {
         if (prog > 0.69f && prog < 0.9f) {
             drawVault(c, now);
         }
-        float streakK = Math.max(sprintK, dash);
+        float streakK = Math.max(Math.max(sprintK, dash), Math.min(1f, boost));
         if (streakK > 0.05f) {
             drawStreaks(c, now, streakK);
         }
@@ -1262,10 +1266,10 @@ final class StarshipStealth extends StarshipScene {
         float top = shipY - sh / 2f;
         // Whisper drive: soft blue on the drive, never a roar - unless dashing or sprinting.
         float hot = Math.max(dash, sprintK);
-        float thrust = (16f + 90f * push + 260f * dash + (140f + 150f * surge) * sprintK) * u;
+        float thrust = (16f + 90f * push + 260f * dash + (140f + 150f * surge) * sprintK + 220f * boost) * u;
         c.save();
         c.translate(left, top);
-        c.rotate(-1.5f * push + 2f * dash + 1.5f * surge * sprintK, shipW * 0.5f, sh * 0.5f);
+        c.rotate(-1.5f * push + 2f * dash + 1.5f * surge * sprintK - 1.5f * boost, shipW * 0.5f, sh * 0.5f);
         for (int i = 0; i < 3; i++) {
             flame(c, shipW * StarshipArt.SIDE_NOZZLE_X, sh * StarshipArt.SIDE_NOZZLE_Y[i], thrust, 14 * u,
                     hot > 0.2f ? 0xC0FF8A30 : 0x806FA8FF, hot > 0.2f ? 0xE0FFD060 : 0xB0BFDFFF);

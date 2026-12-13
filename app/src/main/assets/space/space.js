@@ -240,7 +240,8 @@ function solveCamH(B, d, y, want) {
 
 function stepCamera(dt) {
   var P = Game.player;
-  var back = CAM_BACK + Math.min(5, P.v / 50);
+  // the afterburner leaves the camera behind for a moment
+  var back = CAM_BACK + Math.min(5, P.v / 50) + 3 * P.burn;
   // up: half the fighter's bank, half the world's
   camUpRef[0] = 0.45 * P.U[0];
   camUpRef[1] = 0.55 + 0.45 * P.U[1];
@@ -385,9 +386,9 @@ function stepCamera(dt) {
   cam.U[1] = cam.R[2] * F[0] - cam.R[0] * F[2];
   cam.U[2] = cam.R[0] * F[1] - cam.R[1] * F[0];
   // Field of view opens with speed, and kicks on every shot (harder on a heavy one).
-  var fov = BASE_FOV + Math.min(9, P.v / 22) + cam.kick * 2.2;
+  var fov = BASE_FOV + Math.min(9, P.v / 22) + cam.kick * 2.2 + 10 * P.burn;
   cam.kick = Math.max(0, cam.kick - dt * 4);
-  cam.fov += (fov * Math.PI / 180 - cam.fov) * (1 - Math.exp(-dt * 3));
+  cam.fov += (fov * Math.PI / 180 - cam.fov) * (1 - Math.exp(-dt * (4 + 5 * P.burn)));
 }
 
 /* ---------------- effects: atlas cells, sprites and streaks ---------------- */
@@ -991,9 +992,23 @@ function handle(e) {
       break;
     case 'fizzle':
       emitP(K_GLOW, C.BLOB, e.x, e.y, e.z, pVel[0] * 0.9, pVel[1] * 0.9, pVel[2] * 0.9, 0.3, 1.5, 4, 120, 220, 255, 160, 0);
-      if (Game.hud.target) {
-        screenCallout('OUT OF RANGE', 'miss', 0.9);
+      break;
+    case 'boost':
+      // nothing in reach: the stroke went to the engines. A shock ring and a wash of blue light
+      // behind the fighter, the camera kicked back; the plume and streaks follow player.burn.
+      cam.kick = Math.max(cam.kick, 1.2);
+      cam.shake = Math.min(1.2, cam.shake + 0.1 + 0.14 * e.a);
+      boostAt = T;
+      var pe = Ships.get('player').engines;
+      for (var be = 0; be < pe.length; be++) {
+        engineWorld(P, pe[be].p, engW);
+        emitP(K_RING, C.RING, engW[0], engW[1], engW[2], pVel[0] * 0.86, pVel[1] * 0.86, pVel[2] * 0.86, 0.4, 0.8,
+          5 + 3 * e.a, 120, 225, 255, 230, 0);
+        sparks(engW[0], engW[1], engW[2], pVel[0] * 0.72, pVel[1] * 0.72, pVel[2] * 0.72, 5, 16, 150, 230, 255);
       }
+      flashLight(P.pos[0] - P.F[0] * 7, P.pos[1] - P.F[1] * 7 + 2, P.pos[2] - P.F[2] * 7, pVel[0], pVel[1], pVel[2],
+        26, 0.7, 1.9, 2.8, 0.45);
+      screenCallout('BOOST', e.a >= Game.HEAVY_K ? 'boost big' : 'boost', 0.9);
       break;
     case 'ouch':
       // the shield takes it: a ring of light where it struck, on top of the bubble's ripple
@@ -1039,6 +1054,7 @@ function handle(e) {
 
 var fireFlash = 0;
 var fireHeavy = false;
+var boostAt = -10;          // when the last boost lit, for its shock diamonds
 var shieldBurst = 0;
 var SL = [1, 0, 0];
 var SU = [0, 1, 0];
@@ -1241,7 +1257,10 @@ function drawDust(dt) {
   var dx = cam.x - cam.px;
   var dy = cam.y - cam.py;
   var dz = cam.z - cam.pz;
-  var blur = 0.05;
+  // the afterburner draws the dust out longer, under the rush lines of drawRush
+  var burn = Math.min(1, Game.player.burn);
+  var blur = 0.05 + 0.05 * burn;
+  var wide = 1 + burn;
   for (var i = 0; i < DUST; i++) {
     var o = i * 3;
     var x = dust[o] - dx;
@@ -1257,11 +1276,51 @@ function drawDust(dt) {
     if (d < 4 || d > h) {
       continue;
     }
-    var a = 150 * Math.min(1, (d - 4) / 12) * (1 - d / h);
-    streak(x, y, z, x + cam.vx * blur, y + cam.vy * blur, z + cam.vz * blur, 0.06 + d * 0.0012, C.SPARK, false,
-      190, 215, 255, a, a * 0.2, 0);
+    var a = (150 + 90 * burn) * Math.min(1, (d - 4) / 12) * (1 - d / h);
+    streak(x, y, z, x + cam.vx * blur, y + cam.vy * blur, z + cam.vz * blur, (0.06 + d * 0.0012) * wide, C.SPARK, false,
+      190 - 50 * burn, 215 + 10 * burn, 255, a, a * 0.2, 0);
   }
   void dt;
+}
+
+/*
+ * The rush: bold streaks in a tunnel round the line of flight while the afterburner burns. The dust
+ * alone was too thin and too sparse to say "faster" at the tablet's half resolution.
+ */
+var RUSH = 40;
+var RUSH_L = 190;
+var rushRun = 0;
+
+function drawRush(dt) {
+  var P = Game.player;
+  var b = Math.min(1, P.burn * 1.3);
+  if (b < 0.02) {
+    return;
+  }
+  rushRun += dt * (160 + P.v * 1.1);
+  for (var i = 0; i < RUSH; i++) {
+    var h1 = (i * 0.6180340) % 1;
+    var h2 = (i * 0.7548777 + 0.31) % 1;
+    var h3 = (i * 0.5698403 + 0.67) % 1;
+    var ang = h1 * 6.2832;
+    var rad = 11 + 30 * h2;
+    var f = 1 - ((rushRun / RUSH_L + h3) % 1);       // 1 far ahead .. 0 level with the camera
+    var d = f * RUSH_L - 8;
+    var len = (16 + 22 * h2) * (0.4 + 0.6 * b);
+    var cx = Math.cos(ang) * rad;
+    var cy = Math.sin(ang) * rad;
+    var x = P.F[0] * d + cam.R[0] * cx + cam.U[0] * cy;
+    var y = P.F[1] * d + cam.R[1] * cx + cam.U[1] * cy;
+    var z = P.F[2] * d + cam.R[2] * cx + cam.U[2] * cy;
+    var a = 215 * b * Math.min(1, (1 - f) * 5) * Math.min(1, f * 9);
+    // tapered at both ends: one strip stopped dead at the near end reads as a cut plank
+    var w = 0.5 + 0.35 * h3;
+    var mx = x + P.F[0] * len * 0.35;
+    var my = y + P.F[1] * len * 0.35;
+    var mz = z + P.F[2] * len * 0.35;
+    streak(x, y, z, mx, my, mz, w, C.TRAIL, false, 150, 218, 255, 0, a, 0);
+    streak(mx, my, mz, x + P.F[0] * len, y + P.F[1] * len, z + P.F[2] * len, w, C.TRAIL, false, 150, 218, 255, a, 0, 0);
+  }
 }
 
 /** The sun: a disc, its glare and starburst, and a few faint ghosts when it is on screen. */
@@ -1342,6 +1401,36 @@ function drawEngine(o, e, thrust, plume, minPx) {
   var len = r * plume * (2.5 + 5 * th);
   streak(x, y, z, x - o.F[0] * len, y - o.F[1] * len, z - o.F[2] * len, r * (0.55 + 0.25 * th), C.STREAK, true,
     c[0], c[1], c[2], 160 + 60 * th, 0, 0);
+}
+
+/**
+ * The afterburner on top of drawEngine: a wide blue-white flare at the nozzle and shock diamonds
+ * down the plume, which run back as it lights. From the chase camera the plume points almost at
+ * us, so the flare carries most of it.
+ */
+function drawAfterburner(o, e, burn) {
+  engineWorld(o, e.p, engW);
+  var x = engW[0] - cam.x;
+  var y = engW[1] - cam.y;
+  var z = engW[2] - cam.z;
+  var b = Math.min(1, burn);
+  var fl = 0.9 + 0.1 * Math.sin(T * 47 + e.p[0]);
+  var r = e.r;
+  sprite(x, y, z, r * (2.6 + 2.2 * b) * fl, 0, C.BLOB, 70, 170, 255, 120 * b, 0);
+  sprite(x, y, z, r * (1.5 + 1.4 * b) * fl, T * 2, C.FLARE, 190, 240, 255, 200 * b, 0);
+  sprite(x, y, z, r * (0.7 + 0.5 * b) * fl, 0, C.CORE, 255, 255, 255, 255 * b, 0);
+  var run = Math.min(1, (T - boostAt) / 0.18);
+  // the long plume: a blue sheath and a white-hot core, reaching back toward the camera
+  var len = (5 + 8 * b) * (0.35 + 0.65 * run) * fl;
+  streak(x, y, z, x - o.F[0] * len, y - o.F[1] * len, z - o.F[2] * len, r * (1.7 + 0.7 * b), C.TRAIL, true,
+    60, 165, 255, 230 * b, 0, 0);
+  streak(x, y, z, x - o.F[0] * len * 0.6, y - o.F[1] * len * 0.6, z - o.F[2] * len * 0.6, r * 0.95, C.TRAIL, true,
+    225, 246, 255, 255 * b, 0, 0);
+  for (var i = 1; i <= 4; i++) {
+    var back = r * (1.1 + 1.9 * i) * (0.4 + 0.6 * run);
+    sprite(x - o.F[0] * back, y - o.F[1] * back, z - o.F[2] * back, r * (0.75 - 0.12 * i) * (0.6 + 0.5 * b), 0, C.CORE,
+      200, 240, 255, (230 - 38 * i) * b * fl, 0);
+  }
 }
 
 /**
@@ -1480,12 +1569,15 @@ function drawShipFx() {
   var P = Game.player;
   var i;
   var pm = Ships.get('player');
-  var thrust = 0.35 + 1.0 * feed.drive + fireFlash * 0.4;
+  var thrust = 0.35 + 1.0 * feed.drive + fireFlash * 0.4 + 0.9 * P.burn;
   if (P.down) {
     thrust *= 0.5 + 0.5 * Math.abs(Math.sin(T * 17));
   }
   for (i = 0; i < pm.engines.length; i++) {
-    drawEngine(P, pm.engines[i], thrust, 1.0, 0);
+    drawEngine(P, pm.engines[i], thrust, 1 + 1.5 * P.burn, 0);
+    if (P.burn > 0.03) {
+      drawAfterburner(P, pm.engines[i], P.burn);
+    }
   }
   drawLights(pm, P, null, 0);
 
@@ -1568,6 +1660,7 @@ function drawFx(dt) {
   drawParticles(0);
   drawSun();
   drawDust(dt);
+  drawRush(dt);
   drawShipFx();
   drawBolts();
   drawParticles(1);
@@ -1692,7 +1785,7 @@ var calls = [];
 function initHud() {
   var ids = ['brk', 'cTL', 'cTR', 'cBL', 'cBR', 'tLbl', 'tName', 'tDist', 'tHpFill', 'arrow', 'ret', 'retFill',
     'shieldBox', 'shieldFill', 'shieldPct', 'waveBox', 'waveText', 'pips', 'scoreBox', 'killNum', 'streakNum',
-    'bestNum', 'surgeBox', 'surgeCap', 'surgeFill', 'gapBox', 'gapText', 'gapRange', 'gapMark', 'gapHint', 'banner',
+    'bestNum', 'surgeBox', 'surgeCap', 'surgeFill', 'gapBox', 'gapCap', 'gapText', 'gapRange', 'gapMark', 'gapHint', 'banner',
     'bannerText', 'say', 'sayText', 'launch', 'launchPips', 'launchText', 'splash', 'splashState'];
   for (var i = 0; i < ids.length; i++) {
     H[ids[i]] = el(ids[i]);
@@ -2157,13 +2250,13 @@ function stepHud(dt) {
       hint = 'IN RANGE - EVERY DRIVE FIRES';
       cls = 'good';
     } else if (rate < -3) {
-      hint = 'CLOSING ' + Math.round(-rate) + ' m/s';
+      hint = 'BOOST IN - CLOSING ' + Math.round(-rate) + ' m/s';
       cls = 'good';
     } else if (rate > 3) {
-      hint = 'PULLING AWAY ' + Math.round(rate) + ' m/s - ROW HARDER';
+      hint = 'PULLING AWAY ' + Math.round(rate) + ' m/s - BOOST AFTER IT';
       cls = 'bad';
     } else {
-      hint = 'HOLDING - ROW A LITTLE HARDER';
+      hint = 'OUT OF RANGE - EVERY DRIVE BOOSTS';
       cls = 'warn';
     }
     setText(H.gapHint, hint);
@@ -2171,14 +2264,29 @@ function stepHud(dt) {
       H.gapHint.__k = cls;
       H.gapHint.className = cls;
     }
+  } else if (h.phase === 'breather') {
+    // open space: the bar counts down the distance to the next wave, and every drive eats into it
+    setText(H.gapText, Math.ceil(h.ahead / 10) * 10 + ' m');
+    if (!H.gapW) {
+      H.gapW = H.gapMark.parentNode.clientWidth || 600;
+    }
+    setXform(H.gapMark, Math.min(1, h.ahead / GAP_SCALE) * H.gapW, 0);
+    setCls(H.gapBox, 'inrange', false);
+    setText(H.gapHint, 'ALL CLEAR - EVERY DRIVE BOOSTS');
+    if (H.gapHint.__k !== 'boostc') {
+      H.gapHint.__k = 'boostc';
+      H.gapHint.className = 'boostc';
+    }
   } else {
     setText(H.gapText, '-');
-    setText(H.gapHint, h.phase === 'breather' ? 'NEXT WAVE IN ' + Math.max(1, Math.ceil(h.breather)) : 'FINDING A TARGET');
+    setText(H.gapHint, 'FINDING A TARGET');
     if (H.gapHint.__k !== '') {
       H.gapHint.__k = '';
       H.gapHint.className = '';
     }
   }
+  setText(H.gapCap, h.phase === 'breather' ? 'NEXT WAVE' : 'TARGET RANGE');
+  setCls(H.gapBox, 'open', h.phase === 'breather');
   // gunship surge
   setShow(H.surgeBox, h.gunship);
   if (h.gunship) {

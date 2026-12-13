@@ -105,6 +105,31 @@ abstract class StarshipScene {
     void onFire(float k) {
     }
 
+    /**
+     * The afterburner, 0..1.3: a drive with nothing to shoot goes to the engines instead of the guns
+     * (the rower: "rather than shooting if no enemies, have it boost in propulsion"). It is how the
+     * scene LOOKS - plume, lunge, the world rushing past - and it never feeds the score.
+     */
+    float boost;
+
+    /** Lights the afterburner; (x, y) is the exhaust, where the shock ring and sparks come from. */
+    final void afterburn(float k, float x, float y, float popX, float popY) {
+        if (BuildConfig.SCREENSHOT_UPLOAD) {
+            android.util.Log.d("WAKE-SHOT", "boost k " + Math.round(k * 100) / 100.0);
+        }
+        float kk = Math.min(1.8f, k);
+        boost = Math.min(1.3f, Math.max(boost, 0.5f + 0.5f * kk));
+        g.shake.kick((3f + 4f * kk) * u);
+        g.ring(x, y, (70f + 60f * kk) * u, 0.4f, 1f, 0xFF8FD8FF);
+        g.sparks(x, y, 6 + (int) (5 * kk), 460f * u, 0xFFBFE8FF);
+        g.pop("BOOST", popX, popY, 0xFF8FD8FF, kk >= 1.25f ? 36f : 28f);
+    }
+
+    /** About 1.2 s from a typical pull: most of the way to the next stroke at 25 spm. */
+    final void stepBoost(float dt) {
+        boost = Math.max(0f, boost - dt * 0.8f);
+    }
+
     /** A challenge the scene started has been settled. */
     void onEvent(int id, boolean ok) {
     }

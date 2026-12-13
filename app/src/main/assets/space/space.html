@@ -128,6 +128,9 @@
       .good { color: var(--green); }
       .bad { color: var(--red); }
       .warn { color: var(--gold); }
+      .boostc { color: #7fd0ff; }
+      #gapBox.open #gapMark { background: #7fd0ff; }
+      #gapBox.open #gapRange { visibility: hidden; }
 
       /* --- gunship: surge to break its shield --- */
       /* bottom left, beside the range bar: centred above it, it sat on our fighter's engines */
@@ -157,6 +160,8 @@
           0 0 10px rgba(0, 0, 0, 0.85); }
       .call.graze { color: #a9c3e2; font-size: 22px; }
       .call.hit { color: #7ff0ff; }
+      .call.boost { color: #7fd0ff; font-size: 30px; }
+      .call.boost.big { color: #ffc446; font-size: 36px; }
       .call.heavy { color: #ffc446; font-size: 32px; }
       .call.crit { color: #ff63cf; font-size: 38px; }
       .call.kill { color: #6dff9e; font-size: 36px; }
@@ -220,7 +225,7 @@
       <div id="surgeTrack"><div id="surgeFill"></div></div>
     </div>
     <div id="gapBox" class="hud panel">
-      <div id="gapHead"><span class="cap">TARGET RANGE</span><span id="gapText" class="num">-</span></div>
+      <div id="gapHead"><span id="gapCap" class="cap">TARGET RANGE</span><span id="gapText" class="num">-</span></div>
       <div id="gapTrack"><div id="gapRange"></div><div id="gapMark"></div></div>
       <div id="gapHint">ROW TO CLOSE IN</div>
     </div>
@@ -230,7 +235,7 @@
     <div id="launch" class="hud panel">
       <div id="launchText">ROW TO LAUNCH</div>
       <div id="launchPips"><span></span><span></span><span></span></div>
-      <div id="launchSub">EVERY DRIVE FIRES - PULL HARDER, HIT HARDER</div>
+      <div id="launchSub">DRIVES FIRE AT ENEMIES - AND BOOST IN CLEAR SPACE</div>
     </div>
 
     <div id="splash">
