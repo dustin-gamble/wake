@@ -27,8 +27,17 @@ from collections import defaultdict
 from pathlib import Path
 
 
+def live_capture(root):
+    """The dashboard's live capture: in the folder server/events-dir.local names (the Storage
+    card), else server/data. Same rule as server.js."""
+    local = root / "server" / "events-dir.local"
+    if local.exists() and local.read_text().strip():
+        return (root / "server" / local.read_text().strip()) / "events.jsonl"
+    return root / "server" / "data" / "events.jsonl"
+
+
 def main(argv):
-    path = Path(__file__).resolve().parent.parent / "server" / "data" / "events.jsonl"
+    path = live_capture(Path(__file__).resolve().parent.parent)
     since = None
     all_devices = False
     rest = []

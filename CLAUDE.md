@@ -420,10 +420,20 @@ each replaced by a **symlink at its old path**, so every command in this file st
 - `work/android-sdk` and `work/tools` (Gradle) -> `/Volumes/Storage/Developer/wake/work/`
 - `~/wake-android-sdk` (emulator, platform-tools, system image) -> `/Volumes/Storage/Developer/wake/`
 - archived `server/data/events-*.jsonl` captures -> `/Volumes/Storage/Developer/wake/server-data/`
-- the live `server/data/events.jsonl` (moved 2026-12-13, owner's OK) -> same `server-data/` folder.
-  With the card out, the dashboard still runs but **new events are lost without an error**
-  (`appendFile` ignores failures). `POST /api/session/reset` renames the link, so the next capture
-  starts as a plain file on the Mac: link it to the card again.
+- `~/.android/avd/wake.avd` (the emulator's disk, 1.6 GB) -> `.../wake/avd/`, and the old SDK and
+  Gradle installer zips `work/downloads` -> `.../wake/work/downloads` (2026-12-17, owner's OK).
+  The emulator was booted from the card afterwards: fine.
+- **The live capture is written straight to the card, not through a link (2026-12-17).**
+  `server/events-dir.local` (gitignored, one line: `/Volumes/Storage/Developer/wake/server-data`)
+  names its folder; `server.js`, `perf-report.py` and `analyze-capture.py` all read it, and the
+  dashboard prints `Capture: <path>` at start. Why: a symlink at `server/data/events.jsonl` worked
+  from 2026-12-13 07:10 until 18:19 that day, when **iCloud renamed it to `events 2.jsonl`** and
+  restored its old 1.9 GB copy as `events 3.jsonl`; the server then wrote a fresh 905 MB log onto
+  the Mac for four days. Symlinks inside `~/Documents` are not reliable - iCloud also left empty
+  `android-sdk 2` / `tools 2` folders beside those links. Nothing creates the card folder: with the
+  card out, events are dropped and the server warns once (`events not saved (ENOENT)`), rather than
+  piling up on the Mac. `POST /api/session/reset` archives inside the same card folder. While the
+  tablet streams the log grows ~250 MB a day (2.95 GB on 2026-12-17).
 
 **With the card out, builds, adb and the emulator fail** with "No such file or directory" on a path
 that `ls` shows as a symlink. Plug the card in; nothing needs re-installing. Every move is listed in
@@ -1420,6 +1430,9 @@ and vocabulary are in [COMICS.md](COMICS.md) - read it before writing an issue o
   (stamp on the end card, `comics.dailies` in RECORDS); the shelf's left column shows today's
   paper on the Pacific date and a 14-day collected / ready / missed strip. The laptop offers
   dailies from the last 30 days; the tablet prunes downloads older than 45 days on its own clock.
+  **The scheduled task that wrote them (`wake-daily-news-comic`) was paused on 2026-12-17 at the
+  rower's request** - not deleted; switch it back on only if they ask. With no new issues the shelf's
+  day strip fills with misses and the existing dailies age out of the shelf after 30 days.
 - **Effort changes the story:** a panel may carry `fast` / `easy` versions, picked by the average
   watts of the strokes rowed into the box before it (>= 1.1x typical, <= 0.85x). The strip warns
   ("PULL HARD INTO THE NEXT BOX") and the drawn box is tagged POWER PANEL / EASY PANEL.
@@ -2267,7 +2280,8 @@ http://localhost:8787
 http://<laptop-ip>:8787
 ```
 
-The running server stores events in:
+The running server stores events in `events.jsonl` in the folder named by
+`server/events-dir.local` (the Storage card on this laptop), else in:
 
 ```text
 server/data/events.jsonl

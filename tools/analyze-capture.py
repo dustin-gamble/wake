@@ -12,8 +12,19 @@ import re
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime
+from pathlib import Path
 
-DEFAULT = "server/data/events.jsonl"
+
+def live_capture(root):
+    """The dashboard's live capture: in the folder server/events-dir.local names (the Storage
+    card), else server/data. Same rule as server.js."""
+    local = root / "server" / "events-dir.local"
+    if local.exists() and local.read_text().strip():
+        return (root / "server" / local.read_text().strip()) / "events.jsonl"
+    return root / "server" / "data" / "events.jsonl"
+
+
+DEFAULT = str(live_capture(Path(__file__).resolve().parent.parent))
 FIELD_RE = re.compile(r"^(IR[SDT])(\w{3}) (\S+) = (.*)$")
 VALUE_RE = re.compile(r"^(-?\d+) \(0x[0-9A-F]+, (\d+)s ago\)$")
 

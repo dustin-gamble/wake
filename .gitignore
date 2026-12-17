@@ -15,6 +15,8 @@ server/cesium.local.json
 
 # Captured rowing sessions - tens of MB of local telemetry, and yours, not the repo's.
 server/data/
+# Where the dashboard keeps its live capture (the Storage card) - a path on this laptop only.
+server/events-dir.local
 
 # The locally built APK has this machine's LAN address compiled into it.
 # The published one lives in docs/downloads/ and is built without it.

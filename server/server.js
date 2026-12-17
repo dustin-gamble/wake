@@ -16,7 +16,25 @@ const DISCOVERY_RESPONSE = 'ERGATTA_ROW_DIAG_V1 ';
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const DATA_DIR = path.join(ROOT, 'data');
-const EVENTS_FILE = path.join(DATA_DIR, 'events.jsonl');
+// The live capture grows by about 1 GB a week while the tablet streams. In ~/Documents iCloud
+// recopies it on every change, and the symlink that once pointed it at the Storage card was
+// renamed by iCloud (2026-12-13), after which 900 MB quietly piled up on the Mac again. So its
+// folder is named outside the repo, in server/events-dir.local (gitignored, one line); without
+// that file it stays in data/. The folder is never created here: with the card out, events are
+// dropped with a warning rather than written back onto the Mac.
+const EVENTS_DIR = readEventsDir();
+const EVENTS_FILE = path.join(EVENTS_DIR, 'events.jsonl');
+let eventsWarned = false;
+
+function readEventsDir() {
+  try {
+    const dir = fs.readFileSync(path.join(ROOT, 'events-dir.local'), 'utf8').trim();
+    if (dir) return path.resolve(ROOT, dir);
+  } catch (e) {
+    // no local setting: keep the capture beside the other data
+  }
+  return DATA_DIR;
+}
 const clients = new Set();
 const events = [];
 const browserCheckins = new Map();
@@ -430,7 +448,10 @@ function rememberEvent(event) {
   };
   events.push(stored);
   while (events.length > 400) events.shift();
-  fs.appendFile(EVENTS_FILE, JSON.stringify(stored) + '\n', () => {});
+  fs.appendFile(EVENTS_FILE, JSON.stringify(stored) + '\n', (err) => {
+    if (err && !eventsWarned) console.warn(`events not saved (${err.code}) to ${EVENTS_FILE} - is the card in?`);
+    eventsWarned = !!err;
+  });
   broadcast('event', stored);
   return stored;
 }
@@ -932,7 +953,7 @@ function handleApi(req, res, pathname, query) {
     const stamp = nowIso().replace(/[:.]/g, '-');
     let archived = null;
     if (fs.existsSync(EVENTS_FILE) && fs.statSync(EVENTS_FILE).size > 0) {
-      archived = path.join(DATA_DIR, `events-${stamp}.jsonl`);
+      archived = path.join(EVENTS_DIR, `events-${stamp}.jsonl`);
       fs.renameSync(EVENTS_FILE, archived);
     }
     events.length = 0;
@@ -1064,6 +1085,7 @@ server.listen(PORT, HOST, () => {
   }
   console.log('');
   console.log('Open the non-localhost address on the rower tablet.');
+  console.log(`Capture: ${EVENTS_FILE}`);
   agentShare.schedule('startup');
 });
 
