@@ -1396,6 +1396,8 @@ function drawWhales(mb, t) {
 
 /* ---------------- effects: soft particles, wakes, glows, beams and rain ---------------- */
 
+var LIFT_GAP = 170;   // metres of coast between two spirals of rising air
+
 var MAXP = 260;
 var parts = [];
 for (var pi = 0; pi < MAXP; pi++) {
@@ -1614,18 +1616,32 @@ function stepFx(dt, t) {
   if (storm > 0.12) {
     streaks(t, Math.round(98 * storm), 0.30 * smooth01((storm - 0.12) * 3), 205, 214, 228, 34, 0.17);
   }
-  // Rising air: warm threads climbing the cliffs off the left wing.
+  // Rising air: slow spirals of warm motes standing on the cliffs, so the bird flies past them. (They were tall
+  // thin threads that kept pace with the bird, and against a detailed sky they read as wires.)
   var liftShow = Math.max(lifting.strength, !state.hovering && lifting.nextIn < 900 ? 0.3 * (1 - lifting.nextIn / 900) : 0);
   if (liftShow > 0.02) {
-    for (var lw = 0; lw < 12; lw++) {
-      var fr = (t * (0.22 + lifting.rate * 0.05) + lw * 0.137) % 1;
-      var ax = 40 + ((lw * 53) % 160);
-      var az = 30 + ((lw * 97) % 260);
-      var wx = bird.x - bird.Sh[0] * ax + bird.Fh[0] * az;
-      var wz = bird.z - bird.Sh[2] * ax + bird.Fh[2] * az;
-      var wy = bird.y - 60 + fr * 120;
-      strip(wx - cam.x, wy - cam.y, wz - cam.z, 0, 22, 0, 0.6, 0.6, 1, 255, 226, 160,
-        liftShow * Math.sin(Math.PI * fr) * 0.30, false);
+    var first = Math.floor(bird.z / LIFT_GAP);
+    for (var lc = 1; lc < 7; lc++) {
+      var cz0 = (first + lc) * LIFT_GAP;
+      var turn = (first + lc) * 2.4;
+      var cx0 = shoreX(cz0) + 34 + 22 * Math.sin(turn);
+      var cy0 = Math.max(0, heightAt(cx0, cz0));
+      for (var lw = 0; lw < 10; lw++) {
+        var fr = (t * (0.06 + lifting.rate * 0.012) + lw / 10 + turn) % 1;
+        var la = turn + fr * 9 + lw * 0.7;
+        var lr = 9 + 20 * fr;
+        var mx = cx0 + Math.cos(la) * lr - cam.x;
+        var my = cy0 + 6 + fr * 170 - cam.y;
+        var mz = cz0 + Math.sin(la) * lr - cam.z;
+        var md = Math.sqrt(mx * mx + my * my + mz * mz);
+        var ma = liftShow * Math.sin(Math.PI * fr) * smooth01((md - 25) / 45);
+        var ms = Math.max(0.8, md * 0.0052);   // far ones keep a few pixels, or they vanish at half resolution
+        ma *= 1 - 0.75 * smooth01((md - 500) / 700);
+        if (ma > 0.02) {
+          fxQuad(mx, my, mz, ms * 3.2, 0, 255, 200, 110, ma * 0.42);
+          fxQuad(mx, my, mz, ms, 0, 255, 247, 218, ma);
+        }
+      }
     }
   }
   frameStats.fx = mb.nv / 3;

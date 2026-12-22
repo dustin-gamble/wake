@@ -176,6 +176,9 @@ detail to the scenery." Rules (`game.js`) and everything they read (`heightAt`, 
   leaves gaps.
 - **The low reefs off the beach are real ground** (`heightAt`), so they keep their shape; `landVerts` paints
   them as wet rock. As sand they read as a rendering fault.
+- **Rising air is spirals of warm motes standing on the cliffs (3.38.1).** It was twelve tall threads keeping pace with
+  the bird: fine on the old flat sky, wires on the new one. Old effects need a second look whenever what
+  is behind them changes.
 - **The card's flipbook is not cut from the preview clip** (there the bird is a speck under the display):
   `card.mjs`, crop to the bird, then `IN=<folder> FRAMES=19 MAXKB=110 tools/make-flipbooks.sh coast-flight`.
 - **A uniform shared by a vertex and a fragment shader must have the same precision in both**, or the program does
@@ -319,7 +322,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.38.0-debug
+3.38.1-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
