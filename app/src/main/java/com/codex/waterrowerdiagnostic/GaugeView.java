@@ -95,6 +95,7 @@ final class GaugeView extends View {
     /** Shared wind-down; null for a gauge that simply eases (the rate dial). */
     private Coast coast;
     private boolean paddleTurning = true;
+    private boolean onPaddle;
     private boolean driving = true;
 
     /** Best stroke's speed at this moment after the catch, drawn as a faint needle; NaN hides it. */
@@ -223,6 +224,12 @@ final class GaugeView extends View {
     GaugeView coastDown(float baseSeconds, float secondsPerUnit) {
         this.coast = new Coast(baseSeconds, secondsPerUnit);
         this.coastToZero = true;
+        return this;
+    }
+
+    /** This dial shows boat speed: read it off the paddle every frame when the drive signal can. */
+    GaugeView onPaddle() {
+        onPaddle = true;
         return this;
     }
 
@@ -423,7 +430,17 @@ final class GaugeView extends View {
         boolean stale = coastToZero && (lastUpdateMs == 0 || now - lastUpdateMs > 1200);
         boolean coasting = coast != null && (stale || !driving);
 
-        if (coasting) {
+        double paddle = onPaddle && drive != null ? drive.speed() : Double.NaN;
+        if (!Double.isNaN(paddle)) {
+            // The paddle's own speed, this frame: up with the drive, down with the run (3.37). The
+            // monitor's average, which this needle used to chase, is up to 2.7 s old.
+            coasting = false;
+            coast.cancel();
+            shown += ((float) paddle - shown) * Math.min(1f, dt / 0.06f);
+            if (shown > scaleMax) {
+                scaleMax = shown * 1.15f;
+            }
+        } else if (coasting) {
             shown = coast.step(shown, dt, !paddleTurning);
         } else {
             if (coast != null) {

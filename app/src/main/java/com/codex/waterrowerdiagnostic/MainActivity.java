@@ -314,7 +314,7 @@ public class MainActivity extends Activity
     private View diagnosticsScrim;
     private LinearLayout diagnosticsDrawer;
     private int diagnosticsDrawerWidth;
-    private boolean diagnosticsOpen;
+    private volatile boolean diagnosticsOpen;
     private SparklineView sparkline;
     private PaddleView paddleView;
     private GaugeView speedGauge;
@@ -494,6 +494,7 @@ public class MainActivity extends Activity
     private volatile long lastRawUploadMs;
     private volatile long droppedUploads;
     private volatile long lastUiUpdateMs;
+    private volatile int lastUiStrokes;
     private volatile boolean writePathStalled;
     /** Metric tiles ease toward their readings instead of jumping when a poll lands. */
     private final Handler uiTicker = new Handler(Looper.getMainLooper());
@@ -796,6 +797,7 @@ public class MainActivity extends Activity
         journeyLifetime = personalBests.get("journey.total", 0f);
         loadCalibration();
         profile.decode(personalBests.getString("profile"));
+        trueUpProfile();
         progress.decode(personalBests.getString("progress"));
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(getColorCompat(R.color.background));
@@ -1006,6 +1008,7 @@ public class MainActivity extends Activity
         game.setDrag(coastDrag);
         game.setProfile(profile);
         game.setHeartRate(bleHeartRate);
+        game.setMeter(s4Protocol.meter());
         game.start();
         FrameStats.arm();
     }
@@ -2662,6 +2665,7 @@ public class MainActivity extends Activity
         // decoded over the top: a profile with nothing saved must start empty, not inherit.
         profile = new RowerProfile();
         profile.decode(personalBests.getString("profile"));
+        trueUpProfile();
         progress = new Progress();
         progress.decode(personalBests.getString("progress"));
         loadCalibration();
@@ -3083,6 +3087,7 @@ public class MainActivity extends Activity
         }
         commitRecorder();
         publishSimpleEvent("session-ended", true);
+        publishPulseTrace(strokes);
         refreshSessionChips(true);
         if (gameStrip != null) {
             gameStrip.setSession(0, 0);
@@ -3804,6 +3809,25 @@ public class MainActivity extends Activity
      */
     private void commitProfile(double minMinutes) {
         if (personalBests != null && profile.sessionSamples() >= minMinutes * 60 && profile.commitSession()) {
+            personalBests.putString("profile", profile.encode());
+        }
+    }
+
+    /** Checks the saved power range against the rower's last rows of three minutes or more. */
+    private void trueUpProfile() {
+        java.util.List<double[]> rows = new java.util.ArrayList<>();
+        for (SessionLog.Session s : sessionLog.list()) {
+            if (s.durationSeconds >= 180 && s.avgWatts > 0 && !s.simulated && rows.size() < 6) {
+                rows.add(new double[]{s.avgWatts, s.durationSeconds / 60.0});
+            }
+        }
+        double[] watts = new double[rows.size()];
+        double[] minutes = new double[rows.size()];
+        for (int i = 0; i < watts.length; i++) {
+            watts[i] = rows.get(i)[0];
+            minutes[i] = rows.get(i)[1];
+        }
+        if (profile.trueUp(watts, minutes)) {
             personalBests.putString("profile", profile.encode());
         }
     }
@@ -4909,6 +4933,7 @@ public class MainActivity extends Activity
         // from the paddle's pulses, so the dials, the wheel and the bars flare on the same stroke.
         // It is visual only - the needles' values and their coast are exactly what they were.
         GaugeDrive drive = new GaugeDrive();
+        drive.setMeter(s4Protocol.meter());
 
         // Gauges carry the session; everything else supports them. The dials are now height-bound
         // and get the room the connection line and Diagnostics button used to take (both moved
@@ -4917,7 +4942,7 @@ public class MainActivity extends Activity
         gauges.setOrientation(LinearLayout.HORIZONTAL);
         speedGauge = new GaugeView(this, "SPEED", "m/s",
                 getColorCompat(R.color.primary), 5f, 1).coastDown(BoatSpeedModel.COAST_BASE_S, BoatSpeedModel.COAST_PER_MPS_S).attack(4.0f)
-                .drive(drive).zones(profileZones(0));
+                .drive(drive).onPaddle().zones(profileZones(0));
         // Power winds down with the same shape as speed: 3 s plus 0.03 s per watt, ~7 s from 130 W.
         powerGauge = new GaugeView(this, "POWER", "watts",
                 getColorCompat(R.color.accent_blue), 250f, 0).coastDown(3f, 0.03f).attack(4.5f)
@@ -5450,6 +5475,7 @@ public class MainActivity extends Activity
         }
         diagnosticsOpen = open;
         if (open) {
+            showLog();
             diagnosticsDrawer.setVisibility(View.VISIBLE);
             diagnosticsScrim.setVisibility(View.VISIBLE);
             diagnosticsDrawer.animate().translationX(0).setDuration(220).start();
@@ -5814,7 +5840,12 @@ public class MainActivity extends Activity
         controls.addView(close, weightParams());
 
         Button clear = button("Clear");
-        clear.setOnClickListener(v -> logView.setText(""));
+        clear.setOnClickListener(v -> {
+            synchronized (logText) {
+                logText.setLength(0);
+            }
+            logView.setText("");
+        });
         controls.addView(clear, weightParams());
         panel.addView(controls, marginTop(dp(4)));
 
@@ -6819,9 +6850,12 @@ public class MainActivity extends Activity
 
     private void updateRowingStatus(S4Protocol.Status status, boolean force) {
         long now = System.currentTimeMillis();
-        if (!force && now - lastUiUpdateMs < UI_REFRESH_MS) {
+        // A new stroke never waits its turn: it is what a game answers to.
+        boolean stroke = status.meter.strokes != lastUiStrokes;
+        if (!force && !stroke && now - lastUiUpdateMs < UI_REFRESH_MS) {
             return;
         }
+        lastUiStrokes = status.meter.strokes;
         lastUiUpdateMs = now;
         runOnUiThread(() -> {
             lastStatus = status;
@@ -7041,6 +7075,26 @@ public class MainActivity extends Activity
             }
         }, "status-heartbeat");
         statusHeartbeatThread.start();
+    }
+
+    /**
+     * The last two minutes of a session as the paddle's raw 25 ms counts, to the laptop only: real
+     * strokes to replay the catch detector against, where until now there was only a simulated rower.
+     */
+    private void publishPulseTrace(int strokes) {
+        if (strokes < 20 || demoRower != null) {
+            return;
+        }
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("strokes", strokes);
+            payload.put("catchDelayMs", Math.round(s4Protocol.meter().meanCatchDelay() * 1000));
+            payload.put("dragPerInertia", s4Protocol.meter().reading(System.currentTimeMillis()).dragPerInertia);
+            payload.put("pulses", s4Protocol.meter().pulseLogHex());
+            publishEvent("pulse-trace", payload, true);
+        } catch (JSONException e) {
+            log("Pulse trace not sent: " + e.getMessage());
+        }
     }
 
     /**
@@ -7387,10 +7441,14 @@ public class MainActivity extends Activity
     private void logBytes(String prefix, byte[] buffer, int count) {
         byte[] copy = new byte[count];
         System.arraycopy(buffer, 0, copy, 0, count);
-        log(prefix + " " + count + " byte(s)"
-                + " | hex " + toHex(copy)
-                + " | ascii " + toPrintableAscii(copy));
         s4Protocol.accept(copy, count);
+        if (diagnosticsOpen) {
+            // Forty of these a second. Written out behind a closed drawer they took UI time from every
+            // frame of every game, and pushed the lines worth keeping out of the log in 8 s (3.37).
+            log(prefix + " " + count + " byte(s)"
+                    + " | hex " + toHex(copy)
+                    + " | ascii " + toPrintableAscii(copy));
+        }
         long now = System.currentTimeMillis();
         if (now - lastRawUploadMs >= 250) {
             lastRawUploadMs = now;
@@ -7400,14 +7458,33 @@ public class MainActivity extends Activity
 
     private void log(String message) {
         String timestamp = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(new Date());
-        runOnUiThread(() -> {
-            logView.append(timestamp + "  " + message + "\n");
-            int maxChars = 24000;
-            if (logView.length() > maxChars) {
-                CharSequence tail = logView.getText().subSequence(logView.length() - maxChars, logView.length());
-                logView.setText(tail);
+        synchronized (logText) {
+            logText.append(timestamp).append("  ").append(message).append('\n');
+            if (logText.length() > LOG_CHARS * 2) {
+                logText.delete(0, logText.length() - LOG_CHARS);
             }
-        });
+            if (!diagnosticsOpen || logShowPending) {
+                return;
+            }
+            logShowPending = true;
+        }
+        uiTicker.postDelayed(this::showLog, 200);
+    }
+
+    /** The log as text; the drawer's view is filled from it only while the drawer is open. */
+    private static final int LOG_CHARS = 24000;
+    private final StringBuilder logText = new StringBuilder();
+    private boolean logShowPending;
+
+    private void showLog() {
+        String text;
+        synchronized (logText) {
+            logShowPending = false;
+            text = logText.substring(Math.max(0, logText.length() - LOG_CHARS));
+        }
+        if (logView != null) {
+            logView.setText(text);
+        }
     }
 
     private void setUploadStatus(String message) {

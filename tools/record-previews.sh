@@ -25,7 +25,7 @@ mkdir -p "$OUT"
 # COMICS opens a story at a page mid-reveal (chapter = 0-based page), not the shelf.
 # 3.35: the cut cards (ROCKET LAUNCH, MEGA PULL, CREW BOAT, REGATTA, NIGHT GRID, HEAD RACE, TUG OF
 # WAR) are not on home, so --es game cannot open them; their old clips stay in assets.
-CARDS="starship|STARSHIP|14|--ei chapter 0 --ef progress 0.35
+CARDS="starship|STARSHIP|14|--ei chapter 4 --ef progress 0.15
 dungeon|DUNGEON|14|--ei chapter 0 --ef progress 0.35
 comics|COMICS|20|--es comic gannet-reach-1 --ei chapter 6
 zone-row|ZONE ROW|28

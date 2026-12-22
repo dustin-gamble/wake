@@ -90,6 +90,47 @@ final class RowerProfile {
         return true;
     }
 
+    /**
+     * Sets the watts right when they plainly are not this rower's. {@code rowWatts} and
+     * {@code rowMinutes} are their latest logged rows, average power and length. The saved figures
+     * move a few percent a session, so when they were wrong - 41 W typical at 3.5 m/s by September
+     * 2026, for someone who rows at 105 - they stayed wrong for months, and every stroke counted as a
+     * huge one. More than 30% off what the last rows say, they are scaled to it.
+     *
+     * @return true if they were changed
+     */
+    synchronized boolean trueUp(double[] rowWatts, double[] rowMinutes) {
+        int n = Math.min(rowWatts.length, rowMinutes.length);
+        double total = 0;
+        Integer[] order = new Integer[n];
+        for (int i = 0; i < n; i++) {
+            order[i] = i;
+            total += rowMinutes[i];
+        }
+        if (n < 3 || total < 20) {
+            return false;
+        }
+        java.util.Arrays.sort(order, (a, b) -> Double.compare(rowWatts[a], rowWatts[b]));
+        double middle = 0;
+        double run = 0;
+        for (int i : order) {
+            run += rowMinutes[i];
+            middle = rowWatts[i];
+            if (run >= total / 2) {
+                break;
+            }
+        }
+        double off = middle / Math.max(1, watts[1]);
+        if (middle < 15 || (off < 1.3 && off > 1 / 1.3)) {
+            return false;
+        }
+        // Low and high too, but no wider than anyone's rowing is: scaling keeps a bad spread bad.
+        watts[0] = Math.max(watts[0] * off, middle * 0.75);
+        watts[2] = Math.min(watts[2] * off, middle * 1.35);
+        watts[1] = middle;
+        return true;
+    }
+
     /* ---------- what games ask for ---------- */
 
     double typicalWatts() {

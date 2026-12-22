@@ -53,7 +53,7 @@ class SpaceGame extends GameView {
     /** Record: raiders and gunships destroyed, lifetime. */
     static final String K_KILLS = "space.kills";
     /** ~12Hz. The page eases between samples; a shot is pushed at once, not on this clock. */
-    private static final long PUSH_INTERVAL_MS = 80;
+    private static final long PUSH_INTERVAL_MS = 50;
     private static final int MAX_CONSOLE_REPORTS = 12;
     /** Engine, perf every 60 s, scale changes: a long row sends ~100. More than this is a loop. */
     private static final int MAX_PAGE_REPORTS = 400;
@@ -288,7 +288,7 @@ class SpaceGame extends GameView {
     private void trackDrive(float dt) {
         double rate = status != null ? status.meter.paddleRate : 0;
         slowRate += (rate - slowRate) * Math.min(1.0, dt / 0.6);
-        float target = inDrive || (rate > 40 && rate > slowRate * 1.03) ? 1f : 0f;
+        float target = inDrive || (livePaddle() ? pulling() : rate > 40 && rate > slowRate * 1.03) ? 1f : 0f;
         drive += (target - drive) * Math.min(1f, dt * (target > drive ? 14f : 5f));
     }
 
@@ -366,8 +366,9 @@ class SpaceGame extends GameView {
         heightK = strokesSeen == 1 ? kc : heightK * 0.35f + kc * 0.65f;
         sessionK = strokesSeen == 1 ? Math.max(0.5f, Math.min(1.6f, k))
                 : sessionK * 0.9f + Math.max(0.3f, Math.min(2f, k)) * 0.1f;
-        // No paddle pulses, so no stroke phase: the stroke itself is the shot.
-        if (now - lastPhaseFireAt > 8 && now - lastFireAt > 1.2) {
+        // No paddle pulses, so no stroke phase: the stroke itself is the shot. Not while a pull can be
+        // seen: since 3.37 a stroke is heard before its own shot, and the first after a rest fired twice.
+        if (!pulling() && now - lastPhaseFireAt > 8 && now - lastFireAt > 1.2) {
             fire(Math.max(0.4f, Math.min(2f, k)));
         }
     }
@@ -389,7 +390,8 @@ class SpaceGame extends GameView {
             if (ph > drivePeak) {
                 drivePeak = ph;
             }
-            if (fireArmed && ph >= fireAtPh) {
+            // Live, the shot leaves as soon as the pull's strength is known, 0.3 s after the catch.
+            if (fireArmed && (livePaddle() ? pullReady() : ph >= fireAtPh)) {
                 fireArmed = false;
                 lastPhaseFireAt = sessionSeconds;
                 fire(shotK());
@@ -407,6 +409,9 @@ class SpaceGame extends GameView {
         if (!inDrive || !fireArmed) {
             return -1f;
         }
+        if (livePaddle()) {
+            return pullProgress();
+        }
         float span = Math.max(0.05f, fireAtPh - trough);
         return Math.max(0f, Math.min(1f, (strokePhase() - trough) / span));
     }
@@ -415,7 +420,8 @@ class SpaceGame extends GameView {
     private float shotK() {
         float kl = liveK();
         if (strokesSeen < 3) {
-            return kl;
+            // The monitor's watts are still climbing: a normal first stroke reads 0.4 of what it was.
+            return Math.max(0.8f, kl);
         }
         float k = Math.min(1.9f, heightK);
         if (lastKr > 0f) {
@@ -427,6 +433,14 @@ class SpaceGame extends GameView {
     /** FIRE BRIGADE's (and STARSHIP's) live estimate of this stroke's power over typical. */
     private float liveK() {
         float k = strokesSeen > 0 && powerK > 0.3f ? Math.min(1.8f, powerK) : 1f;
+        if (livePaddle()) {
+            // The work in this pull's first 0.3 s against the last few (DriveSense).
+            lastKr = pullRatio() > 0f ? Math.max(0.4f, Math.min(2.2f, pullRatio())) : 0f;
+            if (++fireCount > 3 && lastKr > 0f) {
+                k = 0.6f * lastKr * sessionK + 0.4f * k;
+            }
+            return Math.max(0.4f, Math.min(2.0f, k));
+        }
         double rate = status != null ? status.meter.paddleRate : 0;
         lastKr = 0f;
         if (rate > 5) {

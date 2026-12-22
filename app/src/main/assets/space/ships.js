@@ -31,9 +31,10 @@ var Ships = (function () {
 
   /* ---------------- building blocks (all convex, each wound away from its own centre) ---------------- */
 
-  var PANEL = 127;
-  var PLAIN = 0;
-  var GLASS = -127;
+  var PANEL = R3.MAT.PANEL;
+  var METAL = R3.MAT.METAL;
+  var PLAIN = R3.MAT.PLAIN;
+  var GLASS = R3.MAT.GLASS;
 
   function cen(pts) {
     var x = 0;
@@ -261,6 +262,243 @@ var Ships = (function () {
     return [p[0] * k, p[1] * k, p[2] * k];
   }
 
+  function mix3(a, b, t) {
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  }
+
+  /** A quad with its own colour and glow at each corner ([r, g, b, alpha]): heat that fades along a face. */
+  function quadG(mb, a, b, c, d, ca, cb, cc, cd, ce) {
+    var o = mb.nv * 20 + 16;
+    q4(mb, a, b, c, d, ca, 255, ce);
+    var cs = [ca, cb, cc, cd];
+    for (var i = 0; i < 4; i++) {
+      for (var k = 0; k < 4; k++) {
+        mb.u[o + i * 20 + k] = cs[i][k];
+      }
+    }
+  }
+
+  /**
+   * A hull section: n points of a squared-off ellipse (sq 1 = ellipse, lower = boxier), its lower half
+   * `low` times as deep as the upper.
+   */
+  function section(z, w, h, y, n, sq, low) {
+    var out = [];
+    for (var i = 0; i < n; i++) {
+      var a = ((i + 0.5) / n) * Math.PI * 2;
+      var c = Math.cos(a);
+      var q = Math.sin(a);
+      var px = Math.pow(Math.abs(c), sq) * (c < 0 ? -1 : 1);
+      var py = Math.pow(Math.abs(q), sq) * (q < 0 ? -1 : 1);
+      out.push([px * w, y + py * h * (py < 0 ? low : 1), z]);
+    }
+    return out;
+  }
+
+  /**
+   * A blade or wing: sections of { le, te, n, t } (leading edge, trailing edge, which way is up, half
+   * thickness) joined into a lens-shaped solid. cols(i, k): i the span, k the face - 0 the leading
+   * strip on top, 1 the top, 2 the trailing strip on top, 3..5 the same underneath from the back.
+   */
+  function blade(mb, secs, cols) {
+    var rings = [];
+    for (var i = 0; i < secs.length; i++) {
+      var q = secs[i];
+      var up = function (f, t) {
+        return [q.le[0] + (q.te[0] - q.le[0]) * f + q.n[0] * t, q.le[1] + (q.te[1] - q.le[1]) * f + q.n[1] * t,
+          q.le[2] + (q.te[2] - q.le[2]) * f + q.n[2] * t];
+      };
+      rings.push([q.le, up(0.2, q.t), up(0.74, q.t * 0.8), q.te, up(0.74, -q.t * 0.6), up(0.2, -q.t * 0.8)]);
+    }
+    loft(mb, rings, null, 255, cols, false, false, cols(0, 4));
+  }
+
+  function mirrorSecs(secs) {
+    var out = [];
+    for (var i = 0; i < secs.length; i++) {
+      var q = secs[i];
+      out.push({ le: [-q.le[0], q.le[1], q.le[2]], te: [-q.te[0], q.te[1], q.te[2]], n: [-q.n[0], q.n[1], q.n[2]], t: q.t });
+    }
+    return out;
+  }
+
+  /**
+   * One armour plate of a segmented back: an open shell from z0 to z1 between two ellipses, over the
+   * angles a0..a1 (0 = left, PI/2 = up). Its rear edge stands proud of the plate behind it: a worn
+   * bright rim, then a step down that glows toward the bottom, as if the ship were a furnace with a
+   * shell on it. The step is what we see of a raider all game, since we chase it.
+   */
+  function shell(mb, z0, w0, h0, z1, w1, h1, y, a0, a1, n, col, rim, glow, sink) {
+    var ce = [0, y, (z0 + z1) / 2];
+    var zb = z1 + (z0 - z1) * 0.13;
+    var wb = w1 + (w0 - w1) * 0.13;
+    var hb = h1 + (h0 - h1) * 0.13;
+    var pt = function (a, w, h, z) {
+      return [Math.cos(a) * w, y + Math.sin(a) * h, z];
+    };
+    for (var i = 0; i < n; i++) {
+      var a = a0 + (a1 - a0) * (i / n);
+      var b = a0 + (a1 - a0) * ((i + 1) / n);
+      var A = pt(a, wb, hb, zb);
+      var B = pt(b, wb, hb, zb);
+      mb.mat = PANEL;
+      q4(mb, pt(a, w0, h0, z0), pt(b, w0, h0, z0), B, A, typeof col === 'function' ? col((i + 0.5) / n) : col, 255, ce);
+      mb.mat = METAL;
+      var A2 = pt(a, w1 * 0.965, h1 * 0.965, z1);
+      var B2 = pt(b, w1 * 0.965, h1 * 0.965, z1);
+      q4(mb, A, B, B2, A2, rim, 255, ce);
+      mb.mat = PLAIN;
+      // the step: dark under the rim, hot where it meets the plate behind
+      var hot = [glow[0], glow[1], glow[2], 150];
+      var dim = [glow[0] * 0.34, glow[1] * 0.2, glow[2] * 0.2, 255];
+      quadG(mb, A2, B2, pt(b, w1 * sink, h1 * sink, z1 + (z0 - z1) * 0.1), pt(a, w1 * sink, h1 * sink, z1 + (z0 - z1) * 0.1),
+        dim, dim, hot, hot, [0, y, z0]);
+    }
+    // the two ends of the arc
+    for (var e = 0; e < 2; e++) {
+      var an = e ? a1 : a0;
+      mb.mat = PLAIN;
+      q4(mb, pt(an, w0, h0, z0), pt(an, w1, h1, z1), pt(an, w1 * sink, h1 * sink, z1), pt(an, w0 * sink, h0 * sink, z0),
+        rim, 255, pt((a0 + a1) / 2, w0, h0, (z0 + z1) / 2));
+    }
+  }
+
+  /**
+   * An engine bell opening toward -z at p: a metal lip, and inside it a throat that goes from a dull
+   * glow at the mouth to white heat at the bottom, with a plug in the middle. Set back like this it
+   * has depth from every side; a lit cap across the mouth reads as a flat plate.
+   */
+  function nozzle(mb, p, r, len, n, lip, hot, core) {
+    var ring = function (rr, z) {
+      var out = [];
+      for (var i = 0; i < n; i++) {
+        var a = ((i + 0.5) / n) * Math.PI * 2;
+        out.push([p[0] + Math.cos(a) * rr, p[1] + Math.sin(a) * rr, z]);
+      }
+      return out;
+    };
+    var z = p[2];
+    var out0 = ring(r * 0.84, z + len);
+    var out1 = ring(r, z + len * 0.25);
+    var out2 = ring(r * 0.95, z);
+    var in0 = ring(r * 0.82, z + len * 0.02);
+    var in1 = ring(r * 0.62, z + len * 0.45);
+    var in2 = ring(r * 0.4, z + len * 0.8);
+    var axis = [p[0], p[1], z + len * 0.5];
+    var light = [Math.min(255, lip[0] * 1.5), Math.min(255, lip[1] * 1.5), Math.min(255, lip[2] * 1.5)];
+    var glow = function (c, a) {
+      return [c[0], c[1], c[2], a];
+    };
+    for (var i = 0; i < n; i++) {
+      var j = (i + 1) % n;
+      mb.mat = METAL;
+      q4(mb, out0[i], out0[j], out1[j], out1[i], lip, 255, axis);
+      q4(mb, out1[i], out1[j], out2[j], out2[i], light, 255, axis);
+      q4(mb, out2[i], out2[j], in0[j], in0[i], light, 255, [p[0], p[1], z + len]);
+      mb.mat = PLAIN;
+      // facing in and back: away from a point outside the wall
+      var m = mix3(in0[i], in0[j], 0.5);
+      var away = [p[0] + (m[0] - p[0]) * 2.4, p[1] + (m[1] - p[1]) * 2.4, z + len * 1.4];
+      var dull = mix3([hot[0] * 0.35, hot[1] * 0.25, hot[2] * 0.25], hot, 0.25);
+      quadG(mb, in0[i], in0[j], in1[j], in1[i], glow(dull, 84), glow(dull, 84), glow(hot, 34), glow(hot, 34), away);
+      quadG(mb, in1[i], in1[j], in2[j], in2[i], glow(hot, 34), glow(hot, 34), glow(core, 0), glow(core, 0), away);
+      mb.face(p[0], p[1], z + len * 0.82, in2[i][0], in2[i][1], in2[i][2], in2[j][0], in2[j][1], in2[j][2], core, 0,
+        p[0], p[1], z + len * 2);
+    }
+    // the plug glows too, a shade cooler than the throat: a cold one was a black pupil in an orange eye
+    var plug = mix3(hot, core, 0.35);
+    cyl(mb, [p[0], p[1], z + len * 0.8], [p[0], p[1], z + len * 0.3], r * 0.2, r * 0.05, 6, plug, 62);
+    mb.mat = PANEL;
+  }
+
+  /** A string of tapering rods through points (barbs, mandibles, masts). */
+  function horn(mb, pts, radii, n, cols) {
+    for (var i = 0; i < pts.length - 1; i++) {
+      cyl(mb, pts[i], pts[i + 1], radii[i], radii[i + 1], n, cols[i], 255, i === 0 ? [cols[i], 255] : null,
+        i === pts.length - 2 ? [cols[i], 255] : null);
+    }
+  }
+
+  /**
+   * Shade the crannies: every triangle marks a coarse grid, then each vertex looks out from its face in
+   * five directions and is darkened by what it finds. Baked into the colours, so it costs a frame
+   * nothing; it is what makes a turret sit ON a hull and a wing root look joined.
+   */
+  function occlude(mb, cells, strength) {
+    var f = mb.f;
+    var lo = [1e9, 1e9, 1e9];
+    var hi = [-1e9, -1e9, -1e9];
+    var i;
+    var k;
+    for (i = 0; i < mb.nv; i++) {
+      for (k = 0; k < 3; k++) {
+        lo[k] = Math.min(lo[k], f[i * 5 + k]);
+        hi[k] = Math.max(hi[k], f[i * 5 + k]);
+      }
+    }
+    var cell = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / cells;
+    var N = [Math.ceil((hi[0] - lo[0]) / cell) + 1, Math.ceil((hi[1] - lo[1]) / cell) + 1, Math.ceil((hi[2] - lo[2]) / cell) + 1];
+    var g = new Uint8Array(N[0] * N[1] * N[2]);
+    for (i = 0; i < mb.ni; i += 3) {
+      var a = mb.idx[i] * 5;
+      var b = mb.idx[i + 1] * 5;
+      var c = mb.idx[i + 2] * 5;
+      var e1 = Math.max(Math.abs(f[b] - f[a]), Math.abs(f[b + 1] - f[a + 1]), Math.abs(f[b + 2] - f[a + 2]));
+      var e2 = Math.max(Math.abs(f[c] - f[a]), Math.abs(f[c + 1] - f[a + 1]), Math.abs(f[c + 2] - f[a + 2]));
+      var su = Math.min(80, Math.ceil(e1 / cell) + 1);
+      var sv = Math.min(80, Math.ceil(e2 / cell) + 1);
+      for (var u = 0; u <= su; u++) {
+        for (var v = 0; v <= sv * (1 - u / su); v++) {
+          var x = f[a] + (f[b] - f[a]) * u / su + (f[c] - f[a]) * v / sv;
+          var y = f[a + 1] + (f[b + 1] - f[a + 1]) * u / su + (f[c + 1] - f[a + 1]) * v / sv;
+          var z = f[a + 2] + (f[b + 2] - f[a + 2]) * u / su + (f[c + 2] - f[a + 2]) * v / sv;
+          g[((((z - lo[2]) / cell) | 0) * N[1] + (((y - lo[1]) / cell) | 0)) * N[0] + (((x - lo[0]) / cell) | 0)] = 1;
+        }
+      }
+    }
+    var reach = [2.2, 3.6, 5.6];
+    var weight = [1, 0.7, 0.4];
+    for (i = 0; i < mb.nv; i++) {
+      var o = i * 20;
+      if (mb.u[o + 19] < 255) {
+        continue;
+      }
+      var nx = mb.b[o + 12] / 127;
+      var ny = mb.b[o + 13] / 127;
+      var nz = mb.b[o + 14] / 127;
+      // two directions across the face
+      var tx = Math.abs(ny) < 0.9 ? nz : 0;
+      var ty = Math.abs(ny) < 0.9 ? 0 : -nz;
+      var tz = Math.abs(ny) < 0.9 ? -nx : ny;
+      var tl = Math.sqrt(tx * tx + ty * ty + tz * tz) || 1;
+      tx /= tl; ty /= tl; tz /= tl;
+      var bx = ny * tz - nz * ty;
+      var by = nz * tx - nx * tz;
+      var bz = nx * ty - ny * tx;
+      var occ = 0;
+      for (k = 0; k < 5; k++) {
+        var p1 = k === 1 ? 0.9 : (k === 2 ? -0.9 : 0);
+        var p2 = k === 3 ? 0.9 : (k === 4 ? -0.9 : 0);
+        var dx = nx + tx * p1 + bx * p2;
+        var dy = ny + ty * p1 + by * p2;
+        var dz = nz + tz * p1 + bz * p2;
+        for (var r = 0; r < 3; r++) {
+          var gx = ((f[i * 5] + dx * reach[r] * cell - lo[0]) / cell) | 0;
+          var gy = ((f[i * 5 + 1] + dy * reach[r] * cell - lo[1]) / cell) | 0;
+          var gz = ((f[i * 5 + 2] + dz * reach[r] * cell - lo[2]) / cell) | 0;
+          if (gx >= 0 && gy >= 0 && gz >= 0 && gx < N[0] && gy < N[1] && gz < N[2] && g[(gz * N[1] + gy) * N[0] + gx]) {
+            occ += weight[r];
+            break;
+          }
+        }
+      }
+      var s = 1 - strength * Math.min(1, occ / 4.2);
+      mb.u[o + 16] *= s;
+      mb.u[o + 17] *= s;
+      mb.u[o + 18] *= s;
+    }
+  }
+
   function finish(mb, extra) {
     var mesh = R3.upload(mb);
     var m = {
@@ -278,98 +516,154 @@ var Ships = (function () {
   /* ---------------- the player's fighter ---------------- */
 
   // Colours. Alpha: 255 plain, 128..254 steady glow, 0..127 engine glow (flares with the drive).
-  var WHITE = [196, 202, 212];
-  var PALE = [150, 158, 172];
-  var MIDG = [104, 112, 128];
-  var DARK = [52, 58, 70];
-  var GUN = [46, 50, 58];
+  // the paint stops short of white, so sunlight still has room to show the curve of the hull
+  var WHITE = [184, 192, 206];
+  var PALE = [158, 166, 182];
+  var MIDG = [116, 124, 142];
+  var DARK = [58, 64, 78];
+  var GUN = [70, 76, 90];
   var TEAL = [40, 214, 200];
-  var TEAL_DIM = [40, 150, 150];
-  var CANOPY = [30, 52, 72];
+  var TEAL_DIM = [30, 156, 160];
+  var ORANGE = [236, 128, 44];
+  var CANOPY = [26, 58, 84];
   var ENG_CYAN = [120, 226, 255];
 
   function buildPlayer() {
-    var mb = new R3.MeshBuilder(6000, 9000);
-    // Fuselage: flattened hexagons from tail to nose. Plated.
+    var mb = new R3.MeshBuilder(12000, 16000);
+    var side;
     mb.mat = PANEL;
-    var fus = [hexZ(-4.7, 1.2, 0.9, 0.05), hexZ(-2.2, 1.45, 1.08, 0.1), hexZ(0.6, 1.22, 1.0, 0.12),
-      hexZ(3.2, 0.72, 0.62, 0.04), hexZ(5.7, 0.12, 0.12, -0.08)];
+    // Fuselage: twelve-sided, waisted behind the cockpit, blunt at the stern and long in the nose.
+    var fus = [section(-4.7, 0.98, 0.82, 0.1, 12, 0.72, 0.8), section(-3.5, 1.24, 1.0, 0.12, 12, 0.72, 0.85),
+      section(-1.9, 1.32, 1.1, 0.12, 12, 0.76, 0.85), section(0.2, 1.16, 1.0, 0.12, 12, 0.8, 0.85),
+      section(2.2, 0.86, 0.76, 0.05, 12, 0.84, 0.85), section(4.2, 0.48, 0.42, -0.02, 12, 0.9, 0.9),
+      section(5.6, 0.2, 0.17, -0.08, 12, 1, 1)];
     loft(mb, fus, WHITE, 255, function (i, k) {
-      // a pale spine, mid-grey flanks, a dark belly; the teal stripe runs down the top
-      if (k === 1) {
-        return i === 1 ? TEAL_DIM : WHITE;
+      // k runs round from the left: 2 and 3 are the spine, 6..11 the belly
+      if (k === 2 || k === 3) {
+        return i >= 4 ? DARK : (i === 0 ? TEAL_DIM : WHITE);     // an anti-glare panel ahead of the canopy
       }
-      if (k === 0 || k === 2) {
-        return PALE;
+      if (k <= 5) {
+        return i === 0 ? TEAL_DIM : WHITE;       // one teal band round the stern, and the rest clean
       }
-      return k === 4 ? DARK : MIDG;
-    }, false, false, DARK);
-    // A dark intake scoop under each side of the nose.
-    hexa(mb, [[0.95, -0.15, 1.6], [1.25, -0.15, 1.2], [1.25, -0.62, 1.2], [0.8, -0.62, 1.6],
-      [0.95, -0.15, -1.2], [1.4, -0.15, -1.3], [1.4, -0.72, -1.3], [0.8, -0.72, -1.2]], DARK, 255);
-    hexa(mb, mirrorX([[0.95, -0.15, 1.6], [1.25, -0.15, 1.2], [1.25, -0.62, 1.2], [0.8, -0.62, 1.6],
-      [0.95, -0.15, -1.2], [1.4, -0.15, -1.3], [1.4, -0.72, -1.3], [0.8, -0.72, -1.2]]), DARK, 255);
-    // Canopy: glass, a dark visor with the sky in its highlight.
-    mb.mat = GLASS;
-    var can = [ringZ(-0.7, 0.32, 0.16, 8, 1.12), ringZ(0.4, 0.5, 0.46, 8, 1.14), ringZ(1.9, 0.42, 0.36, 8, 1.0),
-      ringZ(3.0, 0.14, 0.1, 8, 0.72)];
-    for (var ci = 0; ci < can.length; ci++) {
-      for (var cj = 0; cj < can[ci].length; cj++) {
-        if (can[ci][cj][1] < 1.0 - ci * 0.06) {
-          can[ci][cj][1] = 1.0 - ci * 0.06;   // flat bottom sitting on the fuselage
-        }
-      }
-    }
-    loft(mb, can, CANOPY, 255);
-    mb.mat = PANEL;
-    // Swept wings with a slight droop, and a teal glow strip along each leading edge.
-    var wingR = [[1.1, 0.18, 0.7], [1.1, 0.18, -3.7], [1.1, -0.12, -3.7], [1.1, -0.12, 0.7]];
-    var wingT = [[6.1, -0.28, -2.55], [6.1, -0.28, -4.35], [6.1, -0.4, -4.35], [6.1, -0.4, -2.55]];
-    var wk = [wingR[0], wingR[1], wingR[2], wingR[3], wingT[0], wingT[1], wingT[2], wingT[3]];
-    var wc = [DARK, PALE, WHITE, DARK, MIDG, PALE];
-    hexa(mb, wk, WHITE, 255, wc);
-    hexa(mb, mirrorX(wk), WHITE, 255, wc);
+      return k === 7 || k === 8 || k === 9 || k === 10 ? DARK : MIDG;
+    }, true, false, DARK);
+    // The stern: a recessed bay of machinery, not a flat plate - it is what the camera looks at.
     mb.mat = PLAIN;
-    for (var side = -1; side <= 1; side += 2) {
-      // leading-edge strip, raised a hair off the wing's top face
-      var s0 = [1.4 * side, 0.2, 0.25];
-      var s1 = [5.9 * side, -0.25, -2.6];
-      hexa(mb, [[s0[0], s0[1], s0[2]], [s1[0], s1[1], s1[2]], [s1[0], s1[1] + 0.06, s1[2] - 0.22],
-        [s0[0], s0[1] + 0.06, s0[2] - 0.32], [s0[0], s0[1] - 0.04, s0[2]], [s1[0], s1[1] - 0.04, s1[2]],
-        [s1[0], s1[1] + 0.02, s1[2] - 0.22], [s0[0], s0[1] + 0.02, s0[2] - 0.32]], TEAL, 150);
-      // wingtip gun pods and barrels
-      mb.mat = PANEL;
-      cyl(mb, [6.15 * side, -0.34, -4.7], [6.15 * side, -0.34, -1.6], 0.24, 0.22, 6, PALE, 255, [DARK, 255], [DARK, 255]);
-      mb.mat = PLAIN;
-      cyl(mb, [6.15 * side, -0.34, -1.6], [6.15 * side, -0.34, 1.0], 0.08, 0.07, 5, GUN, 255, null, [GUN, 255]);
-      // engine nacelle: plated body, dark intake lip, glowing exhaust
-      mb.mat = PANEL;
-      var nx = 1.85 * side;
-      cyl(mb, [nx, 0.05, -1.0], [nx, 0.05, -5.0], 0.62, 0.72, 10, MIDG, 255, [DARK, 255], null);
-      mb.mat = PLAIN;
-      cyl(mb, [nx, 0.05, -5.0], [nx, 0.05, -5.55], 0.72, 0.62, 10, DARK, 255, null, [ENG_CYAN, 0]);
-      cyl(mb, [nx, 0.05, -0.75], [nx, 0.05, -1.0], 0.5, 0.62, 10, DARK, 255, [GUN, 255], null);
-      // canted tail fin
-      mb.mat = PANEL;
-      hexa(mb, [[nx + 0.08 * side, 0.55, -2.2], [nx + 0.08 * side, 0.55, -4.6], [nx - 0.08 * side, 0.55, -4.6],
-        [nx - 0.08 * side, 0.55, -2.2], [nx + 0.62 * side, 2.05, -4.0], [nx + 0.62 * side, 2.05, -5.0],
-        [nx + 0.5 * side, 2.05, -5.0], [nx + 0.5 * side, 2.05, -4.0]], WHITE, 255, [WHITE, TEAL, WHITE, WHITE, WHITE, WHITE]);
-      mb.mat = PLAIN;
+    cap(mb, section(-4.35, 0.94, 0.78, 0.1, 12, 0.72, 0.8), [0, 0.1, 0], [30, 33, 42], 255);
+    mb.mat = PLAIN;
+    // one warm slot across it, big enough to be a shape
+    decal(mb, [0, 0.14, -4.4], [0.56, 0, 0], [0, 0.12, 0], [0, 0, -1], ORANGE, 160);
+    // The cockpit: a lit tub, a pilot, and a glass canopy cut by a frame.
+    mb.mat = PLAIN;
+    hexa(mb, [[0.3, 1.02, -0.4], [-0.3, 1.02, -0.4], [-0.2, 0.9, 1.7], [0.2, 0.9, 1.7],
+      [0.4, 0.8, -0.4], [-0.4, 0.8, -0.4], [-0.26, 0.6, 1.7], [0.26, 0.6, 1.7]], [70, 190, 200], 190);
+    mb.mat = GLASS;
+    var can = [section(-0.75, 0.3, 0.1, 1.06, 10, 1, 0.1), section(-0.1, 0.5, 0.44, 1.0, 10, 1, 0.1),
+      section(0.9, 0.54, 0.55, 0.92, 10, 1, 0.1), section(1.9, 0.44, 0.42, 0.8, 10, 1, 0.1),
+      section(2.9, 0.18, 0.12, 0.66, 10, 1, 0.1)];
+    var g0 = mb.nv;
+    loft(mb, can, CANOPY, 255);
+    mb.smooth(g0, 0.6);
+    mb.mat = METAL;
+    // one broad frame, standing just off the glass (thin ones broke up into dots)
+    var hoops = [[0.5, 0.53, 0.53, 0.95]];
+    for (var hp = 0; hp < hoops.length; hp++) {
+      var hq = hoops[hp];
+      for (var hs = 0; hs < 6; hs++) {
+        var h0 = (hs / 6) * Math.PI;
+        var h1 = ((hs + 1) / 6) * Math.PI;
+        var hc = [0, hq[3], hq[0]];
+        q4(mb, [Math.cos(h0) * hq[1] * 1.04, hq[3] + Math.sin(h0) * hq[2] * 1.05, hq[0] - 0.13],
+          [Math.cos(h1) * hq[1] * 1.04, hq[3] + Math.sin(h1) * hq[2] * 1.05, hq[0] - 0.13],
+          [Math.cos(h1) * hq[1] * 1.04, hq[3] + Math.sin(h1) * hq[2] * 1.05, hq[0] + 0.13],
+          [Math.cos(h0) * hq[1] * 1.04, hq[3] + Math.sin(h0) * hq[2] * 1.05, hq[0] + 0.13], WHITE, 255, hc);
+      }
     }
-    // Spine details: an antenna and a sensor block.
-    box(mb, 0, 1.22, -2.6, 0.32, 0.14, 0.7, DARK, 255);
-    cyl(mb, [0, 1.3, -3.0], [0, 1.95, -3.6], 0.04, 0.02, 4, GUN, 255);
-    // Nose sensor tip, faintly lit.
-    cyl(mb, [0, -0.08, 5.6], [0, -0.08, 6.1], 0.1, 0.03, 5, TEAL, 200);
+    // The spine behind the canopy is bare paint: every small part there broke up into dots.
+    mb.mat = METAL;
+    cyl(mb, [0, 1.05, -3.1], [0, 1.98, -3.62], 0.07, 0.03, 5, GUN, 255);
+    // Wings: swept, with a root glove, a drooped tip, control surfaces and a teal lip.
+    var wing = [{ le: [0.95, 0.2, 1.5], te: [0.95, 0.16, -3.9], n: [0, 1, 0], t: 0.26 },
+      { le: [2.4, 0.1, -0.55], te: [2.4, 0.04, -4.0], n: [0.05, 1, 0], t: 0.19 },
+      { le: [4.3, -0.1, -1.7], te: [4.3, -0.14, -4.25], n: [0.1, 1, 0], t: 0.13 },
+      { le: [6.0, -0.3, -2.7], te: [6.0, -0.32, -4.4], n: [0.12, 1, 0], t: 0.08 }];
+    var wcol = function (i, k) {
+      // clean paint on top, dark underneath, a broad teal tip
+      return k > 2 ? (k === 5 ? MIDG : DARK) : (i === 2 && k === 1 ? TEAL_DIM : WHITE);
+    };
+    mb.mat = PANEL;
+    blade(mb, wing, wcol);
+    blade(mb, mirrorSecs(wing), wcol);
+    for (side = -1; side <= 1; side += 2) {
+      mb.mat = PLAIN;
+      // the lip light, in three runs with gaps: one unbroken line read as a wire
+      var runs = [[1.35, 2.3], [2.55, 4.1], [4.4, 5.8]];
+      for (var rn = 0; rn < runs.length; rn++) {
+        var lipAt = function (x) {
+          var a = x < 2.4 ? wing[0] : (x < 4.3 ? wing[1] : wing[2]);
+          var b = x < 2.4 ? wing[1] : (x < 4.3 ? wing[2] : wing[3]);
+          return mix3(a.le, b.le, (x - a.le[0]) / (b.le[0] - a.le[0]));
+        };
+        var l0 = lipAt(runs[rn][0]);
+        var l1 = lipAt(runs[rn][1]);
+        hexa(mb, [[l0[0] * side, l0[1] + 0.03, l0[2] + 0.05], [l0[0] * side, l0[1] + 0.12, l0[2] - 0.2],
+          [l0[0] * side, l0[1] + 0.06, l0[2] - 0.22], [l0[0] * side, l0[1] - 0.04, l0[2]],
+          [l1[0] * side, l1[1] + 0.03, l1[2] + 0.05], [l1[0] * side, l1[1] + 0.09, l1[2] - 0.17],
+          [l1[0] * side, l1[1] + 0.04, l1[2] - 0.19], [l1[0] * side, l1[1] - 0.04, l1[2]]], TEAL, 140);
+      }
+      // chin intakes: a lip, and a dark mouth
+      mb.mat = PANEL;
+      var ik = [[0.8 * side, -0.05, 2.0], [1.42 * side, -0.02, 1.7], [1.46 * side, -0.72, 1.5], [0.7 * side, -0.78, 1.8],
+        [0.9 * side, 0.0, -1.6], [1.5 * side, 0.0, -1.6], [1.36 * side, -0.76, -1.6], [0.7 * side, -0.8, -1.6]];
+      hexa(mb, ik, PALE, 255, [DARK, DARK, PALE, WHITE, DARK, DARK]);
+      mb.mat = PLAIN;
+      hexa(mb, [[0.88 * side, -0.13, 2.02], [1.34 * side, -0.1, 1.8], [1.36 * side, -0.64, 1.62], [0.8 * side, -0.68, 1.86],
+        [0.9 * side, -0.13, 1.4], [1.3 * side, -0.1, 1.4], [1.3 * side, -0.6, 1.4], [0.84 * side, -0.64, 1.4]], [16, 20, 28], 255);
+      // wingtip gun pods: body, cooling jacket, barrel, a hot muzzle ring
+      mb.mat = PANEL;
+      var gx = 6.15 * side;
+      cyl(mb, [gx, -0.34, -4.7], [gx, -0.34, -4.2], 0.12, 0.27, 8, DARK, 255, [DARK, 255], null);
+      cyl(mb, [gx, -0.34, -4.2], [gx, -0.34, -1.9], 0.27, 0.27, 8, WHITE, 255);
+      cyl(mb, [gx, -0.34, -1.9], [gx, -0.34, -1.4], 0.27, 0.16, 8, ORANGE, 255);
+      mb.mat = METAL;
+      cyl(mb, [gx, -0.34, -1.4], [gx, -0.34, -0.2], 0.13, 0.13, 8, GUN, 255);
+      cyl(mb, [gx, -0.34, -0.2], [gx, -0.34, 0.75], 0.1, 0.1, 6, GUN, 255);
+      cyl(mb, [gx, -0.34, 0.75], [gx, -0.34, 1.05], 0.13, 0.12, 6, GUN, 255, [GUN, 255], [[20, 22, 28], 255]);
+      // engine nacelle: intake lip, plated body with a collar, the bell
+      var nx = 1.85 * side;
+      mb.mat = METAL;
+      cyl(mb, [nx, 0.05, -0.55], [nx, 0.05, -1.0], 0.5, 0.64, 12, PALE, 255, [[14, 17, 24], 255], null);
+      mb.mat = PANEL;
+      cyl(mb, [nx, 0.05, -1.0], [nx, 0.05, -2.9], 0.64, 0.74, 12, WHITE, 255);
+      cyl(mb, [nx, 0.05, -2.9], [nx, 0.05, -4.5], 0.74, 0.7, 12, WHITE, 255);
+      mb.mat = PLAIN;
+      cyl(mb, [nx, 0.05, -2.75], [nx, 0.05, -3.05], 0.8, 0.8, 12, TEAL_DIM, 255, [GUN, 255], [GUN, 255]);
+      nozzle(mb, [nx, 0.05, -5.5], 0.74, 1.05, 12, GUN, ENG_CYAN, [236, 252, 255]);
+      // canted tail fin with a painted tip
+      mb.mat = PANEL;
+      var fin = [{ le: [nx + 0.02 * side, 0.6, -2.0], te: [nx + 0.02 * side, 0.6, -4.7], n: [side, -0.3, 0], t: 0.12 },
+        { le: [nx + 0.4 * side, 1.65, -3.35], te: [nx + 0.4 * side, 1.65, -4.95], n: [side, -0.3, 0], t: 0.08 },
+        { le: [nx + 0.6 * side, 2.2, -4.05], te: [nx + 0.6 * side, 2.2, -5.1], n: [side, -0.3, 0], t: 0.05 }];
+      blade(mb, fin, function (i, k) {
+        return i === 1 ? TEAL_DIM : (k === 0 || k === 5 ? PALE : WHITE);
+      });
+    }
+    // Nose: a sensor ring and a probe, faintly lit.
+    mb.mat = PLAIN;
+    cyl(mb, [0, -0.08, 5.5], [0, -0.08, 5.72], 0.22, 0.17, 8, TEAL, 170, null, [DARK, 255]);
+    mb.mat = METAL;
+    cyl(mb, [0, -0.08, 5.7], [0, -0.08, 6.6], 0.05, 0.015, 5, PALE, 255);
+    mb.smooth(0, 0.8);
+    occlude(mb, 40, 0.62);
     return finish(mb, {
       radius: 7.5,
-      panel: 0.42,
+      panel: 0.12,
       engines: [{ p: [1.85, 0.05, -5.6], r: 0.62, col: ENG_CYAN }, { p: [-1.85, 0.05, -5.6], r: 0.62, col: ENG_CYAN }],
       guns: [[6.15, -0.34, 1.1], [-6.15, -0.34, 1.1]],
       lights: [
         { p: [6.15, -0.34, -4.8], col: [255, 60, 50], blink: 0, phase: 0, size: 0.6 },
         { p: [-6.15, -0.34, -4.8], col: [60, 255, 120], blink: 0, phase: 0, size: 0.6 },
-        { p: [0, 1.95, -3.6], col: [255, 255, 255], blink: 1.3, phase: 0, size: 0.7 }
+        { p: [0, 1.98, -3.62], col: [255, 255, 255], blink: 1.3, phase: 0, size: 0.7 }
       ],
       shield: [7.2, 3.2, 7.6]
     });
@@ -377,174 +671,303 @@ var Ships = (function () {
 
   /* ---------------- the raiders: hostile fighters ---------------- */
 
-  var RAID_HULL = [96, 90, 102];
-  var RAID_DARK = [40, 37, 45];
-  var CRIMSON = [168, 30, 38];
-  var RAID_GLOW = [255, 60, 44];
+  // One family: crimson shell plates over black machinery, bone-coloured cutting edges, and furnace
+  // light in every gap. Bold blocks of light and dark, because a raider in range is 55-150 pixels wide
+  // on the tablet: there the shape and the glow lines are the ship, and the rest is a bonus up close.
+  var CHAR = [58, 52, 62];
+  var CHAR_D = [34, 30, 38];
+  var CRIMSON = [214, 34, 40];
+  var CRIMSON_D = [136, 22, 34];
+  var BONE = [238, 216, 184];
+  var IRON = [128, 116, 122];
+  var FURNACE = [255, 116, 34];
   var ENG_RED = [255, 96, 40];
-  // an enemy nozzle's throat: dark, warm and only faintly glowing. Painted ENG_RED it was lit by the
-  // sun as a bright orange plate, whatever its emission; the engine sprite is the glow now.
-  var THROAT = [110, 44, 28];
   var RAIDER_SCALE = 3.4;
 
+  /**
+   * A raider: a hunched, armour-plated back over a furnace, two scythe wings that rise at the shoulder
+   * and curve down and forward to bone-tipped points, and two shorter blades below. From behind that
+   * is a bold M over a round burning engine - nothing else in the sky has that outline.
+   */
   function buildRaider() {
-    var mb = new R3.MeshBuilder(6000, 9000);
+    var mb = new R3.MeshBuilder(9000, 14000);
+    var side;
+    var i;
+    // the machinery under the shell
     mb.mat = PANEL;
-    // The pod: an eight-sided armoured egg, crimson plates down its back.
-    var pod = [ringZ(-3.6, 0.7, 0.7, 8, 0, Math.PI / 8), ringZ(-1.6, 1.35, 1.2, 8, 0, Math.PI / 8),
-      ringZ(1.0, 1.25, 1.1, 8, 0.05, Math.PI / 8), ringZ(2.9, 0.62, 0.55, 8, 0, Math.PI / 8),
-      ringZ(3.9, 0.16, 0.14, 8, -0.05, Math.PI / 8)];
-    loft(mb, pod, RAID_HULL, 255, function (i, k) {
-      return (k === 1 || k === 2) && i < 3 ? CRIMSON : (k >= 5 ? RAID_DARK : RAID_HULL);
+    loft(mb, [section(-3.6, 0.84, 0.74, 0, 10, 0.9, 1), section(-2.0, 1.1, 0.88, 0, 10, 0.85, 1.05),
+      section(0.2, 1.24, 0.96, 0, 10, 0.85, 1.05), section(2.0, 1.06, 0.8, 0.02, 10, 0.85, 0.95),
+      section(3.3, 0.74, 0.52, -0.04, 10, 0.9, 0.95), section(4.3, 0.24, 0.16, -0.16, 10, 1, 1)], CHAR, 255,
+    function (r, k) {
+      return k >= 5 ? CHAR_D : (r === 4 ? CRIMSON_D : CHAR);
     });
+    // the back: five plates, each standing proud of the one behind it
+    var plates = [[3.15, 0.86, 0.66, 1.35, 1.66, 1.42], [1.75, 1.3, 1.08, 0.05, 1.9, 1.62], [0.45, 1.38, 1.14, -1.2, 1.76, 1.5],
+      [-0.85, 1.24, 1.02, -2.35, 1.52, 1.3], [-2.0, 1.02, 0.84, -3.4, 1.26, 1.1]];
+    for (i = 0; i < plates.length; i++) {
+      var q = plates[i];
+      shell(mb, q[0], q[1], q[2], q[3], q[4], q[5], 0.06, -0.42, Math.PI + 0.42, 10, function (f) {
+        // darker down the flanks, so the shell looks round even face-on to the light
+        return Math.abs(f - 0.5) > 0.36 ? CRIMSON_D : CRIMSON;
+      }, BONE, FURNACE, 0.7);
+    }
+    // a crest of three fins down the spine
+    mb.mat = METAL;
+    for (i = 0; i < 3; i++) {
+      var fz = 0.5 - i * 1.25;
+      var fy = 1.62 - i * 0.16;
+      var fh = 0.62 + i * 0.26;
+      blade(mb, [{ le: [0, fy - 0.2, fz + 0.5], te: [0, fy - 0.2, fz - 0.75], n: [1, 0, 0], t: 0.13 },
+        { le: [0, fy + fh, fz - 0.95], te: [0, fy + fh, fz - 1.3], n: [1, 0, 0], t: 0.04 }], function () {
+        return BONE;
+      });
+    }
     var tips = [];
-    // Four forward-raking blades in an X: the claws.
-    for (var b = 0; b < 4; b++) {
-      var ang = Math.PI / 4 + (b * Math.PI) / 2;
-      var ca = Math.cos(ang);
-      var sa = Math.sin(ang);
-      // blade frame: out (radial), across (thickness), along z
-      var out = [ca, sa, 0];
-      var acr = [-sa, ca, 0];
-      // Wedge-section blades: wide across at the root, so from behind (where the player sees them)
-      // the X has body rather than four hairlines.
-      var root0 = 0.9;
-      var tip = 5.6;
-      var tR = 0.75;
-      var tT = 0.18;
-      var pt = function (r, z, t) {
-        return [out[0] * r + acr[0] * t, out[1] * r + acr[1] * t, z];
-      };
-      hexa(mb, [pt(root0, 1.2, tR), pt(root0, -2.6, tR), pt(root0, -2.6, -tR), pt(root0, 1.2, -tR),
-        pt(tip, 3.1, tT), pt(tip - 0.4, 0.4, tT), pt(tip - 0.4, 0.4, -tT), pt(tip, 3.1, -tT)],
-      CRIMSON, 255, [RAID_DARK, CRIMSON, CRIMSON, RAID_DARK, CRIMSON, RAID_DARK]);
-      // glowing edge on each claw's inner lip
-      mb.mat = PLAIN;
-      hexa(mb, [pt(1.8, 1.6, 0.1), pt(1.8, 1.2, 0.1), pt(1.8, 1.2, -0.1), pt(1.8, 1.6, -0.1),
-        pt(tip - 0.1, 3.15, 0.05), pt(tip - 0.2, 2.75, 0.05), pt(tip - 0.2, 2.75, -0.05), pt(tip - 0.1, 3.15, -0.05)],
-      RAID_GLOW, 150);
-      tips.push([pt(tip - 0.05, 3.1, 0)[0], pt(tip - 0.05, 3.1, 0)[1], 3.1]);
-      // a stubby cannon under every other claw
-      if (b % 2 === 0) {
-        cyl(mb, pt(2.6, -0.6, 0), pt(2.6, 2.4, 0), 0.12, 0.1, 5, RAID_DARK, 255, null, [RAID_DARK, 255]);
+    for (side = -1; side <= 1; side += 2) {
+      // the scythes
+      var wing = [{ le: [1.25, 0.55, 2.0], te: [1.25, 0.5, -2.0], n: [-0.55, 0.84, 0], t: 0.4 },
+        { le: [3.15, 2.2, 1.5], te: [3.1, 2.1, -1.8], n: [-0.3, 0.95, 0], t: 0.33 },
+        { le: [4.5, 1.7, 2.0], te: [4.35, 1.55, -1.0], n: [0.6, 0.8, 0], t: 0.27 },
+        { le: [5.2, 0.25, 2.9], te: [5.08, 0.2, 0.5], n: [0.97, 0.25, 0], t: 0.18 },
+        { le: [4.95, -1.75, 3.9], te: [5.0, -1.6, 3.0], n: [0.98, -0.2, 0], t: 0.05 }];
+      if (side < 0) {
+        wing = mirrorSecs(wing);
       }
       mb.mat = PANEL;
+      blade(mb, wing, function (r, k) {
+        if (r === 3) {
+          return BONE;                        // the cutting tip
+        }
+        if (k === 0 || k === 5) {
+          return r === 2 ? BONE : CHAR;       // leading edge
+        }
+        return k === 1 ? CRIMSON : (k === 2 ? (r === 1 ? CRIMSON : CRIMSON_D) : CHAR);
+      });
+      // furnace light along the trailing edge, the edge we see: it draws the M at any range
+      mb.mat = PLAIN;
+      for (i = 0; i < 3; i++) {
+        var a = wing[i].te;
+        var b = wing[i + 1].te;
+        var p0 = mix3(a, b, i === 0 ? 0.3 : 0.05);
+        var p1 = mix3(a, b, 0.93);
+        var th = 0.1 - i * 0.015;
+        hexa(mb, [[p0[0], p0[1] + th, p0[2] + 0.1], [p0[0], p0[1] - th, p0[2] + 0.1], [p0[0], p0[1] - th, p0[2] - 0.09],
+          [p0[0], p0[1] + th, p0[2] - 0.09], [p1[0], p1[1] + th, p1[2] + 0.1], [p1[0], p1[1] - th, p1[2] + 0.1],
+          [p1[0], p1[1] - th, p1[2] - 0.09], [p1[0], p1[1] + th, p1[2] - 0.09]], FURNACE, 146 + i * 10);
+      }
+      // the elbow: an armoured knuckle with a bone boss
+      mb.mat = METAL;
+      cyl(mb, [3.15 * side, 2.2, 1.25], [3.15 * side, 2.2, -1.6], 0.3, 0.42, 8, IRON, 255, [BONE, 255], [CHAR_D, 255]);
+      tips.push([4.96 * side, -1.75, 3.7]);
+      // the lower blades
+      var low = [{ le: [0.9, -0.55, 1.4], te: [0.9, -0.5, -2.2], n: [0.75, -0.6, 0], t: 0.3 },
+        { le: [2.05, -1.75, 1.35], te: [1.95, -1.7, -1.3], n: [0.85, -0.5, 0], t: 0.22 },
+        { le: [2.45, -3.35, 2.9], te: [2.45, -3.15, 1.5], n: [0.98, -0.15, 0], t: 0.05 }];
+      if (side < 0) {
+        low = mirrorSecs(low);
+      }
+      mb.mat = PANEL;
+      blade(mb, low, function (r, k) {
+        return r === 1 ? (k === 0 || k === 5 ? BONE : CRIMSON) : (k === 1 || k === 2 ? CRIMSON_D : CHAR);
+      });
+      tips.push([2.45 * side, -3.3, 2.7]);
+      // cannon: one on each shoulder, one in the crook of each lower blade
+      for (var g = 0; g < 2; g++) {
+        var gy = g ? -1.84 : 1.84;
+        var gx = 1.84 * side;
+        mb.mat = PANEL;
+        cyl(mb, [gx, gy, -1.5], [gx, gy, 0.7], g ? 0.2 : 0.34, g ? 0.22 : 0.3, 8, CHAR, 255, [CHAR_D, 255], [CHAR_D, 255]);
+        mb.mat = METAL;
+        cyl(mb, [gx, gy, 0.7], [gx, gy, 2.3], 0.13, 0.11, 6, IRON, 255);
+        cyl(mb, [gx, gy, 2.2], [gx, gy, 2.6], 0.19, 0.17, 6, CHAR, 255, [CHAR, 255], [FURNACE, 170]);
+      }
+      // the face: three small eyes a side and a pair of mandibles
+      mb.mat = PLAIN;
+      var eyes = [[0.3, 0.3, 3.72, 0.13], [0.52, 0.27, 3.3, 0.16], [0.74, 0.18, 2.8, 0.15]];
+      for (i = 0; i < 3; i++) {
+        var e = eyes[i];
+        cyl(mb, [e[0] * side, e[1], e[2] - 0.1], [e[0] * 1.25 * side, e[1] * 1.35, e[2] + 0.12], e[3], e[3] * 0.4, 6, [255, 190, 70],
+          140, null, [[255, 230, 150], 130]);
+      }
+      mb.mat = METAL;
+      horn(mb, [[0.52 * side, -0.36, 3.2], [0.86 * side, -0.62, 4.5], [0.28 * side, -0.6, 5.5]], [0.2, 0.15, 0.03], 6,
+        [CHAR, BONE]);
     }
-    // The eye: a red slit on the nose.
-    mb.mat = PLAIN;
-    hexa(mb, [[0.55, 0.22, 2.75], [-0.55, 0.22, 2.75], [-0.55, 0.05, 2.75], [0.55, 0.05, 2.75],
-      [0.32, 0.2, 3.35], [-0.32, 0.2, 3.35], [-0.32, 0.07, 3.35], [0.32, 0.07, 3.35]], RAID_GLOW, 130);
-    // Engine: a heavy bell with a red-hot core.
-    // the nozzle's mouth glows only dimly: the engine sprite is the glow (a full-bright cap was a flat
-    // orange disc up close)
-    cyl(mb, [0, 0, -3.4], [0, 0, -4.6], 0.75, 0.95, 12, RAID_DARK, 255, null, [THROAT, 80]);
-    // Spines on the back.
-    cyl(mb, [0, 1.1, -0.6], [0, 2.1, -2.4], 0.14, 0.03, 4, RAID_DARK, 255);
-    cyl(mb, [0, -1.05, -0.6], [0, -1.8, -2.2], 0.12, 0.03, 4, RAID_DARK, 255);
-    // Built at fighter size, flown at 3.4x (27 m tip to tip): at 60-160 m that is 110-300 px across.
+    // the engine: a ring of petals round a deep hot bell
+    mb.mat = METAL;
+    for (i = 0; i < 8; i++) {
+      var pa = ((i + 0.5) / 8) * Math.PI * 2;
+      var ca = Math.cos(pa);
+      var sa = Math.sin(pa);
+      hexa(mb, [[ca * 0.92 - sa * 0.3, sa * 0.92 + ca * 0.3, -3.3], [ca * 0.92 + sa * 0.3, sa * 0.92 - ca * 0.3, -3.3],
+        [ca * 1.12 + sa * 0.32, sa * 1.12 - ca * 0.32, -3.5], [ca * 1.12 - sa * 0.32, sa * 1.12 + ca * 0.32, -3.5],
+        [ca * 0.98 - sa * 0.18, sa * 0.98 + ca * 0.18, -4.85], [ca * 0.98 + sa * 0.18, sa * 0.98 - ca * 0.18, -4.85],
+        [ca * 1.1 + sa * 0.18, sa * 1.1 - ca * 0.18, -4.8], [ca * 1.1 - sa * 0.18, sa * 1.1 + ca * 0.18, -4.8]],
+      i % 2 ? CHAR : IRON, 255);
+    }
+    nozzle(mb, [0, 0, -4.55], 0.95, 1.2, 12, CHAR, [255, 84, 24], [255, 214, 120]);
+    mb.smooth(0, 0.8);
+    occlude(mb, 36, 0.6);
+    // Built at fighter size, flown at 3.4x (35 m tip to tip): at 60-160 m that is 110-300 px across.
     var K = RAIDER_SCALE;
     scaleBuilt(mb, K);
     return finish(mb, {
       radius: 6.5 * K,
-      panel: 0.45 / K,
+      panel: 0.11 / K,
       engines: [{ p: sc3([0, 0, -4.7], K), r: 1.05 * K, col: ENG_RED }],
       guns: [sc3([1.84, 1.84, 2.6], K), sc3([-1.84, -1.84, 2.6], K)],
-      // the four claw tips glow: an X of red points that reads as a raider at any range
-      lights: [{ p: sc3([0, 2.1, -2.4], K), col: [255, 50, 40], blink: 0.9, phase: 0.3, size: 0.8 * K },
-        { p: sc3(tips[0], K), col: [255, 70, 50], blink: 0, phase: 0, size: 0.55 * K },
-        { p: sc3(tips[1], K), col: [255, 70, 50], blink: 0, phase: 0, size: 0.55 * K },
-        { p: sc3(tips[2], K), col: [255, 70, 50], blink: 0, phase: 0, size: 0.55 * K },
-        { p: sc3(tips[3], K), col: [255, 70, 50], blink: 0, phase: 0, size: 0.55 * K }],
+      // the four blade tips glow: red points that say raider at any range
+      lights: [{ p: sc3([0, 2.55, -3.2], K), col: [255, 50, 40], blink: 0.9, phase: 0.3, size: 0.8 * K },
+        { p: sc3(tips[0], K), col: [255, 70, 50], blink: 0, phase: 0, size: 0.5 * K },
+        { p: sc3(tips[1], K), col: [255, 70, 50], blink: 0, phase: 0, size: 0.45 * K },
+        { p: sc3(tips[2], K), col: [255, 70, 50], blink: 0, phase: 0, size: 0.5 * K },
+        { p: sc3(tips[3], K), col: [255, 70, 50], blink: 0, phase: 0, size: 0.45 * K }],
       shield: null
     });
   }
 
   /* ---------------- the gunship ---------------- */
 
-  // Lighter than it looks: we mostly chase it, so we see its shadowed stern.
-  var GS_HULL = [112, 100, 106];
-  var GS_DARK = [58, 52, 60];
-  var GS_RED = [172, 44, 52];
-
+  /** The raiders' mother: the same shell and furnace at six times the size, with a tower and turrets. */
   function buildGunship() {
-    var mb = new R3.MeshBuilder(20000, 30000);
+    var mb = new R3.MeshBuilder(24000, 36000);
+    var s;
+    var i;
     mb.mat = PANEL;
-    var hull = [hexZ(-33, 11, 6.5, 0), hexZ(-14, 15, 8, 0.5), hexZ(8, 13, 7, 0.4), hexZ(26, 7, 4, 0), hexZ(36, 2.2, 1.6, -0.5)];
-    loft(mb, hull, GS_HULL, 255, function (i, k) {
-      return k === 1 || k === 2 ? GS_RED : (k >= 4 ? GS_DARK : GS_HULL);
-    });
-    // The split prow: two mandibles.
-    for (var s = -1; s <= 1; s += 2) {
-      hexa(mb, [[4 * s, 1.5, 24], [9 * s, 1.5, 22], [9 * s, -2.5, 22], [4 * s, -2.5, 24],
-        [3.2 * s, 0.6, 44], [4.6 * s, 0.6, 43], [4.6 * s, -1.2, 43], [3.2 * s, -1.2, 44]], GS_DARK, 255,
-      [GS_DARK, GS_RED, GS_DARK, GS_RED, GS_DARK, GS_DARK]);
-      // armoured sponsons along each flank
-      hexa(mb, [[14 * s, 3, 14], [19 * s, 2, 10], [19 * s, -4, 10], [14 * s, -5, 14],
-        [15 * s, 4, -26], [21 * s, 3, -24], [21 * s, -5, -24], [15 * s, -6, -26]], GS_HULL, 255,
-      [GS_HULL, GS_DARK, GS_RED, GS_HULL, GS_DARK, GS_HULL]);
-      // red-hot vents down the sponson
-      mb.mat = PLAIN;
-      for (var v = 0; v < 6; v++) {
-        var z = 6 - v * 5.2;
-        decal(mb, [21.0 * s + 0.15 * s, -0.8, z - 1.5 - v * 0.2], [0, 0, 1.6], [0, 0.55, 0], [s, 0, 0], RAID_GLOW, 150);
+    loft(mb, [section(-31, 11.5, 6.6, 0, 14, 0.7, 0.95), section(-14, 13.5, 7.4, 0.3, 14, 0.72, 1),
+      section(8, 12, 6.6, 0.3, 14, 0.75, 1), section(24, 8, 4.4, 0, 14, 0.8, 1), section(37, 2.6, 1.8, -0.6, 14, 0.9, 1)],
+    CHAR, 255, function (r, k) {
+      return k >= 7 ? CHAR_D : CHAR;
+    }, false, false, CHAR_D);
+    var plates = [[30, 6.2, 3.9, 13, 13.0, 8.0], [17, 11.4, 7.0, 0, 15.2, 9.6], [4, 13.0, 8.0, -13, 16.0, 10.2],
+      [-9, 13.4, 8.2, -24, 15.4, 9.6], [-20, 12.6, 7.6, -32.5, 13.8, 8.4]];
+    for (i = 0; i < plates.length; i++) {
+      var q = plates[i];
+      shell(mb, q[0], q[1], q[2], q[3], q[4], q[5], 0.2, -0.2, Math.PI + 0.2, 14, function (f) {
+        return Math.abs(f - 0.5) > 0.4 ? CRIMSON_D : (Math.abs(f - 0.5) < 0.09 ? CHAR : CRIMSON);
+      }, BONE, FURNACE, 0.8);
+    }
+    for (s = -1; s <= 1; s += 2) {
+      // the split prow: two hooked mandibles
+      mb.mat = PANEL;
+      var jaw = [{ le: [9.5, 0.6, 26], te: [3.2, 0.6, 24], n: [0, 1, 0], t: 2.6 },
+        { le: [10.6, 0, 36], te: [5.0, 0, 34], n: [0, 1, 0], t: 1.9 }, { le: [5.6, -0.6, 44.5], te: [3.0, -0.6, 41], n: [0, 1, 0], t: 0.6 }];
+      if (s < 0) {
+        jaw = mirrorSecs(jaw);
       }
-      // and two exhaust slits on its stern, the face we chase
-      for (var sl = 0; sl < 2; sl++) {
-        decal(mb, [18 * s + 0.05 * s, 1.2 - sl * 3.6, -25.15], [s * 2.3 * 0.949, 0, 2.3 * 0.316], [0, 0.42, 0],
-          [s * 0.316, 0, -0.949], RAID_GLOW, 160);
+      blade(mb, jaw, function (r, k) {
+        return k === 0 || k === 5 ? BONE : (k < 3 ? CRIMSON : CHAR);
+      });
+      // flank shields: broad blades that stand off the hull and curve down past the engines
+      var fl = [{ le: [12.5, 5.2, 15], te: [13, 5.0, -26], n: [-0.3, 0.95, 0], t: 1.7 },
+        { le: [20, 6.2, 9], te: [20.5, 5.8, -29], n: [0.35, 0.94, 0], t: 1.6 },
+        { le: [25.5, 0.5, 6], te: [25.8, 0.5, -31], n: [0.96, 0.25, 0], t: 1.3 },
+        { le: [24.5, -9.5, 13], te: [24.6, -9, -21], n: [0.97, -0.24, 0], t: 0.8 },
+        { le: [21.0, -15.5, 24], te: [21.2, -15, 6], n: [0.9, -0.4, 0], t: 0.25 }];
+      if (s < 0) {
+        fl = mirrorSecs(fl);
       }
       mb.mat = PANEL;
+      blade(mb, fl, function (r, k) {
+        if (r === 3) {
+          return BONE;
+        }
+        return k === 0 || k === 5 ? (r === 2 ? BONE : CHAR) : (k === 1 ? (r === 1 ? CRIMSON : CRIMSON_D) : (k === 2 ? CRIMSON : CHAR));
+      });
+      mb.mat = PLAIN;
+      for (i = 0; i < 3; i++) {
+        var a = fl[i].te;
+        var b = fl[i + 1].te;
+        var p0 = mix3(a, b, 0.12);
+        var p1 = mix3(a, b, 0.88);
+        hexa(mb, [[p0[0], p0[1] + 0.45, p0[2] + 0.4], [p0[0], p0[1] - 0.45, p0[2] + 0.4], [p0[0], p0[1] - 0.45, p0[2] - 0.35],
+          [p0[0], p0[1] + 0.45, p0[2] - 0.35], [p1[0], p1[1] + 0.45, p1[2] + 0.4], [p1[0], p1[1] - 0.45, p1[2] + 0.4],
+          [p1[0], p1[1] - 0.45, p1[2] - 0.35], [p1[0], p1[1] + 0.45, p1[2] - 0.35]], FURNACE, 150);
+      }
+      // struts from the hull to the shields, and vents down the hull between them
+      mb.mat = METAL;
+      cyl(mb, [12 * s, -1, -14], [24.6 * s, -2.5, -15], 0.9, 0.7, 6, IRON, 255);
+      cyl(mb, [12 * s, -1, 6], [24.6 * s, -2.5, 4], 0.9, 0.7, 6, IRON, 255);
+      mb.mat = PLAIN;
+      var gaps = [2.6, 3.4, 2.2, 4.0, 2.4, 3.0];
+      var vz = 11;
+      for (i = 0; i < gaps.length; i++) {
+        quadG(mb, [13.9 * s, -0.6, vz], [13.9 * s, -0.6, vz - gaps[i]], [13.2 * s, -3.6, vz - gaps[i]], [13.2 * s, -3.6, vz],
+          [255, 150, 60, 136], [255, 150, 60, 136], [200, 40, 20, 190], [200, 40, 20, 190], [0, -1, vz]);
+        vz -= gaps[i] + 1.4 + (i % 2) * 1.2;
+      }
     }
-    // The bridge tower, with a band of lit ports.
-    hexa(mb, [[5, 7.5, -4], [-5, 7.5, -4], [-5, 7.5, -20], [5, 7.5, -20],
-      [3.5, 14, -7], [-3.5, 14, -7], [-3.5, 14, -18], [3.5, 14, -18]], GS_HULL, 255);
-    mb.mat = PLAIN;
-    for (var w = 0; w < 7; w++) {
-      decal(mb, [3.0 - w * 1.0, 12.2, -5.85 - 0.12], [0.32, 0, 0], [0, 0.42, 0.18], [0, 0.4, 0.92], [255, 120, 80], 140);
-      // the same band round the back of the tower
-      decal(mb, [3.0 - w * 1.0, 12.2, -18.7], [0.32, 0, 0], [0, 0.4, 0.124], [0, 0.3, -0.95], [255, 150, 90], 140);
-    }
+    // the keel
     mb.mat = PANEL;
-    // Turrets: four, each a squat drum with twin barrels.
+    blade(mb, [{ le: [0, -5.5, 14], te: [0, -5.5, -25], n: [1, 0, 0], t: 1.6 }, { le: [0, -13, 2], te: [0, -12.5, -25], n: [1, 0, 0], t: 0.9 },
+      { le: [0, -18.5, -13], te: [0, -18, -25.5], n: [1, 0, 0], t: 0.25 }], function (r, k) {
+      return r === 1 ? BONE : (k === 0 || k === 5 ? IRON : CHAR);
+    });
+    // the bridge tower: stepped, crimson-capped, with ports lit front and back
+    hexa(mb, [[5.4, 8, -3], [-5.4, 8, -3], [-5.4, 8, -21], [5.4, 8, -21],
+      [4.1, 13, -6], [-4.1, 13, -6], [-4.1, 13, -19.4], [4.1, 13, -19.4]], IRON, 255);
+    hexa(mb, [[5.0, 13, -5], [-5.0, 13, -5], [-5.0, 13, -19.6], [5.0, 13, -19.6],
+      [3.8, 15.2, -6.6], [-3.8, 15.2, -6.6], [-3.8, 15.2, -18.4], [3.8, 15.2, -18.4]], CRIMSON, 255);
+    mb.mat = PLAIN;
+    for (var w = 0; w < 6; w++) {
+      if (w === 2) {
+        continue;
+      }
+      decal(mb, [3.4 - w * 1.35, 11.4, -4.9], [0.45, 0, 0], [0, 0.5, -0.3], [0, 0.5, 0.86], [255, 170, 90], 136);
+      // the same band round the back of the tower
+      decal(mb, [3.4 - w * 1.35, 11.4, -20.05], [0.45, 0, 0], [0, 0.55, 0.17], [0, 0.3, -0.95], [255, 184, 104], 136);
+    }
+    // Turrets: four, each a squat drum with an armoured hood and twin barrels.
     var turrets = [[0, 9.2, 10], [0, 15.2, -12], [9, 6.6, -2], [-9, 6.6, -2]];
     var guns = [];
     for (var t = 0; t < turrets.length; t++) {
       var p = turrets[t];
-      cyl(mb, [p[0], p[1] - 1.3, p[2]], [p[0], p[1] + 0.6, p[2]], 2.6, 2.2, 8, GS_DARK, 255, null, [GS_HULL, 255]);
-      mb.mat = PLAIN;
+      mb.mat = PANEL;
+      cyl(mb, [p[0], p[1] - 1.6, p[2]], [p[0], p[1] + 0.2, p[2]], 2.9, 2.6, 10, IRON, 255, null, [CHAR, 255]);
+      hexa(mb, [[p[0] + 1.9, p[1], p[2] + 1.9], [p[0] - 1.9, p[1], p[2] + 1.9], [p[0] - 2.1, p[1], p[2] - 2], [p[0] + 2.1, p[1], p[2] - 2],
+        [p[0] + 1.3, p[1] + 1.3, p[2] + 0.8], [p[0] - 1.3, p[1] + 1.3, p[2] + 0.8], [p[0] - 1.6, p[1] + 1.5, p[2] - 1.7],
+        [p[0] + 1.6, p[1] + 1.5, p[2] - 1.7]], CRIMSON, 255);
+      mb.mat = METAL;
       for (var bb = -1; bb <= 1; bb += 2) {
-        cyl(mb, [p[0] + bb * 0.7, p[1], p[2] + 1.6], [p[0] + bb * 0.7, p[1] + 0.3, p[2] + 7.5], 0.32, 0.26, 6, GS_DARK, 255, null, [GS_DARK, 255]);
+        cyl(mb, [p[0] + bb * 0.7, p[1] + 0.3, p[2] + 1.2], [p[0] + bb * 0.7, p[1] + 0.35, p[2] + 6.6], 0.36, 0.3, 6, IRON, 255);
+        cyl(mb, [p[0] + bb * 0.7, p[1] + 0.35, p[2] + 6.4], [p[0] + bb * 0.7, p[1] + 0.35, p[2] + 7.5], 0.5, 0.5, 6, CHAR, 255,
+          [CHAR, 255], [FURNACE, 170]);
       }
       guns.push([p[0], p[1] + 0.3, p[2] + 7.8]);
-      mb.mat = PANEL;
     }
-    // Three main engines with blazing cores.
+    // Three main engines, collared, in a stern of pipes.
     var eng = [];
     var ep = [[0, 0.5, -33], [7, -1, -32], [-7, -1, -32]];
     for (var e = 0; e < ep.length; e++) {
-      var q = ep[e];
+      var n = ep[e];
       mb.mat = PANEL;
-      cyl(mb, [q[0], q[1], q[2] + 6], [q[0], q[1], q[2] - 3], 4.2, 4.6, 10, GS_DARK, 255, null, null);
-      mb.mat = PLAIN;
-      cyl(mb, [q[0], q[1], q[2] - 3], [q[0], q[1], q[2] - 4.2], 4.6, 3.8, 10, GS_DARK, 255, null, [THROAT, 80]);
-      eng.push({ p: [q[0], q[1], q[2] - 4.4], r: 2.6, col: ENG_RED });
+      cyl(mb, [n[0], n[1], n[2] + 6], [n[0], n[1], n[2] - 0.4], 3.5, 3.7, 12, CHAR, 255);
+      nozzle(mb, [n[0], n[1], n[2] - 4.3], 3.9, 4.6, 14, IRON, [255, 84, 24], [255, 214, 120]);
+      eng.push({ p: [n[0], n[1], n[2] - 4.4], r: 2.6, col: ENG_RED });
     }
+    mb.mat = METAL;
+    cyl(mb, [-11, 4.6, -31.6], [11, 4.6, -31.6], 0.6, 0.6, 6, BONE, 255, [IRON, 255], [IRON, 255]);
+    cyl(mb, [-10, -5.6, -31.4], [10, -5.6, -31.4], 0.5, 0.5, 6, IRON, 255, [IRON, 255], [IRON, 255]);
+    cyl(mb, [3.6, 4.4, -31.8], [3.4, -5.4, -31.6], 0.4, 0.4, 6, IRON, 255);
+    cyl(mb, [-3.6, 4.4, -31.8], [-3.4, -5.4, -31.6], 0.4, 0.4, 6, IRON, 255);
     // Antennae.
-    cyl(mb, [2, 14, -15], [2.5, 22, -17], 0.3, 0.1, 4, GS_DARK, 255);
-    cyl(mb, [-2, 14, -15], [-2.4, 19, -16], 0.3, 0.1, 4, GS_DARK, 255);
+    cyl(mb, [2, 15, -15], [2.5, 22, -17], 0.35, 0.1, 5, IRON, 255);
+    cyl(mb, [-2, 15, -15], [-2.4, 19, -16], 0.35, 0.1, 5, IRON, 255);
+    mb.smooth(0, 0.8);
+    occlude(mb, 48, 0.62);
     return finish(mb, {
       radius: 46,
-      panel: 0.14,
+      panel: 0.024,
       engines: eng,
       guns: guns,
       lights: [
         { p: [2.5, 22, -17], col: [255, 40, 40], blink: 1.1, phase: 0, size: 2.2 },
-        { p: [21, 4, -24], col: [255, 80, 40], blink: 0, phase: 0, size: 1.6 },
-        { p: [-21, 4, -24], col: [255, 80, 40], blink: 0, phase: 0, size: 1.6 },
+        { p: [21, -15.2, 22], col: [255, 80, 40], blink: 0, phase: 0, size: 1.6 },
+        { p: [-21, -15.2, 22], col: [255, 80, 40], blink: 0, phase: 0, size: 1.6 },
         // stern running lights, so its outline reads from behind
-        { p: [10.5, 5.5, -33.5], col: [255, 170, 90], blink: 0, phase: 0, size: 1.3 },
-        { p: [-10.5, 5.5, -33.5], col: [255, 170, 90], blink: 0, phase: 0, size: 1.3 },
-        { p: [0, 7.5, -33.5], col: [255, 60, 40], blink: 1.6, phase: 0.5, size: 1.5 }
+        { p: [25.9, 0.5, -31.5], col: [255, 170, 90], blink: 0, phase: 0, size: 1.3 },
+        { p: [-25.9, 0.5, -31.5], col: [255, 170, 90], blink: 0, phase: 0, size: 1.3 },
+        { p: [0, 9.4, -33], col: [255, 60, 40], blink: 1.6, phase: 0.5, size: 1.5 }
       ],
       shield: [34, 22, 52]
     });
@@ -584,12 +1007,13 @@ var Ships = (function () {
       var za = Z0 + i * segL + 3;
       var zb = Z0 + (i + 1) * segL - 3;
       loft(mb, [ringZ(za, R, R, SIDES, 0, Math.PI / SIDES), ringZ(zb, R, R, SIDES, 0, Math.PI / SIDES)],
-        i % 2 ? ST_MID : ST_LIGHT, 255, null, true, true);
+        i === 2 || i === 5 ? ST_MID : ST_LIGHT, 255, null, true, true);
       if (i > 0) {
         loft(mb, [ringZ(za - 6, R + 6, R + 6, SIDES, 0, Math.PI / SIDES), ringZ(za, R + 6, R + 6, SIDES, 0, Math.PI / SIDES)],
           ST_DARK, 255, null, false, false);
       }
     }
+    mb.smooth(0, 0.8);
     // windows: lit runs along the spine's faces - long enough to read as lines of light from 2 km
     mb.mat = PLAIN;
     for (i = 0; i < SEG; i++) {
@@ -603,35 +1027,35 @@ var Ships = (function () {
         var tang = [-Math.sin(fa), Math.cos(fa), 0];
         var rows = 1 + Math.floor(rnd.next() * 3);
         for (var row = 0; row < rows; row++) {
-          var off = (row - (rows - 1) / 2) * 4.6;
+          var off = (row - (rows - 1) / 2) * 6.4;
           var zr = Z0 + i * segL + 8 + rnd.next() * 10;
           var zend = Z0 + (i + 1) * segL - 8;
           var col = rnd.next() < 0.78 ? WIN_WARM : WIN_COOL;
           while (zr < zend - 6) {
-            var run = Math.min(zend - zr, 8 + rnd.next() * 34);
+            var run = Math.min(zend - zr, 14 + rnd.next() * 36);
             var cc = [nrm[0] * rr + tang[0] * off, nrm[1] * rr + tang[1] * off, zr + run / 2];
-            decal(mb, cc, [0, 0, run / 2], [tang[0] * 0.85, tang[1] * 0.85, 0], nrm, col, 130 + Math.floor(rnd.next() * 40));
-            zr += run + 4 + rnd.next() * 18;
+            decal(mb, cc, [0, 0, run / 2], [tang[0] * 1.3, tang[1] * 1.3, 0], nrm, col, 130 + Math.floor(rnd.next() * 40));
+            zr += run + 7 + rnd.next() * 18;
           }
         }
       }
     }
-    // greebles: boxes of every size all over the spine
+    // greebles: boxes over the spine, none so small that it is a speck at half resolution
     mb.mat = PANEL;
-    for (i = 0; i < 340; i++) {
+    for (i = 0; i < 150; i++) {
       var ga = Math.floor(rnd.next() * SIDES);
       var gang = ((ga + 0.5) / SIDES) * Math.PI * 2 + Math.PI / SIDES;
       var gn = [Math.cos(gang), Math.sin(gang), 0];
       var gt = [-Math.sin(gang), Math.cos(gang), 0];
       var gz = Z0 + 6 + rnd.next() * (Z1 - Z0 - 12);
-      var big = rnd.next() < 0.15;
-      var gw = (big ? 5 : 1.4) + rnd.next() * (big ? 6 : 3.2);
-      var gl = (big ? 8 : 2) + rnd.next() * (big ? 16 : 6);
+      var big = rnd.next() < 0.3;
+      var gw = (big ? 5 : 3) + rnd.next() * (big ? 6 : 3);
+      var gl = (big ? 10 : 5) + rnd.next() * (big ? 18 : 9);
       var gh = 0.6 + rnd.next() * (big ? 5 : 2.2);
       var go = (rnd.next() - 0.5) * 16;
       var base = R * Math.cos(Math.PI / SIDES);
       var gc = [gn[0] * (base + gh) + gt[0] * go, gn[1] * (base + gh) + gt[1] * go, gz];
-      var gcol = rnd.next() < 0.5 ? ST_DARK : (rnd.next() < 0.5 ? ST_MID : ST_DEEP);
+      var gcol = rnd.next() < 0.6 ? ST_MID : ST_DARK;
       obox(mb, gc, [gt[0] * gw, gt[1] * gw, 0], [gn[0] * gh, gn[1] * gh, 0], [0, 0, gl], gcol, 255);
     }
     // pipes along the spine
@@ -687,19 +1111,46 @@ var Ships = (function () {
       decal(mb, [Math.cos(rba) * 71.4, Math.sin(rba) * 71.4, -435], [0, 0, 22], [-Math.sin(rba) * 3, Math.cos(rba) * 3, 0],
         [Math.cos(rba), Math.sin(rba), 0], [120, 200, 255], 170);
     }
-    // radiators: four big fins at the stern quarter, dark, with glowing heat channels on both faces
+    // radiators: four big fins at the stern quarter. Tubes of molten waste heat run out from the spine
+    // and cool as they go - white-yellow at the root, dull red at the tip - between ribs, in frames;
+    // evenly bright stripes read as paint.
     for (var rf = 0; rf < 4; rf++) {
       var ra = (rf / 4) * Math.PI * 2 + Math.PI / 4;
       var rcx = Math.cos(ra);
       var rcy = Math.sin(ra);
+      var fin = function (r, side, z) {
+        return [rcx * r - rcy * side, rcy * r + rcx * side, z];
+      };
       mb.mat = PANEL;
-      obox(mb, [rcx * 115, rcy * 115, -300], [rcx * 70, rcy * 70, 0], [-rcy * 1.2, rcx * 1.2, 0], [0, 0, 55], ST_DEEP, 255);
+      obox(mb, [rcx * 115, rcy * 115, -300], [rcx * 70, rcy * 70, 0], [-rcy * 1.0, rcx * 1.0, 0], [0, 0, 55], ST_DEEP, 255);
+      mb.mat = METAL;
+      // the frame round it, and ribs across at uneven spacings
+      obox(mb, [rcx * 115, rcy * 115, -245], [rcx * 72, rcy * 72, 0], [-rcy * 2.2, rcx * 2.2, 0], [0, 0, 2.2], ST_MID, 255);
+      obox(mb, [rcx * 115, rcy * 115, -355], [rcx * 72, rcy * 72, 0], [-rcy * 2.2, rcx * 2.2, 0], [0, 0, 2.2], ST_MID, 255);
+      obox(mb, [rcx * 186, rcy * 186, -300], [rcx * 2, rcy * 2, 0], [-rcy * 2.6, rcx * 2.6, 0], [0, 0, 57], ST_LIGHT, 255);
+      var ribs = [66, 88, 104, 131, 152, 170];
+      for (var rib = 0; rib < ribs.length; rib++) {
+        obox(mb, [rcx * ribs[rib], rcy * ribs[rib], -300], [rcx * 0.9, rcy * 0.9, 0], [-rcy * 2.4, rcx * 2.4, 0], [0, 0, 54],
+          rib % 2 ? ST_DARK : ST_MID, 255);
+      }
       mb.mat = PLAIN;
+      var temps = [[255, 226, 150, 136], [255, 158, 62, 142], [232, 78, 26, 162], [128, 28, 16, 200]];
+      var reach = [48, 84, 128, 178];
       for (var hs = -1; hs <= 1; hs += 2) {
-        for (var hc = 0; hc < 6; hc++) {
-          var hz = -300 - 45 + hc * 18;
-          decal(mb, [rcx * 117 - rcy * 1.3 * hs, rcy * 117 + rcx * 1.3 * hs, hz], [rcx * 62, rcy * 62, 0], [0, 0, 2.2],
-            [-rcy * hs, rcx * hs, 0], [255, 110 + hc * 12, 50], 180);
+        var hz = -350;
+        for (var hc = 0; hc < 9; hc++) {
+          // tubes in unequal pairs; every one cools a little differently
+          var hw = hc % 3 === 1 ? 2.6 : 1.7;
+          var far = 1 - 0.16 * rnd.next();
+          for (var seg = 0; seg < 3; seg++) {
+            var c0 = temps[seg];
+            var c1 = temps[seg + 1];
+            var r0 = 48 + (reach[seg] - 48) * far;
+            var r1 = 48 + (reach[seg + 1] - 48) * far;
+            quadG(mb, fin(r0, hs * 1.5, hz - hw), fin(r0, hs * 1.5, hz + hw), fin(r1, hs * 1.5, hz + hw), fin(r1, hs * 1.5, hz - hw),
+              c0, c0, c1, c1, fin(115, 0, hz));
+          }
+          hz += hc % 2 ? 14.5 : 9.5;
         }
       }
     }
@@ -709,8 +1160,21 @@ var Ships = (function () {
       for (var sp = 0; sp < 4; sp++) {
         var spx = sw * (95 + sp * 112);
         mb.mat = PANEL;
-        box(mb, spx, 0, 200 + 48, 50, 0.8, 42, PV, 255);
-        box(mb, spx, 0, 200 - 48, 50, 0.8, 42, PV, 255);
+        for (var sv = -1; sv <= 1; sv += 2) {
+          // cells in a silver frame: a single blue sheet looked like a missing texture
+          mb.mat = METAL;
+          box(mb, spx, 0, 200 + sv * 48, 51, 1.0, 43, ST_MID, 255);
+          mb.mat = GLASS;
+          for (var cx0 = 0; cx0 < 5; cx0++) {
+            for (var cz0 = 0; cz0 < 3; cz0++) {
+              var shade = 0.72 + 0.5 * rnd.next();
+              for (var sf = -1; sf <= 1; sf += 2) {
+                decal(mb, [spx - 40 + cx0 * 20, sf * 1.15, 200 + sv * 48 - 27.5 + cz0 * 27.5], [9, 0, 0], [0, 0, 12.6], [0, sf, 0],
+                  [PV[0] * shade, PV[1] * shade, PV[2] * shade], 255);
+              }
+            }
+          }
+        }
       }
       lights.push({ p: [sw * 500, 0, 200], col: sw < 0 ? [60, 255, 120] : [255, 60, 50], blink: 0, phase: 0, size: 6 });
     }
@@ -726,6 +1190,43 @@ var Ships = (function () {
       decal(mb, [ax * 190.3, ay * 190.3, 300], [-ay * 11, ax * 11, 0], [0, 0, 11], [ax, ay, 0], [150, 220, 255], 150);
       lights.push({ p: [ax * 192, ay * 192, 300], col: [255, 90, 40], blink: 1.0, phase: da * 0.33, size: 5 });
     }
+    // ore silos: fat tanks in a cradle, some lit by what is inside them
+    var silo = [[1, 0.35, -40, 15, 46], [-1, 0.5, 150, 13, 40], [0.7, -0.75, 200, 17, 34], [-0.8, -0.6, -60, 14, 52], [0.25, 1, 215, 11, 30]];
+    for (var si = 0; si < silo.length; si++) {
+      var so = silo[si];
+      var sl0 = Math.sqrt(so[0] * so[0] + so[1] * so[1]);
+      var sx0 = so[0] / sl0 * (R + 8 + so[3]);
+      var sy0 = so[1] / sl0 * (R + 8 + so[3]);
+      var g0 = mb.nv;
+      mb.mat = PANEL;
+      loft(mb, [ringZ(so[2] - so[4] - so[3] * 0.8, so[3] * 0.4, so[3] * 0.4, 14, 0), ringZ(so[2] - so[4] - so[3] * 0.4, so[3] * 0.8, so[3] * 0.8, 14, 0),
+        ringZ(so[2] - so[4], so[3], so[3], 14, 0), ringZ(so[2] + so[4], so[3], so[3], 14, 0),
+        ringZ(so[2] + so[4] + so[3] * 0.4, so[3] * 0.8, so[3] * 0.8, 14, 0), ringZ(so[2] + so[4] + so[3] * 0.8, so[3] * 0.4, so[3] * 0.4, 14, 0)],
+      si % 2 ? ST_LIGHT : ST_MID, 255, function (r) {
+        return r === 2 ? (si % 2 ? ST_LIGHT : ST_MID) : ST_ACCENT;
+      });
+      mb.smooth(g0, 0.8);
+      mb.mat = METAL;
+      for (var sb = 0; sb < 3; sb++) {
+        var bz = so[2] + (sb - 1) * so[4] * 0.7;
+        loft(mb, [ringZ(bz - 1.6, so[3] + 1.4, so[3] + 1.4, 14, 0), ringZ(bz + 1.6, so[3] + 1.4, so[3] + 1.4, 14, 0)], ST_DARK, 255);
+        obox(mb, [0, 0, bz], [so[0] / sl0 * 0.5, so[1] / sl0 * 0.5, 0], [0, 0, 1], [0, 0.5, 0], ST_DARK, 255);
+      }
+      // it was built on the axis: move it out to its cradle
+      for (var mv = g0; mv < mb.nv; mv++) {
+        mb.f[mv * 5] += sx0;
+        mb.f[mv * 5 + 1] += sy0;
+      }
+      mb.mat = METAL;
+      obox(mb, [sx0 * 0.62, sy0 * 0.62, so[2] - so[4] * 0.5], [sx0 * 0.22, sy0 * 0.22, 0], [-so[1] / sl0 * 2.5, so[0] / sl0 * 2.5, 0], [0, 0, 3], ST_DARK, 255);
+      obox(mb, [sx0 * 0.62, sy0 * 0.62, so[2] + so[4] * 0.5], [sx0 * 0.22, sy0 * 0.22, 0], [-so[1] / sl0 * 2.5, so[0] / sl0 * 2.5, 0], [0, 0, 3], ST_DARK, 255);
+    }
+    // painted section bands: one orange collar and two hazard rings give the spine a scale
+    mb.mat = PANEL;
+    loft(mb, [ringZ(92, R + 0.8, R + 0.8, SIDES, 0, Math.PI / SIDES), ringZ(108, R + 0.8, R + 0.8, SIDES, 0, Math.PI / SIDES)],
+      ST_ACCENT, 255, null, false, false);
+    loft(mb, [ringZ(-208, R + 0.8, R + 0.8, SIDES, 0, Math.PI / SIDES), ringZ(-202, R + 0.8, R + 0.8, SIDES, 0, Math.PI / SIDES)],
+      ST_ACCENT, 255, null, false, false);
     // turrets: drums with twin barrels on the spine
     var turrets = [];
     var tp = [[0, 1, -250], [0, -1, -250], [1, 0, 60], [-1, 0, 60], [0, 1, 330], [0, -1, 330]];
@@ -754,9 +1255,11 @@ var Ships = (function () {
       lights.push({ p: [0, R + 7, Z0 + 30 + rl * 68], col: [255, 255, 255], blink: 2.4, phase: rl * 0.06, size: 3.2 });
       lights.push({ p: [0, -R - 7, Z0 + 30 + rl * 68], col: [255, 255, 255], blink: 2.4, phase: rl * 0.06 + 0.5, size: 3.2 });
     }
+    occlude(mb, 90, 0.55);
     var m = finish(mb, {
       radius: 560,
-      panel: 1 / 14,
+      // plates about 20 m across: smaller ones were a grey check from anywhere on the loop
+      panel: 1 / 112,
       engines: [{ p: [0, 0, -480], r: 52, col: [120, 200, 255] }],
       guns: turrets,
       lights: lights,
@@ -791,7 +1294,8 @@ var Ships = (function () {
         [A[0] * r0, A[1] * r0, zc - HW], [B[0] * r0, B[1] * r0, zc - HW], [B[0] * r1, B[1] * r1, zc - HW], [A[0] * r1, A[1] * r1, zc - HW],
         [A[0] * r0, A[1] * r0, zc + HW], [B[0] * r0, B[1] * r0, zc + HW], [B[0] * r1, B[1] * r1, zc + HW], [A[0] * r1, A[1] * r1, zc + HW]
       ];
-      hexa(mb, k, s % 2 ? ST_LIGHT : ST_MID, 255);
+      // a long run of one paint, then a short run of the other: every other segment was a checkerboard
+      hexa(mb, k, (s % 16) < 3 ? ST_MID : ST_LIGHT, 255);
       // windows in rows on both faces
       mb.mat = PLAIN;
       var mid = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2];
@@ -799,14 +1303,15 @@ var Ships = (function () {
       var tg = [-mid[1] / ml, mid[0] / ml, 0];
       for (var face = -1; face <= 1; face += 2) {
         for (var wr = 0; wr < 2; wr++) {
-          for (var wc = 0; wc < 4; wc++) {
+          for (var wc = 0; wc < 2; wc++) {
             if (rnd.next() < 0.3) {
               continue;
             }
-            var rad = RR - 5 + wr * 7;
-            var along = (wc - 1.5) * 6.2;
+            // galleries, not portholes: portholes were single pixels
+            var rad = RR - 5 + wr * 9;
+            var along = (wc - 0.5) * 13.5;
             var c = [mid[0] / ml * rad + tg[0] * along, mid[1] / ml * rad + tg[1] * along, zc + face * (HW + 0.25)];
-            decal(mb, c, [tg[0] * 1.8, tg[1] * 1.8, 0], [mid[0] / ml * 1.2, mid[1] / ml * 1.2, 0], [0, 0, face],
+            decal(mb, c, [tg[0] * 5.4, tg[1] * 5.4, 0], [mid[0] / ml * 1.7, mid[1] / ml * 1.7, 0], [0, 0, face],
               rnd.next() < 0.85 ? WIN_WARM : WIN_COOL, 135 + Math.floor(rnd.next() * 35));
           }
         }
@@ -825,8 +1330,108 @@ var Ships = (function () {
       var cy = Math.sin(sa);
       obox(mb, [cx * 128, cy * 128, zc], [cx * 80, cy * 80, 0], [-cy * 5, cx * 5, 0], [0, 0, 6], ST_DARK, 255);
     }
+    occlude(mb, 60, 0.5);
     var mesh = R3.upload(mb);
     return { mesh: mesh, tris: mb.ni / 3, axis: 'z', rate: 0.05 };
+  }
+
+  /* ---------------- rocks ---------------- */
+
+  /**
+   * The ore the station is here for: cratered asteroids off to the side of the loop, in a few static
+   * meshes, so passing them shows speed for one draw each. `clear(x, y, z, size)` says whether a rock
+   * may be there: out of the flight corridor, and never in the middle of the view, where the target
+   * and its bracket are. They are dark and cool, so none is mistaken for a target.
+   */
+  function rocks(path, clear) {
+    var rnd = new Bake.Rand(4242);
+    var t = (1 + Math.sqrt(5)) / 2;
+    var ico = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t],
+      [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]];
+    var tri = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6],
+      [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
+    var out = [];
+    var at = [0, 0, 0];
+    var FIELDS = 5;
+    var EACH = 7;
+    for (var fd = 0; fd < FIELDS; fd++) {
+      var mb = new R3.MeshBuilder(16000, 16000);
+      var mid = [0, 0, 0];
+      path((fd + 0.3 + 0.4 * rnd.next()) / FIELDS, mid);
+      var far = 0;
+      for (var n = 0; n < EACH; n++) {
+        var big = n < 2;
+        var size = big ? 36 + rnd.next() * 40 : 9 + rnd.next() * rnd.next() * 26;
+        var ok = false;
+        for (var tries = 0; tries < 220 && !ok; tries++) {
+          at[0] = mid[0] + (rnd.next() - 0.5) * 1300;
+          at[1] = mid[1] + (rnd.next() - 0.5) * 1900;
+          at[2] = mid[2] + (rnd.next() - 0.5) * 1300;
+          ok = (Math.sqrt(at[0] * at[0] + at[1] * at[1]) > 330 + size || Math.abs(at[2]) > 620 + size)
+            && clear(at[0], at[1], at[2], size * 1.35);
+        }
+        if (!ok) {
+          continue;
+        }
+        far = Math.max(far, size * 1.5 + Math.sqrt(Math.pow(at[0] - mid[0], 2) + Math.pow(at[1] - mid[1], 2) + Math.pow(at[2] - mid[2], 2)));
+        rock(mb, at[0] - mid[0], at[1] - mid[1], at[2] - mid[2], size, rnd, ico, tri, big);
+      }
+      if (mb.ni) {
+        out.push({ mesh: R3.upload(mb), tris: mb.ni / 3, at: mid, radius: far });
+      }
+    }
+    return out;
+  }
+
+  function rock(mb, x, y, z, size, rnd, ico, tri, big) {
+    var from = mb.nv;
+    var seed = rnd.next() * 60;
+    var sq = [0.75 + rnd.next() * 0.5, 0.65 + rnd.next() * 0.45, 0.75 + rnd.next() * 0.5];
+    var g = 0.85 + 0.3 * rnd.next();
+    var col = [96 * g, 106 * g, 124 * g];
+    // a few craters big enough to change its outline
+    var bowls = [];
+    for (var w = 0; w < 4; w++) {
+      var a0 = rnd.next() * 6.28;
+      var h0 = rnd.next() * 2 - 1;
+      var q0 = Math.sqrt(1 - h0 * h0);
+      bowls.push([Math.cos(a0) * q0, h0, Math.sin(a0) * q0, 0.82 + rnd.next() * 0.12]);
+    }
+    var put = function (a) {
+      var l = Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+      var u = [a[0] / l, a[1] / l, a[2] / l];
+      var r = 1 + 0.42 * Bake.n3(u[0] * 1.6 + seed, u[1] * 1.6, u[2] * 1.6) + 0.12 * Bake.n3(u[0] * 4 + seed, u[1] * 4, u[2] * 4 + 7);
+      for (var i = 0; i < bowls.length; i++) {
+        var b = bowls[i];
+        var c = u[0] * b[0] + u[1] * b[1] + u[2] * b[2];
+        if (c > b[3]) {
+          r -= 0.26 * Math.sqrt((c - b[3]) / (1 - b[3]));
+        }
+      }
+      return [x + u[0] * r * size * sq[0], y + u[1] * r * size * sq[1], z + u[2] * r * size * sq[2]];
+    };
+    var emit = function (a, b, c, depth) {
+      if (depth > 0) {
+        var ab = mix3(a, b, 0.5);
+        var bc = mix3(b, c, 0.5);
+        var ca = mix3(c, a, 0.5);
+        emit(a, ab, ca, depth - 1);
+        emit(ab, b, bc, depth - 1);
+        emit(ca, bc, c, depth - 1);
+        emit(ab, bc, ca, depth - 1);
+        return;
+      }
+      var A = put(a);
+      var B = put(b);
+      var C0 = put(c);
+      mb.face(A[0], A[1], A[2], B[0], B[1], B[2], C0[0], C0[1], C0[2], col, 255, x, y, z);
+    };
+    mb.mat = PANEL;           // Scene.tex.rock is laid on it the way plating is on a hull
+    for (var i = 0; i < tri.length; i++) {
+      emit(ico[tri[i][0]], ico[tri[i][1]], ico[tri[i][2]], big ? 2 : 1);
+    }
+    // rounded all over: worn stone, no facets
+    mb.smooth(from, -0.2);
   }
 
   /* ---------------- the interface ---------------- */
@@ -849,5 +1454,5 @@ var Ships = (function () {
     models = {};
   }
 
-  return { get: get, define: define, reset: reset, kinds: ['player', 'raider', 'gunship', 'station'] };
+  return { get: get, define: define, reset: reset, rocks: rocks, kinds: ['player', 'raider', 'gunship', 'station'] };
 })();

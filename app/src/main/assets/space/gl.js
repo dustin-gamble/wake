@@ -10,7 +10,10 @@
  *
  *   - Ships are static meshes drawn with a model matrix: no vertex is rewritten per frame, one
  *     draw per ship. Lighting (sun, cool fill, rim, specular, a passing point light) is per vertex;
- *     the fragment shader is one panel-texture lookup and an add.
+ *     the fragment shader is one panel-texture lookup and a dozen mediump operations. That one lookup
+ *     carries paint, gloss and the slope of the plating, so seams and hatches catch the light.
+ *   - Opaque things are drawn front to back - ships, station, planet, then the sky last of all in
+ *     whatever pixels are left - so nothing the size of the screen is ever shaded twice.
  *   - Everything that does not move is baked once at load into textures (the nebula cube, the lava
  *     planet, the moon, the ring, the hull plating, the particle atlas) - see scene.js.
  *   - Two depth layers share one depth buffer through gl.depthRange: the far layer (planet, moon,
@@ -18,6 +21,7 @@
  *     mid-frame clear, and each layer keeps its depth precision.
  *   - Particles, bolts, trails and glows are one premultiplied-alpha buffer and one draw: additive
  *     sprites write alpha 0, smoke writes real alpha, both through blendFunc(ONE, ONE_MINUS_SRC_ALPHA).
+ *     A puff can also be eaten away from its thin parts inward (a threshold on the sprite's density).
  *   - The canvas is drawn at a reduced internal resolution set from measured frame times (space.js).
  *
  * Chrome 70: ES2017 at most, no optional chaining, no `??`, no class fields. WebGL 1 core only.
@@ -40,10 +44,12 @@ var R3 = (function () {
     'precision mediump float;\n' +
     '#endif\n';
 
-  // Ships and the station. Model matrix as uRot (orientation x scale) + uOff (origin relative to
+  // Ships and the station. Model matrix as uRot (orientation, no scale) + uOff (origin relative to
   // the camera). Vertex alpha carries emission: 255 plain, 128..254 a steady glow (windows, lights),
-  // 0..127 engine glow scaled by uEng. Normal w is the material: +1 plated hull (panel texture),
-  // 0 plain paint, -1 glass (sharp, bright specular).
+  // 0..127 engine glow scaled by uEng. Normal w is the material, see MAT below: plated hull (panel
+  // texture, and which way it is projected), bare metal, plain paint, glass (sharp, bright specular).
+  // The projection is stored rather than worked out from the normal, because a rounded hull has
+  // smoothed normals and the corners of one plate must still agree on it.
   var SHIP_VS =
     'attribute vec3 aPos;\n' +
     'attribute vec4 aNor;\n' +
@@ -57,54 +63,73 @@ var R3 = (function () {
     'uniform vec3 uFillCol;\n' +
     'uniform vec3 uAmb;\n' +
     'uniform vec3 uRimCol;\n' +
+    'uniform vec3 uKey;\n' +       // light from the camera: keeps a target's shadow side readable
     'uniform vec4 uPt;\n' +        // a passing light: xyz camera-relative, w radius
     'uniform vec3 uPtCol;\n' +
     'uniform float uEng;\n' +
     'uniform vec3 uFlash;\n' +
     'uniform float uPanel;\n' +
-    'varying vec3 vCol;\n' +
-    'varying vec3 vEm;\n' +
+    'varying mediump vec3 vDiff;\n' +
+    'varying mediump vec3 vSpec;\n' +
+    'varying mediump vec3 vEm;\n' +
+    'varying mediump vec3 vSl;\n' + // the light's slope across the plating, and how plated it is
     'varying vec2 vUV;\n' +
-    'varying float vMat;\n' +
     'void main() {\n' +
     '  vec3 p = uRot * aPos + uOff;\n' +
     '  gl_Position = uVP * vec4(p, 1.0);\n' +
     '  vec3 n = normalize(uRot * aNor.xyz);\n' +
     '  vec3 v = normalize(-p);\n' +
     '  float a = aCol.a;\n' +
+    '  float w = aNor.w;\n' +
     '  float ns = dot(n, uSun);\n' +
     '  float lam = max(ns, 0.0);\n' +
     '  float fill = max(dot(n, uFill), 0.0);\n' +
+    '  float nv = max(dot(n, v), 0.0);\n' +
     '  vec3 h = normalize(uSun + v);\n' +
-    '  float glass = step(aNor.w, -0.5);\n' +
-    '  float sp = pow(max(dot(n, h), 0.0), mix(16.0, 70.0, glass)) * (0.3 + glass * 1.6) * step(0.0, ns);\n' +
-    '  float rim = 1.0 - max(dot(n, v), 0.0);\n' +
-    '  rim = rim * rim * rim;\n' +
+    '  float glass = step(w, -0.5);\n' +
+    '  float plate = step(0.5, w);\n' +
+    '  float metal = step(0.2, w) - plate;\n' +
+    '  float sp = pow(max(dot(n, h), 0.0), 14.0 + 60.0 * glass + 14.0 * metal)\n' +
+    '    * (0.42 * step(-0.1, w) + glass * 1.92 + metal * 0.2) * smoothstep(-0.05, 0.12, ns);\n' +
+    '  float rim = 1.0 - nv;\n' +
+    // the lava lights a hull from below already: the rim belongs to the side turned away from it
+    '  float rim2 = rim * rim;\n' +
+    '  rim = rim2 * rim2 * rim * (1.0 - 0.85 * fill);\n' +
     '  vec3 lp = uPt.xyz - p;\n' +
     '  float ld = length(lp);\n' +
-    '  float pl = max(dot(n, lp / max(ld, 0.001)), 0.0) / (1.0 + ld * ld / (uPt.w * uPt.w));\n' +
-    '  vec3 lit = aCol.rgb * (uSunCol * lam + uFillCol * fill + uAmb + uPtCol * pl)\n' +
-    '    + uSunCol * sp + uRimCol * rim;\n' +
+    '  lp /= max(ld, 0.001);\n' +
+    // wrapped a little: a blast beside a hull lights round its shoulder, not only the face toward it
+    '  float pl = max(dot(n, lp) * 0.75 + 0.25, 0.0) / (1.0 + ld * ld / (uPt.w * uPt.w));\n' +
+    '  vec3 pc = uPtCol * pl;\n' +
     '  float steady = step(0.5, a) * (1.0 - step(0.995, a)) * (1.0 - a) * 2.0;\n' +
     '  float eng = (1.0 - step(0.5, a)) * (0.5 - a) * 2.0;\n' +
-    '  float e = clamp(steady + eng, 0.0, 1.0);\n' +
-    '  vCol = lit * (1.0 - e);\n' +
+    '  float dark = 1.0 - clamp(steady + eng, 0.0, 1.0);\n' +
+    // a strong rim takes the paint's place: added to it, ice over crimson came out pink
+    '  vDiff = aCol.rgb * (uSunCol * lam + uFillCol * fill + uAmb + uKey * nv + pc)\n' +
+    '    * dark * (1.0 - rim * min(uRimCol.b, 1.0) * 0.9);\n' +
+    '  vSpec = (uSunCol * sp + uRimCol * rim + pc * 0.12) * dark;\n' +
     '  vEm = aCol.rgb * (steady * 1.5 + eng * uEng) + uFlash;\n' +
-    '  vec3 an = abs(aNor.xyz);\n' +
+    // which plane the plating is laid on: 1.0 x, 0.8 y, 0.6 z
     '  vec3 q = aPos * uPanel;\n' +
-    '  vUV = an.x > an.y && an.x > an.z ? q.zy : (an.y > an.z ? q.xz : q.xy);\n' +
-    '  vMat = step(0.5, aNor.w);\n' +
+    '  vec3 sl = (uSun * (lam + 0.12) + v * 0.3 + lp * min(pc.g, 1.0)) * uRot;\n' +
+    '  vec2 s2 = sl.xy;\n' +
+    '  vUV = q.xy;\n' +
+    '  if (w > 0.9) { vUV = q.zy; s2 = sl.zy; } else if (w > 0.7) { vUV = q.xz; s2 = sl.xz; }\n' +
+    '  vSl = vec3(s2 * 3.2, plate);\n' +
     '}\n';
 
+  // Only the texture coordinate needs highp (see FS_PREC); everything else is colour.
   var SHIP_FS = FS_PREC +
     'uniform sampler2D uTex;\n' +
-    'varying vec3 vCol;\n' +
-    'varying vec3 vEm;\n' +
+    'varying mediump vec3 vDiff;\n' +
+    'varying mediump vec3 vSpec;\n' +
+    'varying mediump vec3 vEm;\n' +
+    'varying mediump vec3 vSl;\n' +
     'varying vec2 vUV;\n' +
-    'varying float vMat;\n' +
     'void main() {\n' +
-    '  vec3 t = texture2D(uTex, vUV).rgb;\n' +
-    '  gl_FragColor = vec4(vCol * mix(vec3(1.0), t * 2.0, vMat) + vEm, 1.0);\n' +
+    '  mediump vec4 t = texture2D(uTex, vUV);\n' +
+    '  mediump float d = t.r * 2.0 * (1.0 + dot(t.ba - 0.5, vSl.xy));\n' +
+    '  gl_FragColor = vec4(vDiff * mix(1.0, d, vSl.z) + vSpec * mix(1.0, t.g * 1.9, vSl.z) + vEm, 1.0);\n' +
     '}\n';
 
   // The sky: a cube at infinity, one cube-map lookup per pixel. The nebula is baked into the map.
@@ -218,15 +243,17 @@ var R3 = (function () {
     'uniform mat3 uRot;\n' +
     'uniform vec3 uOff;\n' +
     'uniform vec3 uSun;\n' +
-    'varying float vR;\n' +
-    'varying vec3 vW;\n' +
+    'uniform float uInvR;\n' +
+    'varying vec2 vR;\n' +       // across the ring, and how much of it is left this near the camera
+    'varying vec3 vW;\n' +       // in planet radii: metres squared overflow a mediump float
+
     'varying float vFwd;\n' +
     'void main() {\n' +
     '  vec3 w = uRot * aPos;\n' +
     '  vec3 p = w + uOff;\n' +
     '  gl_Position = uVP * vec4(p, 1.0);\n' +
-    '  vR = aUV.x;\n' +
-    '  vW = w;\n' +
+    '  vR = aUV.xy;\n' +
+    '  vW = w * uInvR;\n' +
     '  float f = max(dot(normalize(p), uSun), 0.0);\n' +
     '  vFwd = 0.75 + 1.6 * f * f * f * f;\n' +
     '}\n';
@@ -238,17 +265,16 @@ var R3 = (function () {
     'uniform sampler2D uTex;\n' +
     'uniform vec3 uSunF;\n' +
     'uniform vec3 uSunCol;\n' +
-    'uniform float uR2;\n' +      // planet radius squared, in the ring's units
-    'varying float vR;\n' +
+    'varying vec2 vR;\n' +
     'varying vec3 vW;\n' +
     'varying float vFwd;\n' +
     'void main() {\n' +
-    '  vec4 t = texture2D(uTex, vec2(vR, 0.5));\n' +
+    '  vec4 t = texture2D(uTex, vec2(vR.x, 0.5));\n' +
     '  float along = dot(vW, uSunF);\n' +
     '  vec3 perp = vW - uSunF * along;\n' +
-    '  float sh = along < 0.0 ? smoothstep(uR2 * 0.94, uR2 * 1.04, dot(perp, perp)) : 1.0;\n' +
-    '  float a = t.a * (0.25 + 0.75 * sh);\n' +
-    '  vec3 c = t.rgb * uSunCol * vFwd * (0.12 + 0.88 * sh);\n' +
+    '  float sh = along < 0.0 ? smoothstep(0.93, 1.05, dot(perp, perp)) : 1.0;\n' +
+    '  float a = t.a * vR.y;\n' +
+    '  vec3 c = t.rgb * uSunCol * vFwd * (0.05 + 0.95 * sh);\n' +
     '  gl_FragColor = vec4(c * a, a);\n' +
     '}\n';
 
@@ -270,17 +296,20 @@ var R3 = (function () {
     'varying vec4 vCol;\n' +
     'void main() { gl_FragColor = vCol; }\n';
 
-  // Particles, bolts, trails, glows, smoke: premultiplied. aUV.xy texture, aUV.z blend (0 add, 1 over).
+  // Particles, bolts, trails, glows, smoke: premultiplied. aUV.xy texture, aUV.z blend (0 add, 1 over,
+  // and anything between), aUV.w how far the sprite is eaten away: only what is denser survives.
   var FX_VS =
     'attribute vec3 aPos;\n' +
     'attribute vec4 aUV;\n' +
     'attribute vec4 aCol;\n' +
     'uniform mat4 uVP;\n' +
     'varying vec2 vUV;\n' +
-    'varying vec4 vCol;\n' +
+    'varying mediump vec2 vEat;\n' +
+    'varying mediump vec4 vCol;\n' +
     'void main() {\n' +
     '  gl_Position = uVP * vec4(aPos, 1.0);\n' +
     '  vUV = aUV.xy;\n' +
+    '  vEat = vec2(aUV.w, 1.0 + aUV.w * 3.0);\n' +
     '  vCol = vec4(aCol.rgb * aCol.a, aCol.a * aUV.z);\n' +
     '}\n';
 
@@ -288,10 +317,12 @@ var R3 = (function () {
     'precision mediump float;\n' +
     'uniform sampler2D uTex;\n' +
     'varying vec2 vUV;\n' +
+    'varying vec2 vEat;\n' +
     'varying vec4 vCol;\n' +
     'void main() {\n' +
     '  vec4 t = texture2D(uTex, vUV);\n' +
-    '  gl_FragColor = vec4(vCol.rgb * t.rgb * t.a, vCol.a * t.a);\n' +
+    '  float a = clamp((t.a - vEat.x) * vEat.y, 0.0, 1.0);\n' +
+    '  gl_FragColor = vec4(vCol.rgb * t.rgb, vCol.a) * a;\n' +
     '}\n';
 
   // A shield bubble: a unit sphere scaled to the ship. Up to three impacts ripple out from where
@@ -513,6 +544,9 @@ var R3 = (function () {
 
   /* ---------------- meshes ---------------- */
 
+  // The material byte. A plated vertex is stored as 127, 102 or 76 (plating projected along x, y or z).
+  var MAT = { PANEL: 127, METAL: 48, PLAIN: 0, MATTE: -30, GLASS: -127 };
+
   /**
    * A CPU-side mesh in the lit format: 20 bytes a vertex -
    *   position float32 x3 | normal int8 x3 + material int8 | colour uint8 x4 (alpha < 255 = glow).
@@ -551,7 +585,15 @@ var R3 = (function () {
     this.b[bo] = Math.round((nx / l) * 127);
     this.b[bo + 1] = Math.round((ny / l) * 127);
     this.b[bo + 2] = Math.round((nz / l) * 127);
-    this.b[bo + 3] = this.mat;
+    var m = this.mat;
+    if (m === MAT.PANEL) {
+      // lay the plating on the plane this face is squarest to
+      var ax = Math.abs(nx);
+      var ay = Math.abs(ny);
+      var az = Math.abs(nz);
+      m = ax > ay && ax > az ? 127 : (ay > az ? 102 : 76);
+    }
+    this.b[bo + 3] = m;
     var co = i * 20 + 16;
     this.u[co] = c[0];
     this.u[co + 1] = c[1];
@@ -636,6 +678,52 @@ var R3 = (function () {
     }
   };
 
+  /**
+   * Round off the hull: vertices from `from` on that share a position, and whose faces meet at less
+   * than the crease angle, share an averaged normal. Hard edges stay hard. A ten-sided nacelle reads
+   * as a tube instead of a pencil, for no extra triangles.
+   */
+  MeshBuilder.prototype.smooth = function (from, cosCrease) {
+    var n = this.nv;
+    var b = this.b;
+    var f = this.f;
+    var map = {};
+    var next = new Int32Array(n);
+    var i;
+    for (i = from; i < n; i++) {
+      var key = Math.round(f[i * 5] * 200) + ',' + Math.round(f[i * 5 + 1] * 200) + ',' + Math.round(f[i * 5 + 2] * 200);
+      next[i] = map[key] === undefined ? -1 : map[key];
+      map[key] = i;
+    }
+    var out = new Int8Array((n - from) * 3);
+    var lim = cosCrease * 127 * 127;
+    for (var k in map) {
+      for (i = map[k]; i >= 0; i = next[i]) {
+        var o = i * 20 + 12;
+        var x = 0;
+        var y = 0;
+        var z = 0;
+        for (var j = map[k]; j >= 0; j = next[j]) {
+          var q = j * 20 + 12;
+          if (b[o] * b[q] + b[o + 1] * b[q + 1] + b[o + 2] * b[q + 2] > lim) {
+            x += b[q];
+            y += b[q + 1];
+            z += b[q + 2];
+          }
+        }
+        var l = Math.sqrt(x * x + y * y + z * z) || 1;
+        out[(i - from) * 3] = Math.round((x / l) * 127);
+        out[(i - from) * 3 + 1] = Math.round((y / l) * 127);
+        out[(i - from) * 3 + 2] = Math.round((z / l) * 127);
+      }
+    }
+    for (i = from; i < n; i++) {
+      b[i * 20 + 12] = out[(i - from) * 3];
+      b[i * 20 + 13] = out[(i - from) * 3 + 1];
+      b[i * 20 + 14] = out[(i - from) * 3 + 2];
+    }
+  };
+
   /** Upload a builder's contents as a static mesh. */
   function upload(mb) {
     var vbo = gl.createBuffer();
@@ -689,11 +777,45 @@ var R3 = (function () {
     var maxVerts = maxQuads * 4;
     this.maxQuads = maxQuads;
     this.mb = new MeshBuilder(maxVerts, 0);
-    this.vbo = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, maxVerts * 20, gl.DYNAMIC_DRAW);
+    this.ring = bufferRing(maxVerts * 20);
     this.ibo = quadIndex(maxQuads);
   }
+
+  /*
+   * Three buffers used in turn. The tablet's GPU works a frame or two behind: writing into the buffer
+   * it is still reading makes the driver wait for it, or copy the whole thing.
+   */
+  function bufferRing(bytes) {
+    var r = { vbo: [], at: 0 };
+    for (var i = 0; i < 3; i++) {
+      r.vbo.push(gl.createBuffer());
+      gl.bindBuffer(gl.ARRAY_BUFFER, r.vbo[i]);
+      gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.DYNAMIC_DRAW);
+    }
+    return r;
+  }
+
+  function fillRing(r, mb) {
+    r.at = (r.at + 1) % 3;
+    gl.bindBuffer(gl.ARRAY_BUFFER, r.vbo[r.at]);
+    if (mb.nv > 0) {
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Uint8Array(mb.buf, 0, mb.nv * 20));
+    }
+  }
+
+  /**
+   * Lit triangles rewritten every frame (tumbling wreckage), camera-relative and unindexed, drawn
+   * with the ship shader in one call however many pieces there are.
+   */
+  function DynLit(maxTris) {
+    this.maxTris = maxTris;
+    this.mb = new MeshBuilder(maxTris * 3, 0);
+    this.ring = bufferRing(maxTris * 60);
+  }
+
+  DynLit.prototype.flush = function () {
+    fillRing(this.ring, this.mb);
+  };
 
   var quadIdxCache = null;
   var quadIdxQuads = 0;
@@ -729,15 +851,12 @@ var R3 = (function () {
   };
 
   DynBuffer.prototype.flush = function () {
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
-    if (this.mb.nv > 0) {
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Uint8Array(this.mb.buf, 0, this.mb.nv * 20));
-    }
+    fillRing(this.ring, this.mb);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
   };
 
-  /** Particle vertex: position float32 x3 | uv uint8 x2, blend, spare | colour uint8 x4. */
-  DynBuffer.prototype.fxVert = function (x, y, z, u, v, m, r, g, b, a) {
+  /** Particle vertex: position float32 x3 | uv uint8 x2, blend, eaten | colour uint8 x4. */
+  DynBuffer.prototype.fxVert = function (x, y, z, u, v, m, r, g, b, a, e) {
     var mb = this.mb;
     var i = mb.nv++;
     var o = i * 5;
@@ -748,6 +867,7 @@ var R3 = (function () {
     mb.u[uo] = u;
     mb.u[uo + 1] = v;
     mb.u[uo + 2] = m;
+    mb.u[uo + 3] = e;
     var co = i * 20 + 16;
     mb.u[co] = r;
     mb.u[co + 1] = g;
@@ -781,14 +901,14 @@ var R3 = (function () {
     quadIdxCache = null;
     quadIdxQuads = 0;
     progs.ship = program(SHIP_VS, SHIP_FS, ['aPos', 'aNor', 'aCol'],
-      ['uVP', 'uRot', 'uOff', 'uSun', 'uSunCol', 'uFill', 'uFillCol', 'uAmb', 'uRimCol', 'uPt', 'uPtCol',
+      ['uVP', 'uRot', 'uOff', 'uSun', 'uSunCol', 'uFill', 'uFillCol', 'uAmb', 'uRimCol', 'uKey', 'uPt', 'uPtCol',
         'uEng', 'uFlash', 'uPanel', 'uTex']);
     progs.sky = program(SKY_VS, SKY_FS, ['aPos'], ['uVP', 'uSky']);
     progs.star = program(STAR_VS, STAR_FS, ['aPos', 'aUV', 'aCol'], ['uVP', 'uPx', 'uT', 'uTex', 'uCell']);
     progs.planet = program(PLANET_VS, PLANET_FS, ['aPos', 'aUV'],
       ['uVP', 'uRot', 'uOff', 'uSun', 'uSunCol', 'uAmb', 'uAtmDay', 'uAtmNight', 'uLavaGain', 'uTex', 'uLava']);
     progs.ring = program(RING_VS, RING_FS, ['aPos', 'aUV'],
-      ['uVP', 'uRot', 'uOff', 'uSun', 'uSunF', 'uSunCol', 'uR2', 'uTex']);
+      ['uVP', 'uRot', 'uOff', 'uSun', 'uSunF', 'uSunCol', 'uInvR', 'uTex']);
     progs.glow = program(GLOW_VS, GLOW_FS, ['aPos', 'aUV', 'aCol'], ['uVP', 'uOff']);
     progs.fx = program(FX_VS, FX_FS, ['aPos', 'aUV', 'aCol'], ['uVP', 'uTex']);
     progs.shield = program(SHIELD_VS, SHIELD_FS, ['aPos', 'aUV'],
@@ -821,6 +941,8 @@ var R3 = (function () {
     basisMat3: basisMat3,
     MeshBuilder: MeshBuilder,
     DynBuffer: DynBuffer,
+    DynLit: DynLit,
+    MAT: MAT,
     gl: null,
     canvas: function () { return canvas; }
   };

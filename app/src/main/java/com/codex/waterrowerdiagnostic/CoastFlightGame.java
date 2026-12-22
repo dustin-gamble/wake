@@ -84,7 +84,7 @@ class CoastFlightGame extends GameView {
     private static final int MAX_PASSPORT_CHARS = 4000;
     private static final int MAX_LEGTIMES_CHARS = 2000;
     /** ~12Hz. The page eases between samples, so pushing every frame would only burn CPU. */
-    private static final long PUSH_INTERVAL_MS = 80;
+    private static final long PUSH_INTERVAL_MS = 50;
     private static final int MAX_CONSOLE_REPORTS = 12;
     /** Keeps the frame loop alive; see {@link #tick}. */
     private static final long TICK_MS = 100;
@@ -258,7 +258,7 @@ class CoastFlightGame extends GameView {
     private void trackDrive(float dt) {
         double rate = status != null ? status.meter.paddleRate : 0;
         slowRate += (rate - slowRate) * Math.min(1.0, dt / 0.6);
-        float target = rate > 40 && rate > slowRate * 1.03 ? 1f : 0f;
+        float target = (livePaddle() ? pulling() : rate > 40 && rate > slowRate * 1.03) ? 1f : 0f;
         drive += (target - drive) * Math.min(1f, dt * (target > drive ? 14f : 5f));
     }
 

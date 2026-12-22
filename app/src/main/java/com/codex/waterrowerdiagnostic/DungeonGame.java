@@ -111,6 +111,8 @@ final class DungeonGame extends GameView {
     double lastStrokeAt = -100;
     /** The last stroke's power against the rower's usual. */
     float lastRel = 1f;
+    /** The last few strokes over typical, mostly the last one. */
+    private float levelRel;
     /** Smoothed stroke power against usual: 1.0 is a typical stroke. */
     float effort;
     int chapterStrokes;
@@ -547,7 +549,9 @@ final class DungeonGame extends GameView {
         }
         peakWatts = 0;
         // No pulses, no stroke phase: the counter is the swing.
-        if (now - lastSwingAt > 1.8 && isPlaying()) {
+        // While a pull can be seen its own swing is on the way, and this one made two of every stroke
+        // slower than 33 a minute (found in 3.37).
+        if (!pulling() && now - lastSwingAt > 1.8 && isPlaying()) {
             lastSwingAt = now;
             doSwing();
         }
@@ -561,6 +565,7 @@ final class DungeonGame extends GameView {
         lastStrokeAt = now;
         restStartedAt = -1;
         lastRel = rel;
+        levelRel = levelRel > 0f ? levelRel * 0.35f + rel * 0.65f : rel;
         effort = chapterStrokes == 0 && effort < 0.1f ? rel : effort * 0.65f + rel * 0.35f;
         chapterStrokes++;
         totalStrokes++;
@@ -642,11 +647,31 @@ final class DungeonGame extends GameView {
         }
     }
 
+    /**
+     * This stroke's power over typical. Its measured watts only arrive at the next catch, so up to 3.36
+     * the oar hit with the stroke before; now the last few set the level and this pull's own first
+     * 0.3 s says harder or easier. The first strokes read low while the monitor catches up.
+     */
+    private float swingPower() {
+        if (chapterStrokes == 0) {
+            return 1f;
+        }
+        float k = levelRel;
+        if (livePaddle() && pullReady() && pullRatio() > 0f) {
+            k *= Math.max(0.6f, Math.min(1.6f, pullRatio()));
+        }
+        return chapterStrokes < 3 ? Math.max(0.8f, k) : k;
+    }
+
     private void doSwing() {
         if (floor == null) {
             return;
         }
-        float power = Math.max(0.35f, Math.min(2.2f, chapterStrokes > 0 ? lastRel : 1f));
+        if (BuildConfig.SCREENSHOT_UPLOAD) {
+            android.util.Log.d("WAKE-SHOT", "swing shot t " + Math.round(now * 10) / 10.0 + " k "
+                    + Math.round(swingPower() * 100) / 100.0 + " strokes " + totalStrokes);
+        }
+        float power = Math.max(0.35f, Math.min(2.2f, swingPower()));
         swing.onSwing(power, knockFor(power), now);
         floor.onSwing(power);
     }

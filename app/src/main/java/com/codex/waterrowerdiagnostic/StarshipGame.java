@@ -580,8 +580,9 @@ final class StarshipGame extends GameView {
         if (sceneLive()) {
             scene.onStroke(watts, k);
         }
-        // No paddle pulses, so no stroke phase: the stroke itself is the shot.
-        if (now - lastPhaseFireAt > 8 && now - lastFireAt > 1.2) {
+        // No paddle pulses, so no stroke phase: the stroke itself is the shot. Not while a pull can be
+        // seen: since 3.37 a stroke is heard before its own shot, and the first after a rest fired twice.
+        if (!pulling() && now - lastPhaseFireAt > 8 && now - lastFireAt > 1.2) {
             fire(Math.max(0.4f, Math.min(2f, k)));
         }
         if (wasStopped) {
@@ -967,7 +968,8 @@ final class StarshipGame extends GameView {
             if (ph > drivePeak) {
                 drivePeak = ph;
             }
-            if (fireArmed && ph >= fireAtPh) {
+            // Live, the shot leaves as soon as the pull's strength is known, 0.3 s after the catch.
+            if (fireArmed && (livePaddle() ? pullReady() : ph >= fireAtPh)) {
                 fireArmed = false;
                 lastPhaseFireAt = sessionSeconds;
                 fire(shotK());
@@ -993,7 +995,8 @@ final class StarshipGame extends GameView {
     private float shotK() {
         float kl = liveK();
         if (strokesSeen < 3) {
-            return kl;
+            // The monitor's watts are still climbing: a normal first stroke reads 0.4 of what it was.
+            return Math.max(0.8f, kl);
         }
         float k = Math.min(1.9f, heightK);
         if (lastKr > 0f) {
@@ -1011,6 +1014,14 @@ final class StarshipGame extends GameView {
      */
     private float liveK() {
         float k = strokesSeen > 0 && powerK > 0.3f ? Math.min(1.8f, powerK) : 1f;
+        if (livePaddle()) {
+            // The work in this pull's first 0.3 s against the last few (DriveSense).
+            lastKr = pullRatio() > 0f ? Math.max(0.4f, Math.min(2.2f, pullRatio())) : 0f;
+            if (++fireCount > 3 && lastKr > 0f) {
+                k = 0.6f * lastKr * sessionK + 0.4f * k;
+            }
+            return Math.max(0.4f, Math.min(2.0f, k));
+        }
         double rate = status != null ? status.meter.paddleRate : 0;
         lastKr = 0f;
         if (rate > 5) {

@@ -35,8 +35,35 @@ final class GaugeDrive {
     private float level;
     private long levelMs;
 
+    /** The paddle itself, read once a frame for every view that asks (3.37); null falls back to {@link #feed}. */
+    private PulseMeter meter;
+    private final PulseMeter.Live live = new PulseMeter.Live();
+    private long liveMs;
+
+    void setMeter(PulseMeter meter) {
+        this.meter = meter;
+    }
+
+    private void refresh(long now) {
+        if (meter != null && now != liveMs) {
+            liveMs = now;
+            meter.live(live, System.currentTimeMillis());
+            catches = live.catches;
+            driving = live.driving;
+        }
+    }
+
+    /** Boat speed off the paddle this instant, NaN when the needle should coast by itself. */
+    double speed() {
+        refresh(SystemClock.uptimeMillis());
+        return meter != null ? live.speedMps : Double.NaN;
+    }
+
     /** One pulse-meter reading: the paddle rate, pulses per second. */
     void feed(double paddleRate) {
+        if (meter != null) {
+            return;
+        }
         long now = SystemClock.uptimeMillis();
         float dt = lastFeedMs > 0 ? Math.min(0.5f, (now - lastFeedMs) / 1000f) : 0f;
         level(now);   // bring the eased level up to now before the state changes under it
@@ -63,7 +90,8 @@ final class GaugeDrive {
         if (dt <= 0f) {
             return level;
         }
-        boolean on = driving && now - lastFeedMs < 300;
+        refresh(now);
+        boolean on = driving && (meter != null || now - lastFeedMs < 300);
         float target = on ? 1f : 0f;
         float tau = target > level ? 0.08f : 0.45f;
         level += (target - level) * Math.min(1f, dt / tau);
@@ -79,6 +107,10 @@ final class GaugeDrive {
 
     /** Seconds since the latest catch; large before the first. */
     float sinceCatch() {
+        if (meter != null) {
+            refresh(SystemClock.uptimeMillis());
+            return catches == 0 ? 99f : (float) live.sinceCatch;
+        }
         return catches == 0 ? 99f : (SystemClock.uptimeMillis() - catchMs) / 1000f;
     }
 

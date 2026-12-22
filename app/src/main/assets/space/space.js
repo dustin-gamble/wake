@@ -94,7 +94,9 @@ function pctOf(hist, total, q) {
  * for eight seconds, fifteen after the last drop, steps it up by 0.05 (ceiling 1.0).
  */
 function adaptQuality(dtMs, now) {
-  if (splashShown || dtMs > 250 || quality.locked) {
+  // a page that could not start its bake workers is baking between frames: those times are not the picture's
+  var baking = Scene.stats.by === 'main' && !Scene.isFull();
+  if (splashShown || dtMs > 250 || quality.locked || baking) {
     quality.checkAt = now + 2000;
     return;
   }
@@ -159,7 +161,7 @@ function perfLine() {
     + quality.scale.toFixed(2) + ' px=' + canvas.width + 'x' + canvas.height + ' draws=' + fs.draws + ' tris='
     + fs.tris + ' quads=' + fs.quads + ' parts=' + fs.parts + ' wave=' + h.wave + ' foes=' + h.left
     + ' bake=' + (Scene.isFull() ? 'full' : Math.round(Scene.progress() * 100) + '%') + ' bakems='
-    + Math.round(Scene.stats.bakeMs);
+    + Math.round(Scene.stats.bakeMs) + ' bakeby=' + Scene.stats.by + ' workms=' + Math.round(Scene.stats.workMs);
 }
 
 function reportPerf() {
@@ -394,10 +396,10 @@ function stepCamera(dt) {
 /* ---------------- effects: atlas cells, sprites and streaks ---------------- */
 
 var C = Bake.CELL;
-var CELLS = new Uint8Array(16 * 4);
+var CELLS = new Uint8Array(Bake.ATLAS_CELLS * 4);
 
 function buildCells() {
-  for (var i = 0; i < 14; i++) {
+  for (var i = 0; i < Bake.ATLAS_CELLS; i++) {
     var c = Bake.cellUV(i);
     CELLS[i * 4] = c[0];
     CELLS[i * 4 + 1] = c[1];
@@ -411,8 +413,12 @@ function cl(v) {
   return v < 0 ? 0 : v > 255 ? 255 : v;
 }
 
-/** A camera-facing sprite at a camera-relative position. blend: 0 additive, 1 over. */
-function sprite(x, y, z, s, rotA, cell, r, g, b, a, blend) {
+/**
+ * A camera-facing sprite at a camera-relative position. blend: 0 additive, 1 over, or between (fire
+ * is half of each: it hides what is behind it a little, so a pile of it stays orange and does not
+ * burn out to white). eat: 0..1, how far the sprite is eaten away from its thin parts.
+ */
+function sprite(x, y, z, s, rotA, cell, r, g, b, a, blend, eat) {
   var mb = fxBuf.mb;
   if (mb.nv + 4 > mb.maxVerts || a < 1) {
     return;
@@ -432,12 +438,13 @@ function sprite(x, y, z, s, rotA, cell, r, g, b, a, blend) {
   var v0 = CELLS[o + 1];
   var u1 = CELLS[o + 2];
   var v1 = CELLS[o + 3];
-  var bl = blend ? 255 : 0;
+  var bl = blend * 255;
+  var et = eat ? eat * 255 : 0;
   r = cl(r); g = cl(g); b = cl(b); a = cl(a);
-  fxBuf.fxVert(x - ax - bx, y - ay - by, z - az - bz, u0, v1, bl, r, g, b, a);
-  fxBuf.fxVert(x + ax - bx, y + ay - by, z + az - bz, u1, v1, bl, r, g, b, a);
-  fxBuf.fxVert(x + ax + bx, y + ay + by, z + az + bz, u1, v0, bl, r, g, b, a);
-  fxBuf.fxVert(x - ax + bx, y - ay + by, z - az + bz, u0, v0, bl, r, g, b, a);
+  fxBuf.fxVert(x - ax - bx, y - ay - by, z - az - bz, u0, v1, bl, r, g, b, a, et);
+  fxBuf.fxVert(x + ax - bx, y + ay - by, z + az - bz, u1, v1, bl, r, g, b, a, et);
+  fxBuf.fxVert(x + ax + bx, y + ay + by, z + az + bz, u1, v0, bl, r, g, b, a, et);
+  fxBuf.fxVert(x - ax + bx, y - ay + by, z - az + bz, u0, v0, bl, r, g, b, a, et);
 }
 
 /**
@@ -478,21 +485,21 @@ function streak(ax, ay, az, bx, by, bz, w, cell, half, r, g, b, aA, aB, blend) {
   var bl = blend ? 255 : 0;
   r = cl(r); g = cl(g); b = cl(b);
   aA = cl(aA); aB = cl(aB);
-  fxBuf.fxVert(ax - sx, ay - sy, az - sz, u0, v1, bl, r, g, b, aA);
-  fxBuf.fxVert(bx - sx, by - sy, bz - sz, u1, v1, bl, r, g, b, aB);
-  fxBuf.fxVert(bx + sx, by + sy, bz + sz, u1, v0, bl, r, g, b, aB);
-  fxBuf.fxVert(ax + sx, ay + sy, az + sz, u0, v0, bl, r, g, b, aA);
+  fxBuf.fxVert(ax - sx, ay - sy, az - sz, u0, v1, bl, r, g, b, aA, 0);
+  fxBuf.fxVert(bx - sx, by - sy, bz - sz, u1, v1, bl, r, g, b, aB, 0);
+  fxBuf.fxVert(bx + sx, by + sy, bz + sz, u1, v0, bl, r, g, b, aB, 0);
+  fxBuf.fxVert(ax + sx, ay + sy, az + sz, u0, v0, bl, r, g, b, aA, 0);
 }
 
 /* ---------------- particles: one fixed pool ---------------- */
 
 var PMAX = 720;
 var K_GLOW = 0;     // fixed colour, fades out
-var K_FIRE = 1;     // white-hot to deep red as it ages
-var K_SMOKE = 2;    // blended over, grows, fades in then out
+var K_FIRE = 1;     // a billow of fire: cools from white-hot to deep red and breaks up as it dies
+var K_SMOKE = 2;    // blended over, grows, then breaks up
 var K_SPARK = 3;    // a streak along its velocity
-var K_SHARD = 4;    // a tumbling plate of hull, blended over
-var K_RING = 5;     // a shock ring
+var K_SHOCK = 4;    // a shock front: a thin tilted hoop, built from strips so its empty middle costs nothing
+var K_RING = 5;     // a small flat ring
 
 var pX = new Float32Array(PMAX);
 var pY = new Float32Array(PMAX);
@@ -557,6 +564,13 @@ function stepParticles(dt) {
       pOn[i] = 0;
       continue;
     }
+    if (pAge[i] < 0) {
+      // not yet: it rides along with whatever it will burst out of
+      pX[i] += pVX[i] * dt;
+      pY[i] += pVY[i] * dt;
+      pZ[i] += pVZ[i] * dt;
+      continue;
+    }
     live++;
     if (pDrag[i] > 0) {
       var d = Math.exp(-pDrag[i] * dt);
@@ -596,6 +610,57 @@ function limitPuff(x, y, z, s, capPx, tanH, aspect) {
   }
 }
 
+var HOOP_N = 20;
+var hoopC = [];
+for (var hi0 = 0; hi0 <= HOOP_N; hi0++) {
+  hoopC.push([Math.cos(hi0 / HOOP_N * 6.28318), Math.sin(hi0 / HOOP_N * 6.28318)]);
+}
+
+/** A hoop of radius s and width w about (x, y, z), its plane tilted by `turn`: a shock front seen edge-on-ish. */
+function hoop(x, y, z, s, w, turn, r, g, b, a) {
+  var mb = fxBuf.mb;
+  if (a < 1 || mb.nv + HOOP_N * 4 > mb.maxVerts) {
+    return;
+  }
+  // the plane: mostly flat to the horizon, leaning toward us, a different lean for each blast
+  var n0 = Math.cos(turn) * 0.45;
+  var n2 = Math.sin(turn) * 0.45;
+  var nl = Math.sqrt(n0 * n0 + 1 + n2 * n2);
+  var nx = n0 / nl;
+  var ny = 1 / nl;
+  var nz = n2 / nl;
+  var el0 = Math.sqrt(ny * ny + nx * nx);
+  var ax = ny / el0;
+  var ay = -nx / el0;
+  // second axis n x a (a has no z)
+  var bx = -nz * ay;
+  var by = nz * ax;
+  var bz = nx * ay - ny * ax;
+  var o = C.SHOCK * 4;
+  var u0 = CELLS[o];
+  var u1 = CELLS[o + 2];
+  var vIn = CELLS[o + 1];
+  var vOut = CELLS[o + 3];
+  r = cl(r); g = cl(g); b = cl(b); a = cl(a);
+  var q = s - w;
+  for (var i = 0; i < HOOP_N; i++) {
+    var c0 = hoopC[i];
+    var c1 = hoopC[i + 1];
+    var px = ax * c0[0] + bx * c0[1];
+    var py = ay * c0[0] + by * c0[1];
+    var pz = bz * c0[1];
+    var qx = ax * c1[0] + bx * c1[1];
+    var qy = ay * c1[0] + by * c1[1];
+    var qz = bz * c1[1];
+    var ua = i % 2 ? u1 : u0;
+    var ub = i % 2 ? u0 : u1;
+    fxBuf.fxVert(x + px * q, y + py * q, z + pz * q, ua, vIn, 0, r, g, b, a, 0);
+    fxBuf.fxVert(x + px * s, y + py * s, z + pz * s, ua, vOut, 0, r, g, b, a, 0);
+    fxBuf.fxVert(x + qx * s, y + qy * s, z + qz * s, ub, vOut, 0, r, g, b, a, 0);
+    fxBuf.fxVert(x + qx * q, y + qy * q, z + qz * q, ub, vIn, 0, r, g, b, a, 0);
+  }
+}
+
 function drawParticles(pass) {
   var tanH = Math.tan(cam.fov / 2);
   var aspect = cssW / cssH;
@@ -604,8 +669,7 @@ function drawParticles(pass) {
       continue;
     }
     var k = pKind[i];
-    var over = k === K_SMOKE || k === K_SHARD;
-    if ((pass === 0) !== over) {
+    if ((pass === 0) !== (k === K_SMOKE) || pAge[i] < 0) {
       continue;
     }
     var u = pAge[i] / pLife[i];
@@ -618,22 +682,23 @@ function drawParticles(pass) {
       a *= (1 - u) * (1 - u);
       sprite(x, y, z, s, pRot[i], pCell[i], pR[i], pG[i], pB[i], a, 0);
     } else if (k === K_FIRE) {
-      // white-yellow, then orange, then a dull red as it cools
+      // the texture is the fire's own colours; the tint cools it to a dull red, and it breaks into
+      // scraps from the thin edges in
       var heat = 1 - u;
-      var r = 255;
-      var g = 90 + 165 * heat * heat;
-      var b = 30 + 200 * heat * heat * heat;
-      a *= heat * (0.6 + 0.4 * heat);
       limitPuff(x, y, z, s, 130, tanH, aspect);
       if (puffA > 0.01) {
-        sprite(x, y, z, s * puffK, pRot[i], C.FIRE, r, g, b, a * puffA, 0);
+        sprite(x, y, z, s * puffK, pRot[i], pCell[i], 255, 70 + 185 * heat, 30 + 225 * heat * heat,
+          a * puffA * Math.min(1, heat * 2.6), 0.45, 0.08 + 0.8 * u * u);
       }
     } else if (k === K_SMOKE) {
       var fin = u < 0.12 ? u / 0.12 : 1;
-      a *= fin * (1 - u);
+      a *= fin * Math.min(1, (1 - u) * 1.8);
       limitPuff(x, y, z, s, 150, tanH, aspect);
       if (puffA > 0.01) {
-        sprite(x, y, z, s * puffK, pRot[i], C.SMOKE, pR[i], pG[i], pB[i], a * puffA, 1);
+        // lit from below by the fire at first: warm, then grey
+        var ember = Math.max(0, 1 - u * 4);
+        sprite(x, y, z, s * puffK, pRot[i], pCell[i], pR[i] + 120 * ember, pG[i] + 40 * ember, pB[i],
+          a * puffA, 1, 0.24 + 0.66 * u);
       }
     } else if (k === K_SPARK) {
       a *= 1 - u;
@@ -643,9 +708,9 @@ function drawParticles(pass) {
       var len = 0.05;
       streak(x, y, z, x - (vx - cam.vx) * len, y - (vy - cam.vy) * len, z - (vz - cam.vz) * len, s, C.SPARK, false,
         pR[i], pG[i], pB[i], a, a * 0.3, 0);
-    } else if (k === K_SHARD) {
-      a *= u > 0.7 ? (1 - u) / 0.3 : 1;
-      sprite(x, y, z, s, pRot[i], C.SHARD, pR[i], pG[i], pB[i], a, 1);
+    } else if (k === K_SHOCK) {
+      a *= (1 - u) * (1 - u);
+      hoop(x, y, z, s, s * (0.3 - 0.16 * u), pRot[i], pR[i], pG[i], pB[i], a);
     } else if (k === K_RING) {
       a *= (1 - u) * (1 - u);
       sprite(x, y, z, s, 0, C.RING, pR[i], pG[i], pB[i], a, 0);
@@ -653,7 +718,7 @@ function drawParticles(pass) {
   }
 }
 
-/* ---------------- flash lights: the brightest one lights the hulls ---------------- */
+/* ---------------- flash lights: each hull is lit by whichever is brightest where it is ---------------- */
 
 var LMAX = 6;
 var lights = [];
@@ -676,10 +741,6 @@ function flashLight(x, y, z, vx, vy, vz, radius, cr, cg, cb, life) {
 }
 
 function stepLights(dt) {
-  var P = Game.player;
-  var best = 0;
-  ptl.cr = 0; ptl.cg = 0; ptl.cb = 0; ptl.r = 1;
-  ptl.x = 0; ptl.y = 0; ptl.z = 1e6;
   for (var i = 0; i < LMAX; i++) {
     var L = lights[i];
     if (!L.on) {
@@ -693,11 +754,24 @@ function stepLights(dt) {
     L.x += L.vx * dt;
     L.y += L.vy * dt;
     L.z += L.vz * dt;
+  }
+}
+
+/** The flash that lights a hull at (px, py, pz) most, into ptl, camera-relative. */
+function pickLight(px, py, pz) {
+  var best = 0;
+  ptl.cr = 0; ptl.cg = 0; ptl.cb = 0; ptl.r = 1;
+  ptl.x = 0; ptl.y = 0; ptl.z = 1e6;
+  for (var i = 0; i < LMAX; i++) {
+    var L = lights[i];
+    if (!L.on) {
+      continue;
+    }
     var f = 1 - L.age / L.life;
     f *= f;
-    var dx = L.x - P.pos[0];
-    var dy = L.y - P.pos[1];
-    var dz = L.z - P.pos[2];
+    var dx = L.x - px;
+    var dy = L.y - py;
+    var dz = L.z - pz;
     var score = f * (L.cr + L.cg + L.cb) / (1 + (dx * dx + dy * dy + dz * dz) / (L.r * L.r));
     if (score > best) {
       best = score;
@@ -733,29 +807,39 @@ function randDir() {
 
 function explode(x, y, z, vx, vy, vz, sc, big) {
   var i;
+  var p;
   // the flash, and the light it throws on every hull nearby
-  emitP(K_GLOW, C.CORE, x, y, z, vx, vy, vz, 0.32, 10 * sc, 34 * sc, 255, 236, 200, 255, 0);
-  emitP(K_GLOW, C.BLOB, x, y, z, vx, vy, vz, 0.9, 18 * sc, 60 * sc, 255, 120, 50, 170, 0);
-  emitP(K_RING, C.RING, x, y, z, vx, vy, vz, 0.55, 4 * sc, 70 * sc, 255, 170, 90, 220, 0);
-  flashLight(x, y, z, vx, vy, vz, 140 * sc, 3.2, 2.0, 1.1, 0.9);
-  // the fireball: overlapping billows thrown out and slowed
-  var nf = big ? 22 : 12;
+  emitP(K_GLOW, C.CORE, x, y, z, vx, vy, vz, 0.2, 16 * sc, 30 * sc, 255, 240, 210, 255, 0);
+  emitP(K_GLOW, C.BLOB, x, y, z, vx, vy, vz, 0.6, 20 * sc, 40 * sc, 255, 120, 50, 150, 0);
+  emitP(K_SHOCK, C.SHOCK, x, y, z, vx, vy, vz, 0.7, 5 * sc, 62 * sc, 255, 190, 120, 255, 0);
+  if (big) {
+    p = emitP(K_SHOCK, C.SHOCK, x, y, z, vx, vy, vz, 0.9, 5 * sc, 80 * sc, 255, 140, 80, 230, 0);
+    pAge[p] = -0.12;
+  }
+  flashLight(x, y, z, vx, vy, vz, 140 * sc, 3.4, 2.0, 1.0, 1.0);
+  // the fireball: a few big slow billows for the heart of it, smaller faster ones bursting out
+  var nf = big ? 22 : 13;
   for (i = 0; i < nf; i++) {
     randDir();
-    var sp = rnd(6, 26) * sc;
-    emitP(K_FIRE, C.FIRE, x + rv[0] * sc * 2, y + rv[1] * sc * 2, z + rv[2] * sc * 2,
-      vx + rv[0] * sp, vy + rv[1] * sp, vz + rv[2] * sp, rnd(0.6, 1.3), rnd(3, 6) * sc, rnd(9, 17) * sc,
-      255, 255, 255, 235, 1.6);
+    var core = i < nf * 0.35;
+    var sp = (core ? rnd(3, 9) : rnd(14, 34)) * sc;
+    p = emitP(K_FIRE, C.FIRE + (i & 3), x + rv[0] * sc * 2, y + rv[1] * sc * 2, z + rv[2] * sc * 2,
+      vx + rv[0] * sp, vy + rv[1] * sp, vz + rv[2] * sp, core ? rnd(0.8, 1.3) : rnd(0.45, 0.95),
+      (core ? rnd(5, 7) : rnd(2.5, 4.5)) * sc, (core ? rnd(12, 17) : rnd(6, 11)) * sc, 255, 255, 255, 255, 1.9);
+    if (!core) {
+      pAge[p] = -rnd(0, 0.09);
+    }
   }
-  // smoke that lingers where the ship was
-  var ns = big ? 14 : 8;
+  // smoke, out of the fire as it cools
+  var ns = big ? 9 : 5;
   for (i = 0; i < ns; i++) {
     randDir();
-    var ss = rnd(3, 11) * sc;
-    // lit from the fire inside it at first: a warm grey-brown that reads against the dark
-    var gr = Math.round(rnd(80, 120));
-    emitP(K_SMOKE, C.SMOKE, x, y, z, vx * 0.92 + rv[0] * ss, vy * 0.92 + rv[1] * ss, vz * 0.92 + rv[2] * ss,
-      rnd(2.4, 4.2), rnd(4, 8) * sc, rnd(18, 32) * sc, gr + 12, gr, gr - 10, 190, 0.5);
+    var ss = rnd(4, 13) * sc;
+    var gr = Math.round(rnd(50, 78));
+    p = emitP(K_SMOKE, C.SMOKE + (i & 3), x + rv[0] * 3 * sc, y + rv[1] * 3 * sc, z + rv[2] * 3 * sc,
+      vx * 0.94 + rv[0] * ss, vy * 0.94 + rv[1] * ss, vz * 0.94 + rv[2] * ss,
+      rnd(1.0, 1.8), rnd(4, 6) * sc, rnd(10, 17) * sc, gr + 6, gr, gr + 8, 135, 0.6);
+    pAge[p] = -rnd(0.16, 0.42);
   }
   // sparks
   var nk = big ? 50 : 26;
@@ -765,16 +849,196 @@ function explode(x, y, z, vx, vy, vz, sc, big) {
     emitP(K_SPARK, C.SPARK, x, y, z, vx + rv[0] * ks, vy + rv[1] * ks, vz + rv[2] * ks, rnd(0.4, 1.1),
       rnd(0.18, 0.4) * Math.sqrt(sc), 0, 255, rnd(150, 220), 90, 255, 1.2);
   }
-  // hull plates, tumbling away
-  var nh = big ? 16 : 7;
+  // and the ship itself, in pieces
+  var nh = big ? 16 : 10;
   for (i = 0; i < nh; i++) {
     randDir();
-    var hs = rnd(14, 48) * sc;
-    var p = emitP(K_SHARD, C.SHARD, x, y, z, vx + rv[0] * hs, vy + rv[1] * hs, vz + rv[2] * hs, rnd(2, 3.4),
-      rnd(0.7, 1.8) * sc, rnd(0.7, 1.8) * sc, 150, 140, 140, 255, 0.15);
-    pVR[p] = rnd(-9, 9);
+    var hs = rnd(12, 46) * sc;
+    addChunk(x + rv[0] * 3 * sc, y + rv[1] * 3 * sc, z + rv[2] * 3 * sc, vx + rv[0] * hs, vy + rv[1] * hs, vz + rv[2] * hs,
+      (i < 3 ? rnd(2.6, 4.2) : rnd(0.9, 2.2)) * sc, rnd(2, 3.6), i < 4);
   }
 }
+
+/* ---------------- wreckage: tumbling pieces of hull, one lit draw for all of them ---------------- */
+
+var CHMAX = 40;
+var chunks = [];
+var chunkNext = 0;
+var chunkBuf = null;
+// charred: only just crimson, only just bone
+var CHUNK_COLS = [[74, 16, 20], [40, 37, 44], [84, 74, 64], [52, 14, 18], [50, 47, 54], [30, 28, 34]];
+var CHUNK_SHAPES = [];
+var CHUNK_HALF = [1, 0.7, 1.1, 0.6];     // half length of each shape, along its x
+for (var ch0 = 0; ch0 < CHMAX; ch0++) {
+  chunks.push({ on: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, ax: 0, ay: 1, az: 0, a: 0, va: 0, s: 1, age: 0, life: 1,
+    shape: 0, col: CHUNK_COLS[0], burn: false, puff: 0 });
+}
+
+/** Four bent slabs of twelve triangles: nine floats a triangle for its corners, three for its normal. */
+function buildChunkShapes() {
+  var r = new Bake.Rand(515);
+  var F = [[0, 1, 2, 3], [5, 4, 7, 6], [4, 0, 3, 7], [1, 5, 6, 2], [3, 2, 6, 7], [4, 5, 1, 0]];
+  var half = [[CHUNK_HALF[0], 0.22, 0.6], [CHUNK_HALF[1], 0.3, 0.7], [CHUNK_HALF[2], 0.14, 0.4], [CHUNK_HALF[3], 0.45, 0.5]];
+  for (var k = 0; k < 4; k++) {
+    var v = [];
+    for (var c = 0; c < 8; c++) {
+      var sx = c === 0 || c === 3 || c === 4 || c === 7 ? -1 : 1;
+      var sy = c === 2 || c === 3 || c === 6 || c === 7 ? 1 : -1;
+      var sz = c > 3 ? -1 : 1;
+      var j = function () {
+        return 0.55 + 0.75 * r.next();
+      };
+      v.push([sx * half[k][0] * j(), sy * half[k][1] * j() + 0.25 * sx * sz * half[k][0], sz * half[k][2] * j()]);
+    }
+    var out = [];
+    for (var f = 0; f < 6; f++) {
+      for (var t = 0; t < 2; t++) {
+        var A = v[F[f][0]];
+        var B = v[F[f][t + 1]];
+        var D = v[F[f][t + 2]];
+        var nx = (B[1] - A[1]) * (D[2] - A[2]) - (B[2] - A[2]) * (D[1] - A[1]);
+        var ny = (B[2] - A[2]) * (D[0] - A[0]) - (B[0] - A[0]) * (D[2] - A[2]);
+        var nz = (B[0] - A[0]) * (D[1] - A[1]) - (B[1] - A[1]) * (D[0] - A[0]);
+        var nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+        out.push(A[0], A[1], A[2], B[0], B[1], B[2], D[0], D[1], D[2], nx / nl, ny / nl, nz / nl);
+      }
+    }
+    CHUNK_SHAPES.push(out);
+  }
+}
+
+function addChunk(x, y, z, vx, vy, vz, s, life, burn) {
+  var c = chunks[chunkNext];
+  chunkNext = (chunkNext + 1) % CHMAX;
+  c.on = true;
+  c.x = x; c.y = y; c.z = z;
+  c.vx = vx; c.vy = vy; c.vz = vz;
+  randDir();
+  c.ax = rv[0]; c.ay = rv[1]; c.az = rv[2];
+  c.a = rnd(0, 6.28);
+  c.va = rnd(2.5, 8) * (Math.random() < 0.5 ? -1 : 1);
+  c.s = s;
+  c.age = 0;
+  c.life = life;
+  c.shape = Math.floor(Math.random() * 4) & 3;
+  c.col = CHUNK_COLS[Math.floor(Math.random() * CHUNK_COLS.length)];
+  c.burn = burn;
+  c.puff = 0;
+}
+
+function stepChunks(dt) {
+  for (var i = 0; i < CHMAX; i++) {
+    var c = chunks[i];
+    if (!c.on) {
+      continue;
+    }
+    c.age += dt;
+    if (c.age >= c.life) {
+      c.on = false;
+      continue;
+    }
+    c.x += c.vx * dt;
+    c.y += c.vy * dt;
+    c.z += c.vz * dt;
+    c.a += c.va * dt;
+    // the big pieces burn as they go, and leave a trail of it
+    if (c.burn && c.age < 1.1) {
+      c.puff -= dt;
+      if (c.puff <= 0) {
+        c.puff = 0.07;
+        var q = 1 - c.age / 1.1;
+        emitP(K_FIRE, C.FIRE + (i & 3), c.x, c.y, c.z, c.vx * 0.86, c.vy * 0.86, c.vz * 0.86, 0.42, c.s * 0.7 * (0.5 + q),
+          c.s * 1.5 * (0.5 + q), 255, 255, 255, 230, 0);
+      }
+    }
+  }
+}
+
+/** Every piece into one buffer, already turned and placed, and one draw. */
+function drawChunks(pr) {
+  var mb = chunkBuf.mb;
+  mb.reset();
+  mb.mat = R3.MAT.MATTE;       // burnt: a highlight on it turned crimson to salmon
+  var bx = 0;
+  var by = 0;
+  var bz = 0;
+  for (var i = 0; i < CHMAX; i++) {
+    var c = chunks[i];
+    if (!c.on) {
+      continue;
+    }
+    var x = c.x - cam.x;
+    var y = c.y - cam.y;
+    var z = c.z - cam.z;
+    // out of sight, or about to fill the screen
+    var ahead = x * cam.V[0] + y * cam.V[1] + z * cam.V[2];
+    if (ahead < 34 || !R3.sphereVisible(planes, x, y, z, c.s * 2)) {
+      continue;
+    }
+    bx = c.x; by = c.y; bz = c.z;
+    var ca = Math.cos(c.a);
+    var sa = Math.sin(c.a);
+    var t = 1 - ca;
+    var ax = c.ax;
+    var ay = c.ay;
+    var az = c.az;
+    var m0 = t * ax * ax + ca;
+    var m1 = t * ax * ay + sa * az;
+    var m2 = t * ax * az - sa * ay;
+    var m3 = t * ax * ay - sa * az;
+    var m4 = t * ay * ay + ca;
+    var m5 = t * ay * az + sa * ax;
+    var m6 = t * ax * az + sa * ay;
+    var m7 = t * ay * az - sa * ax;
+    var m8 = t * az * az + ca;
+    // near the camera it dwindles instead of growing into a flat slab: never more than ~35 px across
+    var s = Math.min(c.s * Math.min(1, (c.life - c.age) * 3), ahead * 0.024, (ahead - 34) * 0.06);     // it shrinks away at the end: no fading, it is solid
+    var S = CHUNK_SHAPES[c.shape];
+    // one torn edge glows, and the glow runs out across the plates from there. It cools by its colour
+    // going to charcoal, never by the glow going out: an ember colour lit by the sun is flat salmon
+    var hotness = Math.max(0, 1 - c.age / 2);
+    hotness *= hotness;
+    TORN[0] = 34 + 221 * hotness;
+    TORN[1] = 10 + 120 * hotness;
+    TORN[2] = 8 + 32 * hotness;
+    var end = 0.42 * CHUNK_HALF[c.shape];
+    for (var f = 0; f < 12; f++) {
+      var o = f * 12;
+      var n0 = S[o + 9];
+      var n1 = S[o + 10];
+      var n2 = S[o + 11];
+      var nx = m0 * n0 + m3 * n1 + m6 * n2;
+      var ny = m1 * n0 + m4 * n1 + m7 * n2;
+      var nz = m2 * n0 + m5 * n1 + m8 * n2;
+      for (var k = 0; k < 9; k += 3) {
+        var hot = S[o + k] > end && S[o + k + 1] > 0;
+        var p0 = S[o + k] * s;
+        var p1 = S[o + k + 1] * s;
+        var p2 = S[o + k + 2] * s;
+        mb.vert(x + m0 * p0 + m3 * p1 + m6 * p2, y + m1 * p0 + m4 * p1 + m7 * p2, z + m2 * p0 + m5 * p1 + m8 * p2,
+          nx, ny, nz, hot ? TORN : c.col, hot ? 142 : 255);
+      }
+    }
+  }
+  if (!mb.nv) {
+    return;
+  }
+  pickLight(bx, by, bz);
+  setHull(pr, HULL_WRECK);
+  gl.uniformMatrix3fv(pr.u.uRot, false, IDENT);
+  gl.uniform3f(pr.u.uOff, 0, 0, 0);
+  gl.uniform1f(pr.u.uEng, 0);
+  gl.uniform3f(pr.u.uFlash, 0, 0, 0);
+  gl.uniform1f(pr.u.uPanel, 0);
+  chunkBuf.flush();
+  R3.bindLit();
+  gl.drawArrays(gl.TRIANGLES, 0, mb.nv);
+  fs.draws++;
+  fs.tris += mb.nv / 3;
+}
+
+var TORN = [255, 130, 40];
+var IDENT = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 
 function sparks(x, y, z, vx, vy, vz, n, speed, r, g, b) {
   for (var i = 0; i < n; i++) {
@@ -854,6 +1118,7 @@ function trackShips(dt) {
       }
     }
   }
+  damageSmoke(dt);
   // limping: smoke and sparks off the fighter
   if (P.down) {
     smokeClock += dt;
@@ -862,11 +1127,56 @@ function trackShips(dt) {
       var ex = P.pos[0] - P.F[0] * 4 + P.L[0] * rnd(-2, 2);
       var ey = P.pos[1] - P.F[1] * 4 + 0.8;
       var ez = P.pos[2] - P.F[2] * 4 + P.L[2] * rnd(-2, 2);
-      emitP(K_SMOKE, C.SMOKE, ex, ey, ez, pVel[0] - P.F[0] * 30, pVel[1] - P.F[1] * 30 + 2, pVel[2] - P.F[2] * 30,
+      emitP(K_SMOKE, C.SMOKE + (pNext & 3), ex, ey, ez, pVel[0] - P.F[0] * 30, pVel[1] - P.F[1] * 30 + 2, pVel[2] - P.F[2] * 30,
         0.7, 1.2, 5, 70, 66, 64, 190, 0);
       if (Math.random() < 0.3) {
         sparks(ex, ey, ez, pVel[0], pVel[1], pVel[2], 2, 25, 255, 170, 80);
       }
+    }
+  }
+}
+
+var hurtClock = 0;
+
+/**
+ * A wounded enemy trails smoke from the place it was hit, and burns once it is nearly done: the
+ * rower can see which one is close to going. Reads hp, changes nothing.
+ */
+function damageSmoke(dt) {
+  hurtClock += dt;
+  if (hurtClock < 0.075) {
+    return;
+  }
+  hurtClock = 0;
+  for (var i = 0; i < MAXF; i++) {
+    var f = Game.foes[i];
+    if (!f.on || f.warp > 0 || !(f.hp < f.hpMax)) {
+      continue;
+    }
+    var gun = f.kind === 'gunship';
+    var k = gun ? 2.1 : 1;
+    var left = Math.max(0, f.hp / f.hpMax);
+    var sd = f.phase % 1 < 0.5 ? 1 : -1;
+    // a fixed wound: high on one shoulder
+    var a = (gun ? 9 : 4.6) * sd;
+    var b = gun ? 7 : 4;
+    var c = gun ? -20 : -4;
+    var x = f.pos[0] + f.L[0] * a + f.U[0] * b + f.F[0] * c;
+    var y = f.pos[1] + f.L[1] * a + f.U[1] * b + f.F[1] * c;
+    var z = f.pos[2] + f.L[2] * a + f.U[2] * b + f.F[2] * c;
+    var o = i * 3;
+    var vx = foeVel[o] - f.F[0] * 30;
+    var vy = foeVel[o + 1] - f.F[1] * 30 + 3;
+    var vz = foeVel[o + 2] - f.F[2] * 30;
+    var g = Math.round(rnd(58, 92));
+    // a trail behind it, thin enough that the ship is still the thing you see
+    emitP(K_SMOKE, C.SMOKE + (pNext & 3), x, y, z, vx, vy, vz, 0.8, 1.1 * k, (2.8 + 1.8 * (1 - left)) * k, g + 8, g, g, 105, 0);
+    if (left < 0.55) {
+      emitP(K_FIRE, C.FIRE + (pNext & 3), x, y, z, foeVel[o] - f.F[0] * 16, foeVel[o + 1] - f.F[1] * 16, foeVel[o + 2] - f.F[2] * 16,
+        0.34, 1.5 * k, 3.4 * k, 255, 255, 255, 240, 0);
+    }
+    if (Math.random() < 0.25) {
+      sparks(x, y, z, foeVel[o], foeVel[o + 1], foeVel[o + 2], 2, 26 * k, 255, 190, 90);
     }
   }
 }
@@ -950,7 +1260,7 @@ function handle(e) {
       }
       emitP(K_GLOW, C.CORE, e.x, e.y, e.z, pVel[0], pVel[1], pVel[2], 0.12, e.b > 0 ? 3.6 : 2.6, e.b > 0 ? 6 : 4.2,
         e.b > 0 ? 255 : 190, e.b > 0 ? 220 : 245, e.b > 0 ? 140 : 255, 255, 0);
-      emitP(K_GLOW, C.FLARE, e.x, e.y, e.z, pVel[0], pVel[1], pVel[2], 0.1, e.b > 0 ? 7 : 5, e.b > 0 ? 11 : 7.5,
+      emitP(K_GLOW, C.MUZZLE, e.x, e.y, e.z, pVel[0], pVel[1], pVel[2], 0.1, e.b > 0 ? 7 : 5, e.b > 0 ? 11 : 7.5,
         e.b > 0 ? 255 : 120, e.b > 0 ? 190 : 225, e.b > 0 ? 90 : 255, 230, 0);
       break;
     case 'spark':
@@ -963,8 +1273,9 @@ function handle(e) {
       break;
     case 'foeMuzzle':
       v = velOf(e.ref, ev3);
-      emitP(K_GLOW, C.CORE, e.x, e.y, e.z, v[0], v[1], v[2], 0.14, e.a > 0 ? 5 : 2.6, e.a > 0 ? 8 : 4, 255, 120, 80,
+      emitP(K_GLOW, C.MUZZLE, e.x, e.y, e.z, v[0], v[1], v[2], 0.14, e.a > 0 ? 7 : 4, e.a > 0 ? 11 : 6.5, 255, 140, 90,
         255, 0);
+      flashLight(e.x, e.y, e.z, v[0], v[1], v[2], e.a > 0 ? 40 : 22, 1.8, 0.7, 0.4, 0.14);
       break;
     case 'hit':
       // e.b is the shot's k: the word and colour say how hard it was, never the number
@@ -972,8 +1283,20 @@ function handle(e) {
       var tier = e.b >= CRIT_K ? 3 : (e.a > 0 ? 2 : (e.b >= 0.8 ? 1 : 0));
       var tc = TIER_COL[tier];
       sparks(e.x, e.y, e.z, v[0], v[1], v[2], 10 + tier * 7, 60 + tier * 25, tc[0], tc[1], tc[2]);
-      emitP(K_GLOW, C.CORE, e.x, e.y, e.z, v[0], v[1], v[2], 0.22, 4 + tier * 1.6, 10 + tier * 4, 255,
+      emitP(K_GLOW, C.IMPACT, e.x, e.y, e.z, v[0], v[1], v[2], 0.26, 6 + tier * 2, 13 + tier * 5, 255,
         (255 + tc[1]) >> 1, (255 + tc[2]) >> 1, 255, 0);
+      // the hull gives: a lick of fire and a scrap or two of plate
+      if (!(e.ref && e.ref.shieldUp)) {
+        for (var hf = 0; hf < 2 + tier; hf++) {
+          randDir();
+          emitP(K_FIRE, C.FIRE + (hf & 3), e.x, e.y, e.z, v[0] + rv[0] * 13, v[1] + rv[1] * 13, v[2] + rv[2] * 13, rnd(0.3, 0.5),
+            rnd(1, 2), rnd(3, 4.5) + tier, 255, 255, 255, 240, 1.5);
+        }
+        for (var hc = 0; hc < 1 + tier; hc++) {
+          randDir();
+          addChunk(e.x, e.y, e.z, v[0] + rv[0] * 34, v[1] + rv[1] * 34, v[2] + rv[2] * 34, rnd(0.6, 1.1), rnd(0.9, 1.6), false);
+        }
+      }
       emitP(K_RING, C.RING, e.x, e.y, e.z, v[0], v[1], v[2], 0.3, 2, 12 + tier * 6, tc[0], tc[1], tc[2], 220, 0);
       flashLight(e.x, e.y, e.z, v[0], v[1], v[2], 45 + tier * 12, 1.4 + tier * 0.3, 1.2 + tier * 0.1, 1.1, 0.25);
       // the killing shot says KILL instead
@@ -1070,10 +1393,27 @@ function setShipUniforms(pr) {
   gl.uniform3fv(pr.u.uFill, Lt.fill);
   gl.uniform3fv(pr.u.uFillCol, Lt.fillCol);
   gl.uniform3fv(pr.u.uAmb, Lt.amb);
-  gl.uniform3fv(pr.u.uRimCol, Lt.rim);
+  gl.uniform1i(pr.u.uTex, 0);
+}
+
+/*
+ * How a hull stands out from the sky: a rim colour, and a light from the camera. We chase the enemy,
+ * so we look at its shadow side all game; without its own key light it was a black shape on a dark
+ * sky. [rim r, g, b, key r, g, b]
+ */
+var HULL_OURS = [0.2, 0.3, 0.52, 0.12, 0.13, 0.16];
+// the enemy's rim is ice against its own crimson and furnace: over the lava planet a red one vanished
+var HULL_FOE = [0.12, 0.62, 0.78, 0.4, 0.34, 0.36];
+var HULL_WRECK = [0.05, 0.08, 0.12, 0.1, 0.09, 0.1];
+var HULL_ROCK = [0.05, 0.08, 0.15, 0.015, 0.02, 0.035];
+var HULL_FAR = [0.14, 0.18, 0.34, 0.07, 0.07, 0.09];
+
+/** Rim, key and the passing flash (from pickLight) for the next hull. */
+function setHull(pr, h) {
+  gl.uniform3f(pr.u.uRimCol, h[0], h[1], h[2]);
+  gl.uniform3f(pr.u.uKey, h[3], h[4], h[5]);
   gl.uniform4f(pr.u.uPt, ptl.x, ptl.y, ptl.z, ptl.r);
   gl.uniform3f(pr.u.uPtCol, ptl.cr, ptl.cg, ptl.cb);
-  gl.uniform1i(pr.u.uTex, 0);
 }
 
 function drawMesh(pr, mesh, tris, panel, px, py, pz, L, U, F, s, radius, eng, fr, fg, fb) {
@@ -1113,6 +1453,8 @@ function drawShips() {
   // the nozzles flare on the drive but stay cyan: past ~1.7 the face saturates to a white disc
   var eng = 0.45 + 0.85 * feed.drive + fireFlash * 0.35;
   var hurt = P.down ? P.flash * 0.6 : 0;
+  pickLight(P.pos[0], P.pos[1], P.pos[2]);
+  setHull(pr, HULL_OURS);
   drawMesh(pr, pm.mesh, pm.tris, pm.panel, P.pos[0], P.pos[1], P.pos[2], P.L, P.U, P.F, 1, pm.radius, eng,
     hurt, hurt * 0.5, hurt * 0.2);
   for (var i = 0; i < MAXF; i++) {
@@ -1128,12 +1470,17 @@ function drawShips() {
     if (cdx * cdx + cdy * cdy + cdz * cdz < m.radius * m.radius * 1.4) {
       continue;
     }
-    var fl = f.flash * 0.7;
+    var fl = f.flash * 0.45;
+    pickLight(f.pos[0], f.pos[1], f.pos[2]);
+    setHull(pr, HULL_FOE);
     var fe = f.kind === 'gunship' ? 1.1 : 1.0 + 0.25 * Math.sin(T * 9 + i);
     var dying = f.dying > 0 && f.kind === 'gunship' ? 0.35 + 0.35 * Math.sin(T * 30) : 0;
     drawMesh(pr, m.mesh, m.tris, m.panel, f.pos[0], f.pos[1], f.pos[2], f.L, f.U, f.F, 1, m.radius, fe,
       fl + dying, fl * 0.8 + dying * 0.4, fl * 0.6 + dying * 0.1);
   }
+  drawChunks(pr);
+  pickLight(P.pos[0], P.pos[1], P.pos[2]);
+  setHull(pr, HULL_FAR);
   var st = Ships.get('station');
   drawMesh(pr, st.mesh, st.tris, st.panel, 0, 0, 0, SL, SU, SF, 1, st.radius, 1.0, 0, 0, 0);
   if (st.spin) {
@@ -1142,6 +1489,92 @@ function drawShips() {
     HU[0] = -Math.sin(a); HU[1] = Math.cos(a); HU[2] = 0;
     drawMesh(pr, st.spin.mesh, st.spin.tris, st.panel, 0, 0, 0, HL, HU, SF, 1, 260, 1.0, 0, 0, 0);
   }
+  // the asteroids: their own surface, one hard sun and next to nothing from the lava
+  gl.bindTexture(gl.TEXTURE_2D, Scene.tex.rock);
+  setHull(pr, HULL_ROCK);
+  gl.uniform3f(pr.u.uFillCol, 0.05, 0.03, 0.03);
+  gl.uniform3f(pr.u.uAmb, 0.05, 0.065, 0.1);
+  for (i = 0; i < rockFields.length; i++) {
+    var rk = rockFields[i];
+    var rx = rk.at[0] - cam.x;
+    var ry = rk.at[1] - cam.y;
+    var rz = rk.at[2] - cam.z;
+    if (rx * rx + ry * ry + rz * rz > 2400 * 2400) {
+      continue;     // the biggest of them is a few pixels from here
+    }
+    drawMesh(pr, rk.mesh, rk.tris, 1 / 74, rk.at[0], rk.at[1], rk.at[2], SL, SU, SF, 1, rk.radius, 0, 0, 0, 0);
+  }
+}
+
+var rockFields = [];
+
+/** Asteroids beside the loop, placed clear of it (Ships.rocks). Needs the path, so after Game.init. */
+function buildRocks() {
+  var step = 24;
+  var n = 0;
+  var pts = [];
+  var p = [0, 0, 0];
+  var first = Game.pathAt(0, [0, 0, 0]);
+  var far = 0;
+  // once round: until it comes back to where it began
+  for (n = 0; n < 2000; n++) {
+    Game.pathAt(n * step, p);
+    var d = Math.abs(p[0] - first[0]) + Math.abs(p[1] - first[1]) + Math.abs(p[2] - first[2]);
+    far = Math.max(far, d);
+    if (far > 1000 && d < step * 2) {
+      break;
+    }
+    pts.push(p[0], p[1], p[2]);
+  }
+  // Where the view can point: from every place on the loop, along it to where a target would be.
+  var tv = Math.tan(BASE_FOV * Math.PI / 360);
+  var to = [0, 0, 0];
+  var look = [];
+  for (var li = 0; li < n; li += 4) {
+    // a near target and a far one: on the bends they are not in the same direction
+    for (var reach = 80; reach <= 240; reach += 160) {
+      Game.pathAt(li * step + reach, to);
+      var ax = to[0] - pts[li * 3];
+      var ay = to[1] - pts[li * 3 + 1];
+      var az = to[2] - pts[li * 3 + 2];
+      var al = Math.sqrt(ax * ax + ay * ay + az * az) || 1;
+      look.push([pts[li * 3], pts[li * 3 + 1], pts[li * 3 + 2], ax / al, ay / al, az / al, Math.sqrt(ax * ax + az * az) / al || 1]);
+    }
+  }
+  rockFields = Ships.rocks(function (u, out) {
+    Game.pathAt(u * n * step, out);
+  }, function (x, y, z, size) {
+    var i;
+    var a;
+    var b;
+    var c;
+    for (i = 0; i < pts.length; i += 3) {
+      a = x - pts[i];
+      b = y - pts[i + 1];
+      c = z - pts[i + 2];
+      if (a * a + b * b + c * c < (130 + size * 1.6) * (130 + size * 1.6)) {
+        return false;                    // in the flight corridor
+      }
+    }
+    for (i = 0; i < look.length; i++) {
+      var k = look[i];
+      a = x - k[0];
+      b = y - k[1];
+      c = z - k[2];
+      var ahead = a * k[3] + b * k[4] + c * k[5];
+      if (ahead < 60 || ahead > 2400 || size / ahead < 0.009) {
+        continue;                        // behind us, not drawn, or a speck
+      }
+      // across and up, as shares of half the screen's height
+      var side = Math.abs(a * k[5] - c * k[3]) / k[6] / ahead / tv;
+      var up = (b - 6 - ahead * k[4]) / ahead / tv;
+      var half = size / ahead / tv;
+      if (side - half < 1.5 && up + half > -0.55 && up - half < 1.1) {
+        return false;                    // between the top HUD and our fighter: the target's part of the screen
+      }
+    }
+    return true;
+  });
 }
 
 var hitU = new Float32Array(12);
@@ -1334,9 +1767,8 @@ function drawSun() {
   var x = S[0] * D;
   var y = S[1] * D;
   var z = S[2] * D;
-  sprite(x, y, z, 520, 0, C.CORE, 255, 246, 225, 255 * vis, 0);
-  sprite(x, y, z, 2300, 0, C.BLOB, 255, 196, 140, 90 * vis, 0);
-  sprite(x, y, z, 1900, T * 0.02, C.FLARE, 255, 230, 200, 120 * vis, 0);
+  // disc, glare and rays are one sprite: they were three, each covering a third of the screen
+  sprite(x, y, z, 2100, T * 0.01, C.SUN, 255, 244, 226, 255 * vis, 0);
   // ghosts along the line through the screen centre
   var m = vpNear;
   var X = m[0] * x + m[4] * y + m[8] * z;
@@ -1398,9 +1830,9 @@ function drawEngine(o, e, thrust, plume, minPx) {
   sprite(x, y, z, r * (0.5 + 0.25 * th), T * 3, C.CORE, 70 + c[0] * 0.72, 70 + c[1] * 0.72, 70 + c[2] * 0.72,
     130 + 60 * th, 0);
   sprite(x, y, z, r * (1.5 + 0.9 * th), 0, C.BLOB, c[0], c[1], c[2], 40 + 45 * th, 0);
-  var len = r * plume * (2.5 + 5 * th);
-  streak(x, y, z, x - o.F[0] * len, y - o.F[1] * len, z - o.F[2] * len, r * (0.55 + 0.25 * th), C.STREAK, true,
-    c[0], c[1], c[2], 160 + 60 * th, 0, 0);
+  var len = r * plume * (4 + 7 * th);
+  streak(x, y, z, x - o.F[0] * len, y - o.F[1] * len, z - o.F[2] * len, r * (1.0 + 0.35 * th), C.PLUME, false,
+    c[0], c[1], c[2], 200 + 55 * th, 160 + 60 * th, 0);
 }
 
 /**
@@ -1443,21 +1875,21 @@ function drawFoeEngine(o, x, y, z, r, c, th, plume) {
   var d = Math.sqrt(x * x + y * y + z * z) || 1;
   var mpp = d / pxk;                       // metres per CSS pixel at this distance
   var fl = 0.86 + 0.08 * Math.sin(T * 41 + o.phase * 7) + 0.06 * Math.sin(T * 67 + o.phase * 3);
-  var rc = Math.min(r * (0.44 + 0.14 * th), 15 * mpp) * fl;
-  var rm = Math.min(r * (0.8 + 0.3 * th), 24 * mpp) * fl;
-  var rh = Math.min(r * (1.9 + 0.7 * th), 58 * mpp);
+  // smaller than they were: the bell itself glows now (Ships' nozzle), and shows its depth if they let it
+  var rc = Math.min(r * (0.3 + 0.12 * th), 11 * mpp) * fl;
+  var rm = Math.min(r * (0.6 + 0.25 * th), 19 * mpp) * fl;
+  var rh = Math.min(r * (1.6 + 0.6 * th), 44 * mpp);
   sprite(x, y, z, rh, 0, C.BLOB, c[0], c[1] * 0.55, c[2] * 0.5, (55 + 35 * th) * fl, 0);
   sprite(x, y, z, rm, 0, C.BLOB, 255, 160 + c[1] * 0.2, 80, (105 + 45 * th) * fl, 0);
   sprite(x, y, z, rc, T * 3, C.CORE, 255, 248, 225, 255, 0);
-  sprite(x, y, z, rc * 0.55, 0, C.BLOB, 255, 255, 240, 200, 0);
   // the exhaust: how much it points back at the camera decides whether to draw it at all
   var away = (o.F[0] * x + o.F[1] * y + o.F[2] * z) / d;
   var show = Math.max(0, Math.min(1, (0.82 - away) / 0.3));
   if (show > 0.02) {
     var len = Math.min(r * plume * (1.6 + 2.2 * th), 60 * mpp) * fl;
     var w = Math.min(r * (0.5 + 0.2 * th), 13 * mpp);
-    streak(x, y, z, x - o.F[0] * len, y - o.F[1] * len, z - o.F[2] * len, w, C.STREAK, true,
-      255, 120 + c[1] * 0.3, 60, (170 + 50 * th) * show * fl, 0, 0);
+    streak(x, y, z, x - o.F[0] * len, y - o.F[1] * len, z - o.F[2] * len, w * 1.7, C.PLUME, false,
+      255, 130 + c[1] * 0.3, 60, (190 + 60 * th) * show * fl, 150 * show * fl, 0);
   }
 }
 
@@ -1702,9 +2134,10 @@ function render(dt) {
   R3.viewProj(vpFar, cam.fov, aspect, FAR_NEAR, FAR_FAR, cam.V, cam.up);
   R3.viewProj(vpNear, cam.fov, aspect, NEAR, FAR, cam.V, cam.up);
   R3.frustum(planes, vpNear);
-  Scene.drawFar(vpFar, T, quality.scale, fs);
   gl.depthRange(0, 0.7);
   drawShips();
+  Scene.drawFar(vpFar, T, quality.scale, fs);
+  gl.depthRange(0, 0.7);
   drawShields();
   drawFx(dt);
   gl.depthRange(0, 1);
@@ -2173,7 +2606,9 @@ function stepHud(dt) {
       addRect(pj[0] + lx - lw, pj[1] + ly, pj[0] + lx + lw, pj[1] + ly + lh);
       setCls(H.brk, 'inrange', h.inRange);
       setText(H.tName, tg.kind === 'gunship' ? (tg.shieldUp ? 'GUNSHIP - SHIELDED' : 'GUNSHIP - OPEN') : 'RAIDER');
-      setText(H.tDist, Math.round(h.gap) + ' m');
+      if (hudTick - dt <= 0) {
+        setText(H.tDist, Math.round(h.gap) + ' m');     // ten times a second: a text change is a layout
+      }
       setScaleX(H.tHpFill, tg.hp / tg.hpMax);
     } else {
       // off screen: an arrow on the edge, pointing the way
@@ -2452,6 +2887,7 @@ function step(now) {
   stepCamera(dt);
   stepLights(dt);
   stepParticles(dt);
+  stepChunks(dt);
   render(dt);
   stepHud(dt);
   frames++;
@@ -2500,7 +2936,7 @@ window.wakeDebug = {
     dbg.steps += n || 1;
   },
   finishBake: function () {
-    Scene.pump(1e9);
+    Scene.finishNow();
   },
   boom: function () {
     var P = Game.player;
@@ -2537,6 +2973,7 @@ function initGL() {
   }
   gl = R3.gl;
   fxBuf = new R3.DynBuffer(MAX_QUADS);
+  chunkBuf = new R3.DynLit(CHMAX * 12);
   Scene.init();
   // Build every model now, so a raider's first appearance does not stall a frame.
   for (var i = 0; i < Ships.kinds.length; i++) {
@@ -2555,12 +2992,14 @@ function boot() {
     try {
       Ships.reset();
       initGL();
+      buildRocks();
       report('context-restored', R3.info.renderer);
     } catch (e) {
       report('context-restore-failed', e && e.message);
     }
   }, false);
   buildCells();
+  buildChunkShapes();
   initHud();
   sizeCanvas();
   window.addEventListener('resize', sizeCanvas);
@@ -2576,6 +3015,7 @@ function boot() {
   }
   Game.setLandmarks(Scene.PLANET.dir, STATION_POS);
   Game.init(best, kills);
+  buildRocks();
   initDust();
   var P = Game.player;
   cam.ox = -P.F[0] * CAM_BACK + P.U[0] * CAM_UP;

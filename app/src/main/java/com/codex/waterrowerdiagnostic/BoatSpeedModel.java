@@ -33,8 +33,11 @@ final class BoatSpeedModel {
     private long measuredAtMs;
     /** How long a measurement stays authoritative without a fresh one. */
     static final long MEASURED_FRESH_MS = 400;
-    /** Smoothing between ~16 Hz measurements: follows a drive within a frame or two. */
-    static final float MEASURED_TAU_S = 0.12f;
+    /**
+     * Just enough to take the grain off the pulse counts. It was 0.12 when measurements arrived ~16
+     * times a second from a 300 ms average; since 3.37 one arrives every frame, already tracked.
+     */
+    static final float MEASURED_TAU_S = 0.05f;
 
     void setDrag(float k) {
         this.drag = Math.max(0f, k);

@@ -46,14 +46,14 @@ final class GameInfo {
             {"COACH", "3.26"},
             {"TUG OF WAR", "3.27"}, {"NIGHT GRID", "3.27"}, {"CANYON", "3.27"}, {"RACE", "3.27"},
             {"WAVE RIDER", "3.27"},
-            {"COMICS", "3.33"}, {"STARSHIP", "3.33"}, {"DUNGEON", "3.33"}, {"COAST FLIGHT", "3.33"},
+            {"COMICS", "3.33"}, {"STARSHIP", "3.37"}, {"DUNGEON", "3.33"}, {"COAST FLIGHT", "3.33"},
             {"FIRE BRIGADE", "3.35"},
-            {"SPACE", "3.36"},
+            {"SPACE", "3.37"},
     };
 
     /** Cards that are new games rather than redraws: their pill says NEW, not NEW LOOK. */
     static boolean brandNew(String title) {
-        return "COMICS".equals(title) || "FIRE BRIGADE".equals(title) || "SPACE".equals(title);
+        return "COMICS".equals(title) || "FIRE BRIGADE".equals(title);
     }
 
     /** The version whose new look this card carries, or null. */
@@ -70,13 +70,13 @@ final class GameInfo {
     static String whatsNew(String title) {
         switch (title) {
             case "SPACE":
-                return "New game, in real 3D: fly a fighter past a lava planet and a space station. Every drive fires your twin guns - or, with nothing in reach, lights the afterburner.";
+                return "Real 3D, and now redrawn: new raiders, a new fighter, a deeper sky and kills that break apart. Your guns answer the pull in a third of a second - or, with nothing in reach, it lights the afterburner.";
             case "FIRE BRIGADE":
                 return "New game: you are the pump. Every drive fires the engine's water cannon, and the harder you pull the higher it reaches - get the residents out, save the building, then on to a taller one.";
             case "COMICS":
                 return "New: THE DAILY - a paper a day in four colour-coded sections; read it to the end to collect it. And every stroke now slides something: once a box is drawn, each pull slides the cover off the next one.";
             case "STARSHIP":
-                return "Rebuilt for action: every stroke fires your guns - drones, boarders, rocks, sentries, wall junk and fighter waves come at you from the first second, and a harder pull hits harder.";
+                return "Chapter 5, THE CLOSING THROAT, is redrawn as a living storm of a tunnel, and your guns answer the pull in a third of a second instead of at the end of it. A harder pull hits harder.";
             case "DUNGEON":
                 return "Your hero swings the oar on every drive - chop, uppercut, chop, kick - and a bigger pull knocks the monsters further.";
             case "COAST FLIGHT":

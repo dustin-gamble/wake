@@ -20,6 +20,7 @@ public class PulseMeterTest {
         countsStrokesAndSplitsDriveFromRecovery();
         steadyPullGivesHandleTravel();
         measuresWorkWhenCalibrated();
+        strokePowerIsInTheMonitorsWatts();
         matchesMonitorScaleBeforeCalibration();
         learnsPulsesPerMetreFromDistance();
         reportsZeroOnceThePaddleStops();
@@ -194,6 +195,25 @@ public class PulseMeterTest {
         PulseMeter.Stroke last = r.lastStroke;
         check("a stroke carries its work and power shape",
                 !Double.isNaN(last.workJoules) && last.drivePower != null, true);
+    }
+
+    /** The tablet's saved force calibration is 3.1 times the monitor's scale; games must not see that. */
+    private static void strokePowerIsInTheMonitorsWatts() {
+        Sim sim = new Sim();
+        sim.meter.setInertia(I * 3.1);
+        sim.row(20, 900);
+        PulseMeter.Stroke last = sim.meter.reading((long) sim.tMs).lastStroke;
+        System.out.printf("   stroke %.0f W against the monitor's %d W, %.0f W by the load scale%n",
+                last.averagePowerW, sim.wattsForMonitor, last.measuredPowerW);
+        check("stroke power is in the monitor's watts",
+                Math.abs(last.averagePowerW - sim.wattsForMonitor) / sim.wattsForMonitor < 0.08, true);
+        check("the calibrated figure is kept apart", last.measuredPowerW > 2.7 * last.averagePowerW, true);
+        sim.stopAndWait();
+        sim.row(1, 900);
+        sim.stopAndWait();
+        last = sim.meter.reading((long) sim.tMs).lastStroke;
+        System.out.printf("   one stroke and then a rest reads %.0f W%n", last.averagePowerW);
+        check("a stroke before a rest is not averaged over the rest", last.averagePowerW > 0.6 * sim.wattsForMonitor, true);
     }
 
     private static void matchesMonitorScaleBeforeCalibration() {

@@ -185,7 +185,12 @@ final class PaddleView extends View {
         boolean stale = lastUpdateMs == 0 || now - lastUpdateMs > 1500;
         boolean coasting = stale || !driving;
         double aim = coasting ? 0 : targetSpeed;
-        if (coasting) {
+        double paddle = drive != null ? drive.speed() : Double.NaN;
+        if (!Double.isNaN(paddle)) {
+            // The real paddle, this frame (3.37).
+            coast.cancel();
+            shownSpeed += (paddle - shownSpeed) * Math.min(1.0, dt / 0.06);
+        } else if (coasting) {
             // Drive has stopped: hold, ease off, land on zero. See Coast.
             shownSpeed = coast.step((float) shownSpeed, dt, !paddleTurning);
         } else {

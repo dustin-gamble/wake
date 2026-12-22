@@ -73,6 +73,13 @@ abstract class GameView extends View {
     /** 0 at the catch, 1 at the finish: see {@link #strokePhase()}. */
     private float strokePhase;
     private double strokeSlowRate;
+    /**
+     * The paddle itself, read every frame (3.37). Null only without an activity behind the game; then
+     * speed and phase come from the last status, as they used to.
+     */
+    private PulseMeter meter;
+    private final PulseMeter.Live live = new PulseMeter.Live();
+    private final StrokePhase phaseFollower = new StrokePhase();
     private long startedAtMs;
     private boolean running;
 
@@ -102,12 +109,16 @@ abstract class GameView extends View {
         this.status = s;
         this.driving = driving;
         long now = System.currentTimeMillis();
+        if (meter != null) {
+            meter.live(live, now);   // a stroke lands between frames: let it see the paddle as it is
+        }
         // Speed from the paddle itself whenever the meter knows pulses per metre (3.29): it tracks
         // the drive within ~150 ms, where 14A is an average the monitor refreshes every ~2.7 s -
         // the boat used to surge a stroke late. 14A remains the fallback, and once strokes stop
         // the boat coasts from wherever the paddle left it (BoatSpeedModel).
         double pulseSpeed = s.meter.speedMps;
-        if (s.meter.pulsesPerMetre > 0 && !Double.isNaN(pulseSpeed) && s.flywheelMoving
+        // Since 3.37 the frame loop reads the paddle itself (stepLive) and this is the fallback.
+        if (meter == null && s.meter.pulsesPerMetre > 0 && !Double.isNaN(pulseSpeed) && s.flywheelMoving
                 && s.stillRowing) {
             boat.setMeasured(pulseSpeed, now);
         }
@@ -159,7 +170,7 @@ abstract class GameView extends View {
             strokeCatchUpAtMs = 0;
             if (BuildConfig.SCREENSHOT_UPLOAD) {
                 android.util.Log.d("WAKE-STROKE", "meter #" + strokesSinceStart + " counter " + confirmed
-                        + " phase " + strokePhase);
+                        + " phase " + strokePhase + " since catch " + Math.round(live.sinceCatch * 1000));
             }
             onStroke(watts);
         }
@@ -199,6 +210,11 @@ abstract class GameView extends View {
         if (p != null) {
             profile = p;
         }
+    }
+
+    /** Called by the activity before {@link #start()}: the live paddle, read every frame. */
+    void setMeter(PulseMeter m) {
+        meter = m;
     }
 
     void start() {
@@ -323,6 +339,12 @@ abstract class GameView extends View {
         float dt = lastFrameMs > 0 ? Math.min(0.1f, (now - lastFrameMs) / 1000f) : 0f;
         lastFrameMs = now;
 
+        if (meter != null) {
+            meter.live(live, now);
+            if (running && !Double.isNaN(live.speedMps)) {
+                boat.setMeasured(live.speedMps, now);
+            }
+        }
         if (running) {
             sessionSeconds = (now - startedAtMs) / 1000.0;
             if (isClockRunning()) {
@@ -422,6 +444,10 @@ abstract class GameView extends View {
         o.put("width", getWidth());
         o.put("height", getHeight());
         o.put("hardwareAccelerated", isHardwareAccelerated());
+        if (meter != null) {
+            o.put("catchDelayMs", Math.round(meter.meanCatchDelay() * 1000));
+            o.put("strokes", strokesSinceStart);
+        }
         return o;
     }
 
@@ -447,8 +473,37 @@ abstract class GameView extends View {
         return strokePhase;
     }
 
+    /** The paddle is read every frame, so {@link #pulling}, {@link #pullReady} and the rest mean something. */
+    protected boolean livePaddle() {
+        return meter != null;
+    }
+
+    /** The handle is being pulled right now. */
+    protected boolean pulling() {
+        return live.driving;
+    }
+
+    /** This drive's strength is known: 0.3 s after the catch, the moment to fire. */
+    protected boolean pullReady() {
+        return live.judged;
+    }
+
+    /** This pull against the last few: 1 is the same, 0 when there is nothing to compare it with yet. */
+    protected float pullRatio() {
+        return (float) live.pullRatio;
+    }
+
+    /** 0..1 from the catch to {@link #pullReady}. */
+    protected float pullProgress() {
+        return (float) Math.max(0, Math.min(1, live.sinceCatch / DriveSense.READ_S));
+    }
+
     private void stepStrokePhase(float dt) {
         if (dt <= 0) {
+            return;
+        }
+        if (meter != null) {
+            strokePhase = phaseFollower.step(live, dt);
             return;
         }
         double rate = status != null ? status.meter.paddleRate : 0;

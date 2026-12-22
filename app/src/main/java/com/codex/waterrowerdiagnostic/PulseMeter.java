@@ -69,7 +69,16 @@ final class PulseMeter {
         final double plateauRate;
         /** NaN until energy is available. */
         final double workJoules;
+        /**
+         * The whole stroke's power in the monitor's watts, the scale of every other watt on screen and
+         * of {@link RowerProfile}; NaN until a stroke or two has tied the paddle to it. Up to 3.36 this
+         * was {@link #measuredPowerW}: with a load-scale calibration saved that is another scale
+         * altogether (3.1 times the monitor's on this machine), so every stroke looked like five times
+         * typical to every game and pulling harder changed nothing.
+         */
         final double averagePowerW;
+        /** Work over time in absolute watts, from the load-scale test when there is one. CALIBRATE shows it. */
+        final double measuredPowerW;
         final double peakPowerW;
         /** NaN until the handle has been calibrated. */
         final double driveLengthM;
@@ -81,7 +90,7 @@ final class PulseMeter {
 
         Stroke(int index, double driveSeconds, double recoverySeconds, long drivePulses, long pulses,
                double peakRate, double plateauRate, double workJoules, double averagePowerW,
-               double peakPowerW, double driveLengthM, double peakForceN, float[] driveRates,
+               double measuredPowerW, double peakPowerW, double driveLengthM, double peakForceN, float[] driveRates,
                float[] drivePower) {
             this.index = index;
             this.driveSeconds = driveSeconds;
@@ -92,6 +101,7 @@ final class PulseMeter {
             this.plateauRate = plateauRate;
             this.workJoules = workJoules;
             this.averagePowerW = averagePowerW;
+            this.measuredPowerW = measuredPowerW;
             this.peakPowerW = peakPowerW;
             this.driveLengthM = driveLengthM;
             this.peakForceN = peakForceN;
@@ -151,6 +161,30 @@ final class PulseMeter {
         }
     }
 
+    /**
+     * The paddle this instant, filled in place so a view can ask every frame without allocating.
+     * Straight from the 25 ms counts ({@link DriveSense}), not from the {@link Reading} that rides on
+     * a status: it is what makes a game move with the pull rather than after it (3.37).
+     */
+    static final class Live {
+        /** Someone is pulling. */
+        boolean driving;
+        /** Catches so far; goes up about 0.14 s after the handle is taken. */
+        int catches;
+        double sinceCatch;
+        /** This drive's strength has been read: true from {@link DriveSense#READ_S} after its catch. */
+        boolean judged;
+        /** The latest pull against the last few: 1 is the same, 0 when there was nothing to compare. */
+        double pullRatio;
+        double driveSeconds;
+        double recoverySeconds;
+        /**
+         * Boat speed off the paddle, NaN when it should not be used: pulses per metre unknown, pulses
+         * stopped, or the next stroke well overdue - then the boat runs on by itself (Coast).
+         */
+        double speedMps = Double.NaN;
+    }
+
     /** Stored when nothing has been measured: an empty reading, so the UI never sees null. */
     static final Reading EMPTY = new Reading(0, Double.NaN, 0, 0, EnergySource.MONITOR_WATTS, 0,
             null, 0, 0, 0, false, 0, 0, new float[TRACE_BINS]);
@@ -201,6 +235,10 @@ final class PulseMeter {
     private int strokeBins;
     private boolean inStroke;
     private boolean driving;
+    /** The smoothed rate has turned upward in this drive, and how many bins it has had to do so. */
+    private boolean risen;
+    private int unrisenBins;
+    private static final int MAX_UNRISEN_BINS = 5;
     private int driveEndBin = -1;
     /** First bin the coast fit may use: after the fall was confirmed, not merely after the peak. */
     private int coastFitStart;
@@ -213,6 +251,37 @@ final class PulseMeter {
     private double strokeStartRate;
     private int strokeCount;
     private Stroke lastStroke;
+
+    /** The quick eye on the paddle: catches, the pull, and speed without lag. */
+    private final DriveSense sense = new DriveSense();
+    private double dragCached;
+    /**
+     * How much of the measured drag {@link #sense} is told, 0.3..1. Told more drag than the water has,
+     * it takes an ordinary coast for a pull; those catches cut recoveries short, and then the true drag
+     * can never be measured. So every catch that proves false lowers this, and good strokes win it back.
+     */
+    private double dragTrust = 1;
+    /**
+     * A pull's first 0.3 s against the whole stroke's power, learned slowly, and the power of
+     * the last few strokes, weighted as the games weigh them. Together they turn the early work into
+     * "this much harder than the last few".
+     */
+    private double pullGain;
+    private int pullGains;
+    private double strokeLevel;
+    /** The monitor's watts per unit of paddle power, learned over the strokes taken at speed. */
+    private double monitorScale;
+    private int monitorScales;
+    /** 0.3 s of integer counts is a noisy witness: this power shrinks it to what it can foretell. */
+    static final double PULL_TRUST = 0.6;
+    /**
+     * The last {@link #PULSE_LOG} packets, a byte each: the count, plus 0x40 while a drive is on and
+     * 0x80 where a catch was called. Sent to the laptop once a session so the detector can be replayed
+     * against real rowing; nothing on the tablet reads it.
+     */
+    static final int PULSE_LOG = 4800;
+    private final byte[] pulseLog = new byte[PULSE_LOG];
+    private long pulseLogged;
 
     /* ------------------------------------------------------------------ input */
 
@@ -232,9 +301,55 @@ final class PulseMeter {
         int n = Math.max(0, count);
         totalPulses += n;
         binSum += n;
+        boolean caught = sense.onPacket(n, atMs, dragCached * dragTrust);
+        pulseLog[(int) (pulseLogged++ % PULSE_LOG)] =
+                (byte) (Math.min(n, 0x3F) | (sense.driving() ? 0x40 : 0) | (caught ? 0x80 : 0));
         if (++binPackets == PACKETS_PER_BIN) {
             closeBin();
         }
+        if (caught && !driving) {
+            // The bins would confirm this rise two or three of themselves later; start the stroke now,
+            // so the one before it is finished and counted while the rower is still at the catch.
+            startStroke(smooth);
+        }
+    }
+
+    /** The paddle right now. Called every frame from the UI thread. */
+    synchronized void live(Live out, long nowMs) {
+        out.driving = sense.driving();
+        out.catches = sense.catches();
+        out.sinceCatch = sense.sinceCatch(nowMs);
+        out.judged = sense.judged();
+        out.pullRatio = pullGain > 0 && strokeLevel > 0
+                ? Math.pow(sense.pull() / (pullGain * strokeLevel), PULL_TRUST) : 0;
+        out.driveSeconds = sense.driveSeconds();
+        out.recoverySeconds = sense.recoverySeconds();
+        long heard = sense.lastPacketMs();
+        boolean fresh = heard > 0 && nowMs - heard < LIVE_FRESH_MS;
+        boolean due = out.sinceCatch < 1.5 * (out.driveSeconds + out.recoverySeconds);
+        if (!fresh) {
+            out.driving = false;
+        }
+        out.speedMps = fresh && due && pulsesPerMetre > 0 ? sense.rate() / pulsesPerMetre : Double.NaN;
+    }
+
+    /** Pulses arrive every 25 ms; this long without one and the paddle's speed is no longer known. */
+    static final long LIVE_FRESH_MS = 250;
+
+    /** Mean seconds from a catch to the app knowing, by the detector's own estimate. */
+    synchronized double meanCatchDelay() {
+        return sense.meanCatchDelay();
+    }
+
+    /** {@link #pulseLog} oldest first, two hex digits a packet. */
+    synchronized String pulseLogHex() {
+        int n = (int) Math.min(pulseLogged, PULSE_LOG);
+        StringBuilder out = new StringBuilder(n * 2);
+        for (long i = pulseLogged - n; i < pulseLogged; i++) {
+            int b = pulseLog[(int) (i % PULSE_LOG)] & 0xFF;
+            out.append(Character.forDigit(b >> 4, 16)).append(Character.forDigit(b & 15, 16));
+        }
+        return out.toString();
     }
 
     /** The monitor's distance register, in metres. Used only to learn pulses per metre. */
@@ -268,6 +383,7 @@ final class PulseMeter {
     /** Drag-to-inertia ratio saved from an earlier session, used until live coasts replace it. */
     synchronized void setDragSeed(double c) {
         dragSeed = c > 0 ? c : 0;
+        dragCached = dragPerInertia();
     }
 
     /** Inertia from the load-scale test. 0 goes back to matching the monitor. */
@@ -430,6 +546,27 @@ final class PulseMeter {
         double s = smooth;
         if (driving) {
             addStrokeBin();
+            if (!risen) {
+                // Called at the catch, the 300 ms average is still falling out of the recovery. Until
+                // it turns, that fall is the old stroke's, and must not end the new one.
+                if (s <= prevSmooth) {
+                    peak = s;
+                    lastNearPeakBin = strokeBins - 1;
+                    if (++unrisenBins > MAX_UNRISEN_BINS) {
+                        // It never turned: no pull there. The stroke before it is already counted, so
+                        // dropping this one leaves the count right.
+                        dragTrust = Math.max(0.3, dragTrust * 0.8);
+                        driving = false;
+                        inStroke = false;
+                        strokeBins = 0;
+                        trough = s;
+                        risingBins = 0;
+                    }
+                    return;
+                }
+                risen = true;
+                dragTrust = Math.min(1, dragTrust * 1.01);
+            }
             if (s > peak) {
                 peak = s;
             }
@@ -456,29 +593,34 @@ final class PulseMeter {
         risingBins = s > prevSmooth ? risingBins + 1 : 0;
         boolean driveStarts = risingBins >= 2 && s >= MIN_ROWING_RATE && s > trough * 1.08 + 6;
         if (driveStarts) {
-            if (inStroke) {
-                // The smoothed rise is only confirmed a few bins into the new drive. Everything from
-                // the raw low point on belongs to the new stroke: left in the old recovery, those
-                // accelerating bins made the coast look slower than drag (c came out 10-15% low).
-                int earliest = Math.max(driveEndBin + 1, strokeBins - 8);
-                int low = strokeBins - 1;
-                for (int i = strokeBins - 1; i >= earliest; i--) {
-                    if (strokeRates[i] <= strokeRates[low]) {
-                        low = i;
-                    }
-                }
-                double[] carried = java.util.Arrays.copyOfRange(strokeRates, low, strokeBins);
-                double[] carriedSmooth = java.util.Arrays.copyOfRange(strokeSmooth, low, strokeBins);
-                finishStroke(low);
-                beginStroke(carried, carriedSmooth);
-            } else {
-                beginStroke(new double[]{rate}, new double[]{s});
-            }
+            startStroke(s);
             return;
         }
         if (inStroke && strokeBins >= MAX_STROKE_BINS) {
             // A long coast after the last stroke: close it and wait for the next drive.
             finishStroke(strokeBins);
+        }
+    }
+
+    /** A drive has begun: close the stroke before it, if there was one, and open the new one. */
+    private void startStroke(double s) {
+        if (inStroke && strokeBins > 0) {
+            // A rise is only confirmed some way into the new drive. Everything from the raw low point
+            // on belongs to the new stroke: left in the old recovery, those accelerating bins made
+            // the coast look slower than drag (c came out 10-15% low).
+            int earliest = Math.max(driveEndBin + 1, strokeBins - 8);
+            int low = strokeBins - 1;
+            for (int i = strokeBins - 1; i >= earliest; i--) {
+                if (strokeRates[i] <= strokeRates[low]) {
+                    low = i;
+                }
+            }
+            double[] carried = java.util.Arrays.copyOfRange(strokeRates, low, strokeBins);
+            double[] carriedSmooth = java.util.Arrays.copyOfRange(strokeSmooth, low, strokeBins);
+            finishStroke(low);
+            beginStroke(carried, carriedSmooth);
+        } else {
+            beginStroke(new double[]{rate}, new double[]{s});
         }
     }
 
@@ -500,6 +642,8 @@ final class PulseMeter {
             strokeBins++;
         }
         lastNearPeakBin = strokeBins - 1;
+        risen = strokeBins >= 2 && strokeSmooth[strokeBins - 1] > strokeSmooth[strokeBins - 2];
+        unrisenBins = 0;
     }
 
     private void addStrokeBin() {
@@ -511,6 +655,7 @@ final class PulseMeter {
     }
 
     private void stopped() {
+        sense.stopped();
         if (inStroke) {
             finishStroke(strokeBins);
         }
@@ -675,20 +820,48 @@ final class PulseMeter {
 
         double work = Double.NaN;
         double avgPower = Double.NaN;
-        if (energy) {
+        double monitorPower = Double.NaN;
+        double early = sense.takePull();
+        if (c > 0) {
             double w3 = 0;
             for (int i = 0; i < bins; i++) {
                 double w = strokeRates[i];
                 w3 += w * w * w * BIN_S;
             }
             double endRate = strokeRates[bins - 1];
-            work = Math.max(0, inertia * (c * w3 + 0.5 * (endRate * endRate - strokeStartRate * strokeStartRate)));
-            avgPower = work / (bins * BIN_S);
+            double workPerInertia = Math.max(0,
+                    c * w3 + 0.5 * (endRate * endRate - strokeStartRate * strokeStartRate));
+            // The last stroke before a rest runs on until the paddle is slow. Averaged over all of that
+            // it read 0.4 of what was pulled, and the first strokes back were judged against it (3.37):
+            // a stroke is never charged for more than half as long again as this rower's own.
+            double seconds = Math.min(bins * BIN_S, 1.5 * (sense.driveSeconds() + sense.recoverySeconds()));
+            double perSecond = workPerInertia / seconds;
+            if (energy) {
+                work = inertia * workPerInertia;
+                avgPower = work / seconds;
+            }
+            if (perSecond > 1) {
+                if (watts > 10 && strokeStartRate > 0.4 * peakRate) {
+                    monitorScales++;
+                    monitorScale += (watts / perSecond - monitorScale) * Math.max(0.08, 1.0 / monitorScales);
+                }
+                if (monitorScale > 0) {
+                    monitorPower = perSecond * monitorScale;
+                }
+                strokeLevel = strokeLevel > 0 ? strokeLevel * 0.35 + perSecond * 0.65 : perSecond;
+                if (early > 0 && strokeStartRate > 0.4 * peakRate) {
+                    // Only from strokes taken at speed: a pull from a still paddle spends its first
+                    // 0.3 s spinning it up, and one of those in here skewed the next dozen shots.
+                    double gain = early / perSecond;
+                    pullGains++;
+                    pullGain += (gain - pullGain) * Math.max(0.15, 1.0 / pullGains);
+                }
+            }
         }
 
         strokeCount++;
         lastStroke = new Stroke(strokeCount, driveBins * BIN_S, recoveryBins * BIN_S, drivePulses,
-                pulses, peakRate, plateauRate, work, avgPower, energy ? peakPower : Double.NaN,
+                pulses, peakRate, plateauRate, work, monitorPower, avgPower, energy ? peakPower : Double.NaN,
                 h > 0 ? drivePulses * h : Double.NaN, energy && h > 0 ? peakForce : Double.NaN,
                 driveRates, drivePower);
         strokeBins = 0;
@@ -748,6 +921,7 @@ final class PulseMeter {
             if (fitCount < FIT_RING) {
                 fitCount++;
             }
+            dragCached = dragPerInertia();
         }
     }
 }

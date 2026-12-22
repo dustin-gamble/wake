@@ -13,6 +13,7 @@ public class RowerProfileTest {
         adaptsGraduallyNotWildly();
         roundTripsThroughItsStoredForm();
         interpolatesBetweenLowTypicalHigh();
+        truesUpAgainstTheRowersOwnRows();
         if (failures > 0) {
             System.out.println("\n" + failures + " check(s) FAILED");
             System.exit(1);
@@ -100,6 +101,19 @@ public class RowerProfileTest {
         check("decodes what it encoded", q.decode(p.encode()), true);
         check("same typical watts after a round trip", Math.abs(q.typicalWatts() - p.typicalWatts()) < 0.1, true);
         check("rejects garbage", new RowerProfile().decode("nonsense"), false);
+    }
+
+    private static void truesUpAgainstTheRowersOwnRows() {
+        RowerProfile p = new RowerProfile();
+        p.decode("1;48.4,59.0,74.0;3.340,3.507,3.667;25.47,26.53,27.54;156.4");   // the tablet's, 2026-12-17
+        double[] w = {108.6, 107.1, 97.2, 105.1, 102.8, 65.2};
+        double[] m = {20.1, 10.1, 10.2, 10.1, 15.2, 10.7};
+        check("a stuck profile is corrected", p.trueUp(w, m), true);
+        System.out.printf("   59 W typical became %.0f / %.0f / %.0f%n", p.lowWatts(), p.typicalWatts(), p.highWatts());
+        check("to what the rows say", p.typicalWatts() > 100 && p.typicalWatts() < 110, true);
+        check("in order", p.lowWatts() < p.typicalWatts() && p.typicalWatts() < p.highWatts(), true);
+        check("and then left alone", p.trueUp(w, m), false);
+        check("two rows are not enough to overrule it", new RowerProfile().trueUp(new double[]{50, 50}, new double[]{30, 30}), false);
     }
 
     private static void interpolatesBetweenLowTypicalHigh() {

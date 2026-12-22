@@ -252,7 +252,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.36.4-debug
+3.37.0-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1243,6 +1243,77 @@ with `getPackageArchiveInfo` (this package, the advertised code) and handed to `
   emulator's WAKE with `-d "ergattarowdiag://connect?server=http://10.0.2.2:PORT"`. Point it back
   at the real dashboard afterwards (the URL is saved).
 
+## The screen answers the pull, not the average (3.37.0)
+
+The rower: "improve responsiveness of the row". Everything on screen ran off a 300 ms average of the
+paddle and a stroke phase read from its slope. Measured in a simulated paddle with the shape of a real
+stroke at 25 spm, 3.36 then 3.37: a pull was noticed after 437 -> 139 ms, a figure on screen was half
+way through its move at 746 -> 439 ms, a gun fired at 787 -> 308 ms, the boat's speed ran 250 -> 50 ms
+behind the paddle. On the emulator shots leave a median 300-330 ms after the catch.
+
+- **`DriveSense`** (pure Java, `DriveSenseTest`) reads every 25 ms `Pxx` packet. It predicts what a
+  coasting paddle would send next; when the packets run `CATCH_PULSES` (1.65) ahead of that, it is a
+  catch. It also gives the live speed, the finish, and `pull()`: the work done in the first `READ_S`
+  (0.30 s) of the drive.
+- **`StrokePhase`** turns that into 0..1 over this rower's own learned drive and recovery times.
+  `strokePhase()` is unchanged for callers.
+- **`PulseMeter.live(Live, now)`** is read every frame by `GameView` and `GaugeDrive` (not once per
+  status). It goes stale after 250 ms without a packet or when a stroke is 1.5x overdue, and then the
+  coast model takes over, so the decay rule holds.
+- In a game: `livePaddle()`, `pulling()`, `pullReady()` (true once the pull has been judged - fire
+  here), `pullRatio()` (this pull against the last few), `pullProgress()`. STARSHIP, SPACE and FIRE
+  BRIGADE fire on `pullReady()`. `READ_S` is the trade: earlier fires sooner but reads strength worse.
+- **A catch that was not one** (never followed by a rise) is dropped uncounted and lowers `dragTrust`.
+- **To check it:** local builds log `WAKE-STROKE ... since catch N` and `WAKE-SHOT` (all three shooters).
+  `game-perf` carries `catchDelayMs`. A session of 20+ strokes ends with a forced **`pulse-trace`**
+  event: the last two minutes of raw pulse counts, to the laptop only, never from the demo rower. It is
+  there because every number above came from a simulated paddle: **tune `DriveSense` on those traces.**
+- Known weak spots: the first stroke of a change of effort is judged mostly on the ones before it (demo
+  surge 1.7x read 1.23, 0.91, 1.53...), and the first 2-3 strokes after a full stop read ~0.7.
+
+- **A fallback that fires on the stroke count must check `!pulling()`.** A stroke is now heard before its
+  own shot, so "nothing fired lately, use the count" fired a second one: STARSHIP, SPACE and FIRE BRIGADE
+  double-shot the first stroke after any rest over 8 s. **DUNGEON had been swinging twice on most strokes
+  since 3.29** (its limit was 1.8 s, less than a stroke at 25 spm); one swing is what its monsters and
+  its 14,000 HP boss were sized for. DUNGEON also hit with the *previous* stroke's power until now.
+- **Do not time anything while the Mac is busy.** With another session rendering (load 80-200) strokes
+  read 0.6-1.2 s late and shots went missing. Check `sysctl -n vm.loadavg` first (under ~20 is fine)
+  and run a control game beside every comparison.
+
+### Two wrong scales that hid effort from every game
+
+- **Stroke power was in the wrong watts.** `Stroke.averagePowerW` used the load-scale calibration. On
+  this tablet that reads 3.1x the monitor (338 W against 108.6 W on 2026-12-13, with a pace that implies
+  ~135 W), so every stroke looked enormous and pulling harder changed nothing. It is now in the
+  **monitor's watts**, the scale of the profile and every other figure; the calibrated one is
+  `measuredPowerW`, shown only in CALIBRATE. **`workJoules`, and so KCAL, WORK and the gist's `workKJ`
+  and `kcalEstimate`, still use the calibration** and are probably 2.5-3x too high until the rower
+  repeats or clears the force step. That is their calibration: do not clear it for them.
+- **The saved profile was stuck at 59 W typical** for someone who rows at 105 (it was 41.5 on
+  2026-12-05; how it got there is not known), and it moves a few percent a session.
+  `RowerProfile.trueUp` compares it with the last six logged rows at load and rescales it when it is
+  more than 30% out (59 -> 86/105/132). Together these make the games harder than they were in 3.36:
+  a normal stroke is now 1.0, not capped at the top.
+
+### The 3.37 redraws: SPACE, and STARSHIP chapter 5
+
+Looks only; both gameplay paths were checked unchanged (`space/game.js` byte-identical; chapter 5 replayed
+old against new, 1,278 values equal).
+
+- **SPACE:** new raiders, gunship and fighter with baked occlusion, a filament nebula, a flat banded ring,
+  cratered rocks kept out of the target zone, kills that break into charred, glowing pieces. **The full
+  texture bake runs in two Web Workers** (Blob URL, main thread as fallback): 0 ms on the main thread
+  against 16.6 s on the emulator. `perf` says `bakeby=worker|main`. Tablet unverified. Cut first:
+  `buildRocks`, kill smoke and fireballs (13 / 22), damage smoke, second shock ring, hull chunks 40 -> 20,
+  `SKY_FULL` 512 -> 256.
+- **Judge hulls at scale 0.5, upscaled.** At full size the first plating looked fine; at the size the
+  tablet draws it was pixel camouflage. Big plates, little contrast, dark seams, nothing under ~3 px.
+- **STARSHIP chapter 5 (`StarshipWormhole`):** a tunnel of streaming plasma in place of the hoops, drawn as
+  bitmap meshes and sprites, baked on a background thread. Paths per frame 37 -> 15, round-cap lines
+  167 -> 4, but fill 2.0 -> 2.8 screens (5.4 at worst, as the iris passes). Emulator total p50 36 -> 32 ms
+  with ZOMBIE RUN level at 57. On the tablet watch `swap90`. Cut first: shock fronts 5 -> 2, ribbons
+  10 -> 5, second far-end sprite, engine glows, ship light overlay, iris crust, wall rows 20 -> 14.
+
 ## SPACE: a real-3D dogfight on trial (3.36.0)
 
 The rower saw a coworker's three.js space dogfight (detailed AI-generated GLB ships, ~58 MB of
@@ -2136,7 +2207,7 @@ the HELP tour and on the GitHub page; it is not a bug to fix.
 
 Tests now: `PulseMeterTest`, `RowerProfileTest`, `ProgressTest`, `S4ProtocolTest`,
 `BoatSpeedModelTest` - compile `S4Protocol`, `PulseMeter`, `Coast`, `BoatSpeedModel`,
-`RowerProfile` and `Progress` together with `tools/prototest/.../*.java`.
+`DriveSense`, `RowerProfile` and `Progress` together with `tools/prototest/.../*.java`.
 
 ## ZONE ROW (3.12.0)
 

@@ -356,7 +356,7 @@ final class CalibrateGame extends GameView {
         float col = (right - x) / 3f;
         PulseMeter.Stroke s = reading.lastStroke;
         int monitorWatts = status == null ? 0 : status.watts;
-        big(c, s != null && !Double.isNaN(s.averagePowerW) ? String.valueOf(Math.round(s.averagePowerW)) : "--",
+        big(c, s != null && !Double.isNaN(s.measuredPowerW) ? String.valueOf(Math.round(s.measuredPowerW)) : "--",
                 "MEASURED WATTS (LAST STROKE)", x, y);
         big(c, monitorWatts > 0 ? String.valueOf(monitorWatts) : "--", "MONITOR WATTS", x + col, y);
         big(c, s != null && !Double.isNaN(s.workJoules) ? String.valueOf(Math.round(s.workJoules)) : "--",
@@ -370,8 +370,8 @@ final class CalibrateGame extends GameView {
         y += dp(96f);
         big(c, String.valueOf(Math.round(reading.workJoules / 1000.0)) + " kJ", "WORK SINCE WAKE OPENED", x, y);
         big(c, String.valueOf(Math.round(reading.kcal())), "KCAL  (25% MUSCLE EFFICIENCY)", x + col, y);
-        big(c, s != null && !Double.isNaN(s.averagePowerW)
-                        ? String.valueOf(Math.round(PulseMeter.kcalForWork(s.averagePowerW * 3600))) : "--",
+        big(c, s != null && !Double.isNaN(s.measuredPowerW)
+                        ? String.valueOf(Math.round(PulseMeter.kcalForWork(s.measuredPowerW * 3600))) : "--",
                 "KCAL / HOUR AT THIS POWER", x + 2 * col, y);
         y += dp(70f);
         wrap(c, "Calories are food energy: mechanical work divided by 25%, the typical efficiency of"
