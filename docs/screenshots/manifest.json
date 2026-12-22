@@ -20,20 +20,12 @@
     "caption": "Zone Row - the piece as one instrument"
   },
   {
-    "file": "coast-flight-the-california-coast-on-a-real-globe.png",
-    "caption": "Coast Flight - the California coast on a real globe"
-  },
-  {
     "file": "wave-rider-hold-the-pocket-not-the-throttle.png",
     "caption": "Wave Rider - hold the pocket, not the throttle"
   },
   {
     "file": "rocket-launch-hold-the-power-or-you-never-leave-the-pad.png",
     "caption": "Rocket Launch - hold the power or you never leave the pad"
-  },
-  {
-    "file": "canyon-fly-the-rings-at-the-speed-they-ask-for.png",
-    "caption": "Canyon - fly the rings at the speed they ask for"
   },
   {
     "file": "canyon-drive-the-same-canyon-at-ground-level.png",
@@ -84,15 +76,23 @@
     "caption": "Row Runner - rowing sets the pace, the runner jumps itself"
   },
   {
-    "file": "river-explorer-a-river-that-forks-where-you-steer.png",
-    "caption": "River Explorer - a river that forks where you steer"
-  },
-  {
     "file": "skyline-every-strong-stroke-drops-another-floor.png",
     "caption": "Skyline - every strong stroke drops another floor"
   },
   {
     "file": "stroke-coach-the-shape-of-your-drive-scored.png",
     "caption": "Stroke Coach - the shape of your drive, scored"
+  },
+  {
+    "file": "canyon-fly-the-rings-at-the-speed-they-ask-for.png",
+    "caption": "Canyon - fly the rings at the speed they ask for"
+  },
+  {
+    "file": "river-explorer-a-river-that-forks-where-you-steer.png",
+    "caption": "River Explorer - a river that forks where you steer"
+  },
+  {
+    "file": "coast-flight-your-strokes-beat-the-wings.png",
+    "caption": "Coast Flight - your strokes beat the wings"
   }
 ]

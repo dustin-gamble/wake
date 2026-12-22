@@ -539,7 +539,9 @@ var R3 = (function () {
       ['uVP', 'uOff', 'uSunCol', 'uSky', 'uGnd', 'uGlow', 'uAlpha', 'uZen'].concat(FOG_U));
     progs.fx = program(FX_VS, FX_FS, ['aPos', 'aUV', 'aCol'], ['uVP', 'uTex'].concat(FOG_U));
     R3.tex = { atlas: atlasTexture() };
-    SkySea.init(gl);
+    if (typeof SkySea !== 'undefined') {       // CANYON and RIVER borrow this file without the coast (3.39)
+      SkySea.init(gl);
+    }
     gl.clearColor(0.7, 0.8, 0.9, 1);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);

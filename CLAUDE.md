@@ -184,6 +184,39 @@ detail to the scenery." Rules (`game.js`) and everything they read (`heightAt`, 
 - **A uniform shared by a vertex and a fragment shader must have the same precision in both**, or the program does
   not link. The fog code declares `uSun` highp in the vertex shader; a fragment shader needs its own name.
 
+### 3.39: CANYON (FLY) and RIVER get the same treatment
+
+The rower, on COAST FLIGHT: "looks awesome.. can you do that to a couple of the other games". Both are real 3D now,
+rules unchanged. DRIVE is as it was. All art is generated (`tools/scene/canyon/`, `tools/scene/river/`).
+
+- **How they are built.** The game's Java still steps the rules, takes the taps and draws the panels. `ScenePage` (one per
+  game, opened in `onStart`/`onResume`, closed in `onStop`) stacks a WebGL page over the GameView and a clear Java view
+  for the panels over that; neither takes touches. Java sends state ~20 times a second plus ordered events
+  (`page.event`); the page smooths with `Follow`. Pages: `assets/canyon/`, `assets/river/`, on `assets/stage/stage.js` and
+  COAST FLIGHT's `gl.js` and `picture.js`. The page is destroyed about 3 s after leaving.
+- **The old flat drawing is still there and is the fallback**: page not ready, script error, lost GPU context or a
+  WebView that will not start. Force it with `WakeNative.fail('test')` in DevTools. Change a panel and check both.
+- **Forced `scene` events** (`scene` canyon or river; `stage` engine, ready, quality, perf, gave-up). **Neither has run on the
+  tablet. Read `perf` first** (p50, level, draws, tris): over ~33 ms at the lowest level, use the lists below.
+- **`tools/scene/` rows the real Java on the Mac in seconds** and plays the recording into the page: README there.
+  `tools/scene/same.sh CANYON|RIVER OLD_JAVA_DIR --secs 300 --watts 140 ...` rows old and new sources and
+  compares every field. Run it on any change to either game. Its first version only put the finger down;
+  RIVER acts on the lift, so its taps were never tested until that was fixed.
+- **RIVER's arrival card had never opened, in any version.** `arriveAtDestination` set `expArrived`, then `newExpedition`
+  cleared it on the same frame, so CRUISE HOME / PRESS ON could not be chosen. Fixed: the one rule change here.
+- CANYON's boost button is bigger (262 x 66). Missed rings are drawn for the first time (broken and red).
+- **SHUFFLE asks the game where its overlays may go** (`GameView.shuffleSpots()`): the wildcard card sat on CANYON's
+  hearts and the boss bar on its score. A game with panels along the top should answer.
+- **Home cards are cut from the bench, not the preview clip**, whose panels fill a card that small: `play.mjs ... raw.mp4 "41:8"`,
+  crop to about 8:5, then `IN=<folder> FRAMES=19 MAXKB=110 tools/make-flipbooks.sh river canyon`.
+- Costs, Mac bench: CANYON up to 45 draws, 90k triangles (no room left at the second fork); RIVER up to 50 draws at a fork
+  by night, 48k triangles. `play.mjs` prints RIVER's draws doubled.
+- **Cut first, CANYON:** the 80,000 in `thrift` (`canyon.js`), `VEG_NEAR` 420 -> 250, `VEG_FAR` 1100 -> 700, `NEAR_LOD` 270 -> 190, ripple
+  light under roofs (`uCau`), `PN` 260 -> 140, `VEG_N` 540 -> 350, `AHEAD` 8 -> 6, `STARS`, `AIR`, geese and lamps.
+- **Cut first, RIVER:** mirror 512 -> 384 (`water.js`), `drawPlants` 660 -> 450, `Bank.BLOCKS` 1100 -> 800, `far` in `places.js`
+  580 -> 400, white water range 390 -> 250, `NP` 230 -> 120, `planClouds`, weir mist and spray, fork lanterns.
+- Known weak spots: RIVER by night is dark, kayaks are tiny past 40 m, and tree edges step at level 1.
+
 ### A covered GameView must not ask for redraws (3.38)
 
 COAST FLIGHT and SPACE put a WebView over a GameView whose frame loop feeds the page. That loop called
@@ -322,7 +355,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.38.1-debug
+3.39.0-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -1080,9 +1113,7 @@ in a gallery that cannot be opened. So the app photographs itself:
   gallery in `docs/index.html` and `README.md` (hidden while empty). Look at every image first -
   the gauges banner and the drawer can show a LAN address. The server now rejects non-PNG bodies.
 - The PNG is POSTed to `/api/screenshot` and lands in `server/data/screenshots/<screen>-<time>.png`.
-- It draws the *view hierarchy*, so every canvas screen comes out exactly as seen. **Coast Flight
-  will come out blank** - it is WebGL on a GPU surface, outside the view draw pass. Use the
-  hardware screenshot for that one.
+- Since 3.39 it copies what is on the glass (PixelCopy), so the WebGL games come out too. Before that they were blank.
 - **Never automatic.** There is no timer and no capture on entering a screen; it fires only on a
   deliberate long-press or button, one image per action.
 - **Compiled out of the published build** via `BuildConfig.SCREENSHOT_UPLOAD`: the trigger bodies

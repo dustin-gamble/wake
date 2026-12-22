@@ -288,9 +288,7 @@ final class RiverExplorerGame extends GameView {
     private final Txt txRapTitle = new Txt();
     private final Txt txRapHold = new Txt();
     private final Txt txRapRate = new Txt();
-    private final Txt txRapHits = new Txt();
     private final Txt txArrTitle = new Txt();
-    private final Txt txArrLine = new Txt();
     private final Txt txArrCruise = new Txt();
     private final Txt txArrNext = new Txt();
     private final Txt txForkHead = new Txt();
@@ -311,6 +309,8 @@ final class RiverExplorerGame extends GameView {
         int colour;
     }
 
+    /** The river itself: a 3D page under the panels ({@code assets/river/}), or, failing that, {@link #drawFlat}. */
+    private final ScenePage page = new ScenePage(getContext(), "river", "RIVER EXPLORER", "river/river.html", this, this::drawOverlay);
     private final PersonalBests bests;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -512,10 +512,8 @@ final class RiverExplorerGame extends GameView {
     private double hudTextAt = -1;
     private String hudReach = "";
     private String hudStats = "";
-    private String hudSky = "";
     private String expTitle = "";
     private String expLine = "";
-    private String expFoot = "";
     private String albumLabel = "ALBUM";
     private float mapBtnL;
     private float mapBtnT;
@@ -719,11 +717,38 @@ final class RiverExplorerGame extends GameView {
         for (Traffic t : traffic) {
             t.active = false;
         }
+        sceneIdx = -1;
+        page.open();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        page.open();
     }
 
     @Override
     protected void onStop() {
         save();
+        page.close();
+    }
+
+    @Override
+    android.view.View pageView() {
+        return page;
+    }
+
+    /** The card under ALBUM; the boss between the fork's card and the map. */
+    @Override
+    float[] shuffleSpots() {
+        return page.covers() ? SHUFFLE_SPOTS : null;
+    }
+
+    private static final float[] SHUFFLE_SPOTS = {8f, 168f, 429f, 240f};
+
+    @Override
+    protected boolean coveredByPage() {
+        return page.covers();
     }
 
     /*
@@ -848,6 +873,7 @@ final class RiverExplorerGame extends GameView {
 
     private void arriveAtDestination() {
         expArrived = true;
+        page.event("arrive", expKind);
         arrivedAt = sessionSeconds;
         arrivedTarget = expTarget;
         arrivedKind = expKind;
@@ -861,6 +887,9 @@ final class RiverExplorerGame extends GameView {
         cruiseHome = expStart;
         // The next one is set at once, from here, so the progress bar never goes blank.
         newExpedition();
+        // It clears the flag for the one it sets up. Until 3.39 that also closed this arrival's card on the
+        // frame it opened, so nobody could ever choose to cruise home.
+        expArrived = true;
     }
 
     private void beginCruise() {
@@ -1148,7 +1177,11 @@ final class RiverExplorerGame extends GameView {
             } else if (distanceToFork() < 450f) {
                 pendingChoice = x < w / 2f ? 'L' : 'R';
             }
-            postInvalidateOnAnimation();
+            if (page.covers()) {
+                page.hudNow();
+            } else {
+                postInvalidateOnAnimation();
+            }
         }
         super.onTouchEvent(e);
         return true;
@@ -1260,6 +1293,7 @@ final class RiverExplorerGame extends GameView {
             saveAlbum();
             flyIn = card;
             flyInAt = sessionSeconds;
+            page.event("found", seg.landmark);
             fx.burst(getWidth() * 0.5f, getHeight() * 0.45f, 40, dp(220f), 1.0f, dp(3.5f), 0xFFF5C518, true);
         }
         if (sessionSeconds - lastSaveAt > 10) {
@@ -1350,11 +1384,6 @@ final class RiverExplorerGame extends GameView {
         light = baseLight * (1f - 0.18f * cloud - 0.08f * rain);
         litLevel = light;
         fogColour = blend(blend(skyBot, 0xFFB9C7B0, 0.4f * light), blend(0xFFC4CCD0, NIGHT_TINT, dark), mist * 0.6f);
-    }
-
-    private String lightName() {
-        String w = rain > 0.4f ? "RAIN" : mist > 0.45f ? "MIST" : cloud > 0.55f ? "OVERCAST" : "CLEAR";
-        return KF_NAME[dayPhase] + ", " + w;
     }
 
     /** A colour as the current light shows it: toward a blue-black as the day goes. */
@@ -1450,6 +1479,7 @@ final class RiverExplorerGame extends GameView {
             weirCharge = 0f;
             weirHeld = 0f;
             weirLift = 1.6f;
+            page.event("over");
             weirsThisSession++;
             bests.recordHighest("river.weirs", weirsThisSession);
             shake.kick(dp(14f));
@@ -1513,6 +1543,7 @@ final class RiverExplorerGame extends GameView {
                     dodgeStreak = 0;
                     hitFlash = 1f;
                     hitStall = 1.5f;
+                    page.event("hit", k);
                     shake.kick(dp(16f));
                     fx.burst(getWidth() * 0.5f, getHeight() * 0.72f, 30, dp(260f), 0.8f, dp(4f), 0xEEFFFFFF, true);
                     showToast("CRUNCH!  BACK TO " + rateLo + "-" + rateHi + " spm", BAD);
@@ -1520,6 +1551,7 @@ final class RiverExplorerGame extends GameView {
                     runCleared++;
                     dodgeStreak++;
                     bests.recordHighest("river.rapids", dodgeStreak);
+                    page.event("clear", k);
                     fx.burst(getWidth() * (rapSeg.rocks[k] < lateral ? 0.3f : 0.7f), getHeight() * 0.6f,
                             12, dp(140f), 0.5f, dp(3f), 0xCCBFE3FF, true);
                 }
@@ -1622,13 +1654,28 @@ final class RiverExplorerGame extends GameView {
         if (w == 0 || h == 0) {
             return;
         }
-        bRows = 0; // nothing left over from a frame that threw
+        stepRules(dt, w, h);
+        if (page.covers()) {
+            page.step();
+            if (page.feedDue()) {
+                page.feed(sceneState());
+            }
+            return;
+        }
+        drawFlat(c, dt, w, h);
+    }
+
+    /**
+     * Everything the river does in one frame, in the order it has always been done, with nothing
+     * drawn: it runs the same whether the 3D page or the old flat picture is on the screen.
+     */
+    private void stepRules(float dt, float w, float h) {
         prevAlong = along;
+        fx.mute = page.covers();
         advance(dt);
         fx.step(dt, dp(300f));
         shake.step(dt);
         updateSky(dt);
-        updateFogFilters();
         float speed = boat.value();
 
         // Curvature ahead, integrated to a centre-line offset relative to where the boat points.
@@ -1670,18 +1717,321 @@ final class RiverExplorerGame extends GameView {
             lateral += (0f - lateral) * Math.min(1f, dt);
         }
         lateral = Math.max(-HALF_WIDTH * 0.7f, Math.min(HALF_WIDTH * 0.7f, lateral));
-        float yaw = angles[25] * 0.6f;
+        // 3.26: the camera rides the stroke. Everything drawn is game logic's world seen through a
+        // camera that lunges on the drive and settles on the recovery; none of it feeds back into
+        // the game. In the flat picture the pitch, zoom and roll are canvas transforms rather than a
+        // moved horizon or focal length, so not one cached gradient has to be rebuilt as it pitches.
+        updateCamera(dt, speed, w, h, h * 0.40f, h * 0.9f);
+        settlePanels(w, h);
+    }
 
+    /**
+     * What drawing the panels used to settle along the way: where the buttons are for a tap, how much
+     * of the river is surveyed, when the postcard has landed. The panels are drawn a few times a second
+     * over the 3D page, so it cannot wait for them.
+     */
+    private void settlePanels(float w, float h) {
+        layMinimap(w, h);
+        albumBtnL = dp(8f);
+        albumBtnT = dp(PLATE_B + 8f);
+        albumBtnR = dp(192f);
+        albumBtnB = dp(PLATE_B + 54f);
+        if (distanceToFork() < 450f && hasSteering() && Math.abs(steering()) > 0.6f) {
+            pendingChoice = steering() < 0 ? 'L' : 'R';
+        }
+        if (dir < 0) {
+            turnBtnL = dp(204f);
+            turnBtnT = albumBtnT;
+            turnBtnR = plateRight(w);
+            turnBtnB = albumBtnB;
+        } else {
+            turnBtnR = -1f;
+        }
+        if (expArrived) {
+            float left = w / 2f - dp(ARR_W) / 2f;
+            float by = arrivalTop(h) + dp(94f);
+            float bh = dp(84f);
+            cruiseBtnL = left + dp(20f);
+            cruiseBtnT = by;
+            cruiseBtnR = w / 2f - dp(12f);
+            cruiseBtnB = by + bh;
+            pressBtnL = w / 2f + dp(12f);
+            pressBtnT = by;
+            pressBtnR = left + dp(ARR_W) - dp(20f);
+            pressBtnB = by + bh;
+        } else {
+            cruiseBtnR = -1f;
+            pressBtnR = -1f;
+        }
+        if (flyIn != null && ((float) (sessionSeconds - flyInAt) > 4.4f || albumOpen)) {
+            flyIn = null;
+        }
+        if (albumOpen) {
+            albumPage = Math.min(albumPage, Math.max(1, (album.size() + CARDS_PER_PAGE - 1) / CARDS_PER_PAGE) - 1);
+        }
+        boolean moving = flyIn != null || inRapids || weirBlocking || weirLift > 0f
+                || (expArrived && sessionSeconds - arrivedAt < 0.5);
+        page.hudEvery(moving ? 60 : 200);
+    }
+
+    /** The arrival panel rises into place over its first third of a second. */
+    private float arrivalTop(float h) {
+        float pop = Math.min(1f, (float) (sessionSeconds - arrivedAt) / 0.35f);
+        // Low, over the boat: the place you have rowed to stays in view above it.
+        return h - dp(ARR_H) - dp(12f) + (1f - pop) * dp(40f);
+    }
+
+    /*
+     * The panels are read from a rowing seat. Nothing on them is set smaller than SMALL (22 px on the tablet's
+     * 1896), and what did not fit at that size has gone rather than shrunk.
+     */
+    private static final float SMALL = 18f;
+    /** The foot of the plate top left, and the size of the arrival card, dp. */
+    private static final float PLATE_B = 106f;
+    private static final float ARR_W = 780f;
+    private static final float ARR_H = 194f;
+
+    private float plateRight(float w) {
+        return Math.min(w * 0.46f, dp(540f));
+    }
+
+    /* ---------- what the 3D page is told ---------- */
+
+    /** Stretches the page may need at once: three on our way, both arms of a fork, the arms we did not take. */
+    private static final int SCENE_SEGS = 12;
+    private final Seg[] sceneSeg = new Seg[SCENE_SEGS];
+    private final Seg[] sceneParent = new Seg[SCENE_SEGS];
+    private final int[] sceneTurn = new int[SCENE_SEGS];
+    private int sceneCount;
+    private int sceneNext;
+    private int sceneIdx = -1;
+    private int sceneDir;
+    private String sceneRoute;
+    private double sceneAlong;
+    private long sceneAt;
+    private float sceneRate;
+    private final StringBuilder sb = new StringBuilder(800);
+
+    /** What the page knows a stretch by: the same for the same river, every row. */
+    private static int idOf(Seg s) {
+        return (int) ((s.seed ^ (s.seed >>> 31)) & 0x7FFFFFFF);
+    }
+
+    private void addScene(String prefix, int index) {
+        if (index < 0 || sceneCount >= SCENE_SEGS) {
+            return;
+        }
+        Seg s = geom(prefix, index);
+        for (int i = 0; i < sceneCount; i++) {
+            if (sceneSeg[i] == s) {
+                return;
+            }
+        }
+        boolean first = index > 0 && index % SEGS_PER_FORK == 0;
+        String up = first ? prefix.substring(0, prefix.length() - 1) : prefix;
+        sceneSeg[sceneCount] = s;
+        sceneParent[sceneCount] = index > 0 ? geom(up, index - 1) : null;
+        sceneTurn[sceneCount] = !first ? 0 : prefix.charAt(prefix.length() - 1) == 'L' ? -1 : 1;
+        sceneCount++;
+    }
+
+    /** The stretches round the boat, nearest first: our own way, then both arms of every fork in sight. */
+    private void listScene(int idx) {
+        sceneCount = 0;
+        sceneNext = 0;
+        int last = (route.length() + 1) * SEGS_PER_FORK - 1;    // the last stretch before an open choice
+        addScene(prefixOf(idx), idx);
+        for (int step = 1; step <= 2; step++) {
+            for (int way = 1; way >= -1; way -= 2) {
+                if (way < 0 && step > 1 && dir > 0) {
+                    continue;       // two stretches back is out of sight
+                }
+                int i = idx + dir * way * step;
+                if (i < 0) {
+                    continue;
+                }
+                if (i <= last) {
+                    addScene(prefixOf(i), i);
+                    addOtherArm(i);
+                } else {
+                    addScene(route + 'L', i);
+                    addScene(route + 'R', i);
+                }
+            }
+        }
+        addOtherArm(idx);
+    }
+
+    /** At a fork already taken, the arm that was not. */
+    private void addOtherArm(int i) {
+        int f = i / SEGS_PER_FORK;
+        if (f < 1 || f > route.length() || i % SEGS_PER_FORK > 1) {
+            return;
+        }
+        addScene(route.substring(0, f - 1) + (route.charAt(f - 1) == 'L' ? 'R' : 'L'), i);
+    }
+
+    /** The route as rowed, which never guesses at an open fork. */
+    private String prefixOf(int index) {
+        return route.substring(0, Math.min(route.length(), index / SEGS_PER_FORK));
+    }
+
+    private StringBuilder num(String key, double v, int places) {
+        sb.append(",\"").append(key).append("\":");
+        return num(v, places);
+    }
+
+    /** A number with a fixed number of places and no garbage: this runs forty times a message. */
+    private StringBuilder num(double v, int places) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            return sb.append('0');
+        }
+        long scale = 1;
+        for (int i = 0; i < places; i++) {
+            scale *= 10;
+        }
+        long n = Math.round(Math.abs(v) * scale);
+        if (n == 0) {
+            return sb.append('0');
+        }
+        if (v < 0) {
+            sb.append('-');
+        }
+        sb.append(n / scale);
+        long part = n % scale;
+        if (part != 0) {
+            sb.append('.');
+            while (scale > 10 && part < scale / 10) {
+                sb.append('0');
+                scale /= 10;
+            }
+            while (part % 10 == 0) {
+                part /= 10;
+            }
+            sb.append(part);
+        }
+        return sb;
+    }
+
+    /**
+     * One message to the page, about twenty a second: where the boat is and how it moves, the light
+     * and weather, the other boats, the hazard in play, and the figures of ONE stretch of river. The
+     * stretches take turns, so a page that has just opened knows them all within half a second and
+     * nothing is lost if it missed one.
+     */
+    private CharSequence sceneState() {
+        long now = System.currentTimeMillis();
+        int idx = segIndex(along);
+        if (idx != sceneIdx || dir != sceneDir || route != sceneRoute) {
+            sceneIdx = idx;
+            sceneDir = dir;
+            sceneRoute = route;
+            listScene(idx);
+        }
+        double gap = (now - sceneAt) / 1000.0;
+        if (sceneAt > 0 && gap > 0.02 && gap < 0.5) {
+            sceneRate = (float) ((along - sceneAlong) / gap);
+        } else {
+            sceneRate = dir * boat.value() - current;
+        }
+        sceneAt = now;
+        sceneAlong = along;
+        sb.setLength(0);
+        sb.append("{\"d\":").append(dir);
+        num("a", along, 3);
+        num("v", sceneRate, 2);
+        num("u", boat.value(), 2);
+        num("w", current, 2);
+        num("l", lateral, 2);
+        num("c", camSurge, 3);
+        num("cv", camSurgeVel, 2);
+        num("b", bowLift, 3);
+        num("r", camRoll, 2);
+        num("o", camW > 0 ? (camPitch - bowLift * dp(22f)) / dp(1f) : 0, 2);
+        num("p", phaseNow, 3);
+        num("q", rising ? 1 : 0, 0);
+        num("f", bladeLift, 2);
+        num("s", bladeSquare, 2);
+        num("e", effort, 2);
+        num("m", dayMinute, 3);
+        num("k", cloud, 2);
+        num("n", rain, 2);
+        num("i", mist, 2);
+        num("t", season.index, 0);
+        num("go", started ? 1 : 0, 0);
+        num("on", idOf(segAt(idx)), 0);
+        num("nx", idOf(segAt(idx + dir)), 0);
+        if (hitFlash > 0f) {
+            num("h", hitFlash, 2);
+        }
+        if (rapSeg != null) {
+            num("ry", rhythm, 2);
+        }
+        if (weirSeg != null) {
+            sb.append(",\"W\":[");
+            num(weirCharge, 3).append(',');
+            num(weirLift, 2).append(',').append(weirBlocking ? 1 : 0).append(',').append(weirsDone.contains(weirKey) ? 1 : 0)
+                    .append(',').append(idOf(weirSeg)).append(']');
+        }
+        String sep = ",\"T\":[";
+        for (int i = 0; i < TRAFFIC; i++) {
+            Traffic t = traffic[i];
+            if (!t.active) {
+                continue;
+            }
+            int hull = 0;
+            while (hull < HULLS.length - 1 && HULLS[hull] != t.colour) {
+                hull++;
+            }
+            sb.append(sep).append('[').append(i).append(',').append(t.kind).append(',');
+            num(t.pos, 2).append(',');
+            num(dir * t.lane, 2).append(',');
+            num(t.speed, 2).append(',');
+            num(t.phase, 2).append(',').append(hull).append(',').append(t.passed ? 1 : 0).append(']');
+            sep = ",";
+        }
+        if (sep.length() == 1) {
+            sb.append(']');
+        }
+        if (dir > 0) {
+            double point = expArrived ? arrivedTarget : expTarget;
+            if (point - along < 1000 && point - along > -200) {
+                sb.append(",\"D\":[");
+                num(point, 1).append(',').append(expArrived ? arrivedKind : expKind).append(",\"")
+                        .append(expArrived ? arrivedName : expName).append("\"]");
+            }
+        }
+        if (sceneCount > 0) {
+            Seg g = sceneSeg[sceneNext];
+            Seg up = sceneParent[sceneNext];
+            num("z", sceneCount, 0);
+            sb.append(",\"g\":[").append(idOf(g)).append(',').append(up == null ? 0 : idOf(up)).append(',')
+                    .append(g.index).append(',').append(sceneTurn[sceneNext]).append(',');
+            num(g.curvA * 1e4, 4).append(',');
+            num(g.curvB * 1e4, 4).append(',').append(g.landmark).append(',');
+            num(g.landmarkAt, 1).append(',').append(g.landmarkLeft ? -1 : 1).append(',');
+            num(g.rapids ? g.rapidsAt : -1, 1).append(',');
+            num(g.weir ? g.weirAt : -1, 1).append(',').append(g.weir && weirsDone.contains(g.key()) ? 1 : 0);
+            for (int k = 0; g.rapids && k < ROCKS; k++) {
+                sb.append(',');
+                num(g.rocks[k], 2);
+            }
+            sb.append(']');
+            sceneNext = (sceneNext + 1) % sceneCount;
+        }
+        return sb.append('}');
+    }
+
+    /** The picture as it was before the 3D page, and still is if the page cannot run. */
+    private void drawFlat(Canvas c, float dt, float w, float h) {
+        bRows = 0; // nothing left over from a frame that threw
+        updateFogFilters();
+        float speed = boat.value();
+        float yaw = angles[25] * 0.6f;
         float horizon = h * 0.40f;
         float focal = h * 0.9f;
         // Heading of this stretch where it began: enough to slide the far hills as the river turns.
-        float worldHeading = near.h0;
-
-        // 3.26: the camera rides the stroke. Everything below is game logic's world seen through a
-        // camera that lunges on the drive and settles on the recovery; none of it feeds back into
-        // the game. The pitch, zoom and roll are canvas transforms rather than a moved horizon or
-        // focal length, so not one cached gradient has to be rebuilt while the boat pitches.
-        updateCamera(dt, speed, w, h, horizon, focal);
+        float worldHeading = segAt(segIndex(along)).h0;
         float ext = dp(48f);
         c.save();
         c.translate(0f, camPitch);
@@ -1765,18 +2115,33 @@ final class RiverExplorerGame extends GameView {
         }
         fx.draw(this, c);
         bFlush(c);
+        drawPanels(c, w, h);
+    }
+
+    /** The panels over the 3D page: the same ones, drawn on a clear view of their own. */
+    private void drawOverlay(Canvas c, float dt) {
+        float w = getWidth();
+        float h = getHeight();
+        if (w > 0 && h > 0) {
+            drawPanels(c, w, h);
+        }
+    }
+
+    private void drawPanels(Canvas c, float w, float h) {
+        if (albumOpen) {
+            drawAlbum(c, w, h);
+            return;
+        }
+        if (mapOpen) {
+            drawBigMap(c, w, h);
+            return;
+        }
         drawMinimap(c, w, h);
-        drawHud(c, w, h, speed, forkDist, choice);
-        drawExpeditionBar(c, w, h);
+        drawHud(c, w, h, boat.value(), distanceToFork(), choiceForNextFork());
         drawRapidsPanel(c, w);
         drawWeirPanel(c, w, h);
         drawArrivalPanel(c, w, h);
         drawFlyIn(c, w, h);
-        if (albumOpen) {
-            drawAlbum(c, w, h);
-        } else if (mapOpen) {
-            drawBigMap(c, w, h);
-        }
     }
 
     /* ---------- 3.26 motion: the camera, the stroke and what the blades leave behind ---------- */
@@ -1934,6 +2299,7 @@ final class RiverExplorerGame extends GameView {
     private void onCatch() {
         sinceCatch = 0f;
         churnClock = 0f;
+        page.event("catch", effort);
         camSurgeVel -= 0.45f * effort * (started ? 1f : 0f);
         int n = 8 + (int) (6 * Math.min(1f, effort));
         for (int k = 0; k < 2; k++) {
@@ -1953,6 +2319,7 @@ final class RiverExplorerGame extends GameView {
     private void onFinish() {
         sinceFinish = 0f;
         dripClock = 0f;
+        page.event("finish", effort);
         ringClock = 0f;
         for (int k = 0; k < 2; k++) {
             float side = k == 0 ? -1f : 1f;
@@ -4706,26 +5073,34 @@ final class RiverExplorerGame extends GameView {
         bFlush(c);
     }
 
-    private void drawMinimap(Canvas c, float w, float h) {
-        int mw = (int) Math.min(w * 0.24f, dp(300f));
-        int mh = (int) Math.min(h * 0.34f, dp(240f));
-        float left = w - mw - dp(12f);
-        float top = dp(12f);
-        mapBtnL = left;
-        mapBtnT = top;
-        mapBtnR = left + mw;
-        mapBtnB = top + mh + dp(18f);
+    /** Where the minimap goes, and the map itself brought up to date with what has been rowed. */
+    private void layMinimap(float w, float h) {
+        int mw = (int) Math.min(w * 0.24f, dp(280f));
+        int mh = (int) Math.min(h * 0.34f, dp(190f));
+        mapBtnL = w - mw - dp(12f);
+        mapBtnT = dp(12f);
+        mapBtnR = mapBtnL + mw;
+        mapBtnB = mapBtnT + mh + dp(34f);
         if (map == null || map.getWidth() != mw || map.getHeight() != mh || mapExploredCount != explored.size()) {
             if (!(map != null && map.getWidth() == mw && map.getHeight() == mh && addToMap(mh))) {
                 rebuildMap(mw, mh);
             }
             explorePct = surveyedPercent();
-            mapCaption = String.format(java.util.Locale.US, "TAP MAP  ·  %.0f%% surveyed  ·  %.1f km",
-                    explorePct, explored.size() * SEG_LEN / 1000f);
+            mapCaption = String.format(java.util.Locale.US, "%.0f%% SURVEYED", explorePct);
+        }
+    }
+
+    private void drawMinimap(Canvas c, float w, float h) {
+        int mw = (int) Math.min(w * 0.24f, dp(280f));
+        int mh = (int) Math.min(h * 0.34f, dp(190f));
+        float left = w - mw - dp(12f);
+        float top = dp(12f);
+        if (map == null) {
+            return;
         }
         // 3.26: an opaque card behind the map and its caption. The map bitmap is translucent, so a
         // tall bank tree close to the boat used to show straight through it - the HUD always wins.
-        panel(c, left - dp(6f), top - dp(6f), left + mw + dp(6f), top + mh + dp(22f), dp(10f), 0xFF0A121C);
+        panel(c, left - dp(6f), top - dp(6f), left + mw + dp(6f), top + mh + dp(34f), dp(10f), 0xFF0A121C);
         c.drawBitmap(map, left, top, null);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(dp(1f));
@@ -4747,7 +5122,15 @@ final class RiverExplorerGame extends GameView {
         Fx.glow(c, px, py, dp(14f), 0x8835D0BA);
         paint.setColor(dir > 0 ? ACCENT : 0xFFF5C518);
         c.drawCircle(px, py, dp(4.5f), paint);
-        label(c, mapCaption, left + dp(8f), top + mh + dp(14f), 9f, DIM, Paint.Align.LEFT);
+        label(c, mapCaption, left + dp(6f), top + mh + dp(25f), SMALL, TEXT, Paint.Align.LEFT);
+        // Two corners pulling apart: this opens.
+        float ex = left + mw - dp(16f);
+        float ey = top + mh + dp(17f);
+        paint.setColor(ACCENT);
+        for (int k = -1; k <= 1; k += 2) {
+            c.drawRect(ex + (k > 0 ? 0f : -dp(9f)), ey + k * dp(9f) - dp(1.5f), ex + (k > 0 ? dp(9f) : 0f), ey + k * dp(9f) + dp(1.5f), paint);
+            c.drawRect(ex + k * dp(9f) - dp(1.5f), ey + (k > 0 ? 0f : -dp(9f)), ex + k * dp(9f) + dp(1.5f), ey + (k > 0 ? dp(9f) : 0f), paint);
+        }
     }
 
     /* ---------- the surveyed map ---------- */
@@ -4835,8 +5218,8 @@ final class RiverExplorerGame extends GameView {
     private void drawMapSeg(Canvas mc, Seg s, boolean known, int mh) {
         mapPaint.setStyle(Paint.Style.STROKE);
         mapPaint.setStrokeCap(Paint.Cap.ROUND);
-        mapPaint.setStrokeWidth(known ? dp(3.5f) : dp(1.6f));
-        mapPaint.setColor(known ? 0xFF5AA7D6 : 0x33465A6E);
+        mapPaint.setStrokeWidth(known ? dp(5f) : dp(2f));
+        mapPaint.setColor(known ? 0xFF5AA7D6 : 0x9946607A);
         int step = known ? 1 : 3;   // unexplored water is dashed: a stub, not a route
         for (int i = 0; i + step <= 20; i += step * (known ? 1 : 2)) {
             mc.drawLine(dp(20f) + (s.xs[i] - bigMapMinX) * bigMapScale,
@@ -4907,46 +5290,44 @@ final class RiverExplorerGame extends GameView {
             Fx.glow(c, tx, ty, dp(22f), 0x66F5C518);
             paint.setColor(0xFFF5C518);
             drawStar(c, tx, ty, dp(8f));
-            label(c, expName, tx, ty - dp(14f), 10f, 0xFFF5C518, Paint.Align.CENTER);
+            label(c, expName, tx, ty - dp(14f), SMALL, 0xFFF5C518, Paint.Align.CENTER);
         }
         Fx.glow(c, px, py, dp(20f), 0x8835D0BA);
         paint.setColor(ACCENT);
         c.drawCircle(px, py, dp(6f), paint);
 
-        bold(c, "THE RIVER", dp(30f), dp(50f), 26f, TEXT, Paint.Align.LEFT);
+        bold(c, "THE RIVER", dp(30f), dp(42f), 26f, TEXT, Paint.Align.LEFT);
         bold(c, String.format(java.util.Locale.US, "%.0f%% SURVEYED", explorePct), dp(30f), dp(80f), 30f,
                 0xFFF5C518, Paint.Align.LEFT);
         // The fill-in bar: the whole surveyed system, and how much of it you have rowed.
-        float bl = dp(280f);
-        float br = Math.min(w - dp(30f), dp(900f));
-        rect.set(bl, dp(58f), br, dp(80f));
+        float bl = dp(330f);
+        float br = Math.min(w - dp(30f), dp(960f));
+        rect.set(bl, dp(22f), br, dp(46f));
         paint.setColor(0xFF16202C);
         c.drawRoundRect(rect, dp(6f), dp(6f), paint);
-        rect.set(bl, dp(58f), bl + (br - bl) * explorePct / 100f, dp(80f));
+        rect.set(bl, dp(22f), bl + (br - bl) * explorePct / 100f, dp(46f));
         paint.setColor(ACCENT);
         c.drawRoundRect(rect, dp(6f), dp(6f), paint);
-        label(c, explored.size() + " of " + MAP_SEGS + " stretches  ·  " + landmarksFound
-                        + " landmarks  ·  " + season.name + ", " + season.flow,
-                bl, dp(96f), 11f, DIM, Paint.Align.LEFT);
+        label(c, explored.size() + " of " + MAP_SEGS + " stretches  ·  " + landmarksFound + " landmarks",
+                bl, dp(77f), SMALL, TEXT, Paint.Align.LEFT);
         // The year's wheel: what the river does in each season, with this month's one lit. The
         // rower asked for spring to run faster and summer slower - this is where that is legible.
-        float cellW = Math.min(dp(150f), (w - dp(60f)) / RiverExplorerSeason.count());
+        float cellW = Math.min(dp(170f), (w - dp(60f)) / RiverExplorerSeason.count());
         float cellsL = w - dp(30f) - cellW * RiverExplorerSeason.count();
         for (int i = 0; i < RiverExplorerSeason.count(); i++) {
             RiverExplorerSeason s = RiverExplorerSeason.byIndex(i);
             boolean now = s.index == season.index;
-            rect.set(cellsL + cellW * i + dp(3f), dp(48f), cellsL + cellW * (i + 1) - dp(3f), dp(96f));
+            rect.set(cellsL + cellW * i + dp(3f), dp(16f), cellsL + cellW * (i + 1) - dp(3f), dp(84f));
             paint.setColor(now ? 0xFF223142 : 0xFF121A24);
             c.drawRoundRect(rect, dp(6f), dp(6f), paint);
             paint.setColor(now ? ACCENT : blend(s.grassA, 0xFF121A24, 0.45f));
-            c.drawRect(rect.left, dp(48f), rect.right, dp(52f), paint);
-            label(c, s.name, rect.centerX(), dp(70f), 11f, now ? TEXT : DIM, Paint.Align.CENTER);
-            label(c, String.format(java.util.Locale.US, "%.2f m/s", s.current), rect.centerX(), dp(87f), 10f,
-                    now ? ACCENT : FAINT, Paint.Align.CENTER);
+            c.drawRect(rect.left, dp(16f), rect.right, dp(21f), paint);
+            label(c, s.name, rect.centerX(), dp(46f), SMALL, now ? TEXT : DIM, Paint.Align.CENTER);
+            label(c, String.format(java.util.Locale.US, "%.2f m/s", s.current), rect.centerX(), dp(74f), SMALL,
+                    now ? ACCENT : DIM, Paint.Align.CENTER);
         }
-        label(c, "solid = rowed   ·   faint = river you have not found yet   ·   ● landmark   ▬ weir   ○ rapids",
-                w / 2f, h - dp(46f), 11f, FAINT, Paint.Align.CENTER);
-        label(c, "tap to close", w / 2f, h - dp(24f), 12f, DIM, Paint.Align.CENTER);
+        label(c, "faint = not found yet    ● landmark    ▬ weir    ○ rapids    ·    tap to close",
+                w / 2f, h - dp(18f), SMALL, DIM, Paint.Align.CENTER);
     }
 
     private void drawStar(Canvas c, float cx, float cy, float r) {
@@ -5134,7 +5515,7 @@ final class RiverExplorerGame extends GameView {
     private void bar(Canvas c, float l, float t, float r, float b, float p, int colour) {
         float rad = (b - t) / 2f;
         rect.set(l, t, r, b);
-        paint.setColor(0xFF152131);
+        paint.setColor(0xFF24364A);
         c.drawRoundRect(rect, rad, rad, paint);
         p = Math.max(0f, Math.min(1f, p));
         if (p <= 0.001f) {
@@ -5163,46 +5544,32 @@ final class RiverExplorerGame extends GameView {
         hudTextAt = sessionSeconds;
         int idx = segIndex(along);
         hudReach = reachName(prefixFor(idx), idx).toUpperCase(java.util.Locale.US);
-        hudStats = String.format(java.util.Locale.US, "%.2f km up the river  ·  %d landmarks  ·  %d boats passed  ·  %s /500",
-                along / 1000.0, landmarksFound, passedToday, pace(speed));
-        hudSky = lightName() + "   ·   " + season.name + ", " + season.flow
-                + String.format(java.util.Locale.US, " (%.1f m/s %s you)", current, dir > 0 ? "against" : "with");
+        hudStats = String.format(java.util.Locale.US, "%.1f km", along / 1000.0);
         if (dir < 0) {
-            float togo = (float) Math.max(0, along - cruiseHome);
-            expLine = String.format(java.util.Locale.US, "%.2f km cruised  ·  %.0f m to go", cruiseKmSoFar(), togo);
-            expFoot = "";
+            expTitle = "CRUISING HOME";
+            expLine = String.format(java.util.Locale.US, "%.1f km to go", Math.max(0, along - cruiseHome) / 1000.0);
         } else {
             float togo = (float) Math.max(0, expTarget - frontier);
-            expTitle = "EXPEDITION  ·  " + expName;
-            expLine = togo > 0 ? String.format(java.util.Locale.US, "%.2f km to go", togo / 1000f) : "ARRIVED";
-            expFoot = String.format(java.util.Locale.US, "%.0f%% of the way  ·  expedition %d",
-                    expProgress() * 100f, expNumber + 1);
+            expTitle = "TO " + expName;
+            expLine = togo > 0 ? String.format(java.util.Locale.US, "%.1f km to go", togo / 1000f) : "ARRIVED";
         }
         albumLabel = "ALBUM " + album.size();
     }
 
     private void drawHud(Canvas c, float w, float h, float speed, double forkDist, char choice) {
         refreshHudText(speed);
-        String reach = hudReach;
-        String stats = hudStats;
-        String sky = hudSky;
-        // 3.25: the header sits on its own panel. Over a bright sky the 10dp lines were unreadable.
-        // Drawing an empty string sets each paint to its size so the lines can be measured first.
-        bold(c, "", 0f, 0f, 22f, TEXT, Paint.Align.LEFT);
-        float tw = textPaint.measureText(reach);
-        label(c, "", 0f, 0f, 10f, DIM, Paint.Align.LEFT);
-        tw = Math.max(tw, Math.max(dimPaint.measureText(stats), dimPaint.measureText(sky)));
-        panel(c, dp(8f), dp(8f), dp(18f) + tw + dp(14f), dp(88f), dp(10f), 0xE60A121C);
-        bold(c, reach, dp(18f), dp(36f), 22f, TEXT, Paint.Align.LEFT);
-        label(c, stats, dp(18f), dp(58f), 10f, DIM, Paint.Align.LEFT);
-        label(c, sky, dp(18f), dp(80f), 10f, light < 0.5f ? 0xFFB9C4FF : 0xFFF2C39A, Paint.Align.LEFT);
+        // One plate: where you are, where you are going, and how much of the way is done.
+        float right = plateRight(w);
+        panel(c, dp(8f), dp(8f), right, dp(PLATE_B), dp(10f), 0xE60A121C);
+        label(c, hudStats, right - dp(14f), dp(40f), 20f, DIM, Paint.Align.RIGHT);
+        float room = right - dp(48f) - dimPaint.measureText(hudStats);
+        bold(c, hudReach, dp(22f), dp(40f), fit(hudReach, 25f, room), TEXT, Paint.Align.LEFT);
+        drawExpedition(c, right);
 
         // The album button: a small postcard stack with a count.
-        albumBtnL = dp(18f);
-        albumBtnT = dp(92f);
-        albumBtnR = dp(158f);
-        albumBtnB = dp(128f);
         panel(c, albumBtnL, albumBtnT, albumBtnR, albumBtnB, dp(8f), 0xE60A121C);
+        c.save();
+        c.translate(dp(3f), dp(4f));
         paint.setColor(0xFFF4EBD8);
         c.save();
         c.rotate(-8f, albumBtnL + dp(20f), albumBtnT + dp(18f));
@@ -5212,12 +5579,15 @@ final class RiverExplorerGame extends GameView {
         c.drawRect(albumBtnL + dp(12f), albumBtnT + dp(11f), albumBtnL + dp(36f), albumBtnT + dp(29f), paint);
         paint.setColor(0xFF5AA7D6);
         c.drawRect(albumBtnL + dp(14f), albumBtnT + dp(13f), albumBtnL + dp(34f), albumBtnT + dp(22f), paint);
-        bold(c, albumLabel, albumBtnL + dp(44f), albumBtnT + dp(23f), 12f, TEXT, Paint.Align.LEFT);
+        c.restore();
+        bold(c, albumLabel, albumBtnL + dp(52f), albumBtnT + dp(31f), SMALL, TEXT, Paint.Align.LEFT);
 
         if (!started) {
-            bold(c, "ROW TO SET OFF", w / 2f, h * 0.30f, 26f, ACCENT, Paint.Align.CENTER);
+            backing(c, "ROW TO SET OFF", w / 2f, h * 0.80f, 30f);
+            bold(c, "ROW TO SET OFF", w / 2f, h * 0.80f, 30f, ACCENT, Paint.Align.CENTER);
         }
-        if (forkDist < 450f) {
+        // (Held at a weir there is one thing to do. The choice comes back the moment the boat is over, and there is time for it.)
+        if (forkDist < 450f && !weirPanelUp()) {
             int nextIndex = (route.length() + 1) * SEGS_PER_FORK;
             // The names and NEW flags only change with the route or the explored set; they were
             // eight strings a frame for the whole last 450 m before every fork.
@@ -5228,98 +5598,119 @@ final class RiverExplorerGame extends GameView {
                 String rightName = reachName(route + "R", nextIndex);
                 boolean leftNew = !explored.contains(route + "L:" + nextIndex);
                 boolean rightNew = !explored.contains(route + "R:" + nextIndex);
-                forkLt = "◀  " + leftName.toUpperCase(java.util.Locale.US) + (leftNew ? "  (NEW)" : "");
-                forkRt = rightName.toUpperCase(java.util.Locale.US) + (rightNew ? "  (NEW)" : "") + "  ▶";
+                forkLt = "◀  " + leftName.toUpperCase(java.util.Locale.US) + (leftNew ? "  ·  NEW" : "");
+                forkRt = rightName.toUpperCase(java.util.Locale.US) + (rightNew ? "  ·  NEW" : "") + "  ▶";
             }
-            // Round 2: at h * 0.20 the left label sat inside the expedition panel's band and was
-            // drawn under it. The block now starts below every top-left panel (the expedition bar
-            // ends at 190dp), each label is clamped clear of the screen edge and the minimap card,
-            // the two stack if they would meet, and the whole block sits on its own card.
+            // Top centre, or under the rapids' panel when that is there. The two names sit side by
+            // side on the sides they lead to, the one you are heading for lit.
             long fd = Math.max(0, Math.round(forkDist));
             if (txForkHead.stale(fd * 2 + (hasSteering() ? 1 : 0))) {
                 txForkHead.s = "FORK IN " + fd + " m  ·  TAP A SIDE" + (hasSteering() ? " OR LEAN" : "");
             }
-            String head = txForkHead.s;
-            String lt = forkLt;
-            String rt = forkRt;
-            float y = Math.max(h * 0.20f, dp(228f));
-            bold(c, "", 0f, 0f, 14f, TEXT, Paint.Align.LEFT);
-            float hw = textPaint.measureText(head);
-            bold(c, "", 0f, 0f, 15f, TEXT, Paint.Align.LEFT);
-            float lw = textPaint.measureText(lt);
-            float rw = textPaint.measureText(rt);
-            float rightLimit = (mapBtnR > 0 ? mapBtnL - dp(8f) : w) - dp(18f);
-            float lx = Math.max(dp(30f) + lw / 2f, w * 0.30f);
-            float rx = Math.min(w * 0.62f, rightLimit - rw / 2f);
-            float ly = y + dp(28f);
-            float ry = ly;
-            if (lx + lw / 2f + dp(28f) > rx - rw / 2f) {
-                // Too long to sit side by side: one under the other, still left and right of centre.
-                lx = Math.max(dp(30f) + lw / 2f, Math.min(w / 2f - dp(20f) - lw / 2f, w * 0.30f));
-                rx = Math.min(rightLimit - rw / 2f, Math.max(w / 2f + dp(20f) + rw / 2f, w * 0.62f));
-                ry = ly + dp(26f);
-            }
-            float cl = Math.max(dp(16f), Math.min(Math.min(lx - lw / 2f, rx - rw / 2f), w / 2f - hw / 2f) - dp(14f));
-            float cr = Math.min(rightLimit + dp(12f), Math.max(Math.max(lx + lw / 2f, rx + rw / 2f), w / 2f + hw / 2f) + dp(14f));
-            panel(c, cl, y - dp(24f), cr, ry + dp(12f), dp(10f), 0xD90A121C);
-            bold(c, head, w / 2f, y, 14f, WARN, Paint.Align.CENTER);
-            bold(c, lt, lx, ly, 15f, choice == 'L' ? ACCENT : DIM, Paint.Align.CENTER);
-            bold(c, rt, rx, ry, 15f, choice == 'R' ? ACCENT : DIM, Paint.Align.CENTER);
-            if (hasSteering() && Math.abs(steering()) > 0.6f) {
-                pendingChoice = steering() < 0 ? 'L' : 'R';
+            float top = rapidsPanelUp() ? dp(PLATE_B + 8f) : dp(8f);
+            float gap = dp(8f);
+            float most = Math.min(w / 2f - plateRight(w), (mapBtnR > 0 ? mapBtnL : w) - w / 2f) - dp(30f);
+            float size = Math.min(fit(forkLt, 22f, most - dp(44f)), fit(forkRt, 22f, most - dp(44f)));
+            float chip = Math.max(dp(230f), Math.max(wide(forkLt, size), wide(forkRt, size)) + dp(36f));
+            panel(c, w / 2f - chip - gap * 2f, top, w / 2f + chip + gap * 2f, top + dp(PLATE_B - 8f), dp(10f), 0xE60A121C);
+            bold(c, txForkHead.s, w / 2f, top + dp(32f), 21f, WARN, Paint.Align.CENTER);
+            for (int k = 0; k < 2; k++) {
+                boolean mine = choice == (k == 0 ? 'L' : 'R');
+                float l = k == 0 ? w / 2f - gap / 2f - chip : w / 2f + gap / 2f;
+                panel(c, l, top + dp(46f), l + chip, top + dp(PLATE_B - 18f), dp(8f), mine ? 0xFF1F6F66 : 0xFF16202C);
+                bold(c, k == 0 ? forkLt : forkRt, l + chip / 2f, top + dp(76f), size, mine ? 0xFFFFFFFF : DIM, Paint.Align.CENTER);
             }
         }
         if (sessionSeconds < bannerUntil) {
-            bold(c, banner, w / 2f, h * 0.36f, 20f, 0xFFF5C518, Paint.Align.CENTER);
+            // Clear of the fork card even where that hangs under the rapids' panel.
+            float size = fit(banner, 23f, w - dp(700f));
+            backing(c, banner, w / 2f, h * 0.325f, size);
+            bold(c, banner, w / 2f, h * 0.325f, size, 0xFFF5C518, Paint.Align.CENTER);
         }
         if (sessionSeconds < toastUntil) {
-            bold(c, toast, w / 2f, h * 0.42f, 15f, toastColour, Paint.Align.CENTER);
+            backing(c, toast, w / 2f, h * 0.40f, 19f);
+            bold(c, toast, w / 2f, h * 0.40f, 19f, toastColour, Paint.Align.CENTER);
         }
     }
 
-    /**
-     * The expedition: where you are going, how far is left, and a bar that fills across sessions.
-     * Scored on the frontier, so a cruise home never costs you any of it. On the cruise it turns
-     * into the run home, with the way back upstream one tap away.
-     */
-    private void drawExpeditionBar(Canvas c, float w, float h) {
-        float left = dp(18f);
-        float right = Math.min(w * 0.46f, dp(520f));
-        float top = dp(126f);
-        panel(c, left, top, right, top + dp(dir < 0 ? 58f : 64f), dp(8f), 0xE60A121C);
-        if (dir < 0) {
-            bold(c, "CRUISING HOME", left + dp(12f), top + dp(22f), 15f, 0xFFF5C518, Paint.Align.LEFT);
-            label(c, expLine, right - dp(12f), top + dp(22f), 11f, DIM, Paint.Align.RIGHT);
-            float bl = left + dp(12f);
-            float br = right - dp(120f);
-            float p = cruiseFrom > cruiseHome
-                    ? (float) ((cruiseFrom - along) / (cruiseFrom - cruiseHome)) : 1f;
-            p = Math.max(0f, Math.min(1f, p));
-            bar(c, bl, top + dp(34f), br, top + dp(46f), p, 0xFFF5C518);
-            turnBtnL = right - dp(112f);
-            turnBtnT = top + dp(30f);
-            turnBtnR = right - dp(10f);
-            turnBtnB = top + dp(52f);
-            panel(c, turnBtnL, turnBtnT, turnBtnR, turnBtnB, dp(6f), 0xFF1B3A46);
-            bold(c, "TURN UPSTREAM", (turnBtnL + turnBtnR) / 2f, turnBtnB - dp(7f), 10f, ACCENT, Paint.Align.CENTER);
+    /** How wide a bold line comes out at a size. */
+    private float wide(String text, float size) {
+        textPaint.setTextSize(dp(textDp(size)));
+        return textPaint.measureText(text);
+    }
+
+    /** The size to set a bold line at so that it fits a width; names are of any length. Never under SMALL. */
+    private float fit(String text, float size, float room) {
+        float got = wide(text, size);
+        return got <= room ? size : Math.max(SMALL, size * room / got);
+    }
+
+    /** Behind a line of text with no panel of its own: the 3D picture is too busy to read it on. */
+    private void backing(Canvas c, String text, float x, float y, float size) {
+        if (!page.covers() || text.isEmpty()) {
             return;
         }
-        turnBtnR = -1f;
-        float togo = (float) Math.max(0, expTarget - frontier);
-        bold(c, expTitle, left + dp(12f), top + dp(22f), 15f, 0xFFF5C518, Paint.Align.LEFT);
-        label(c, expLine, right - dp(12f), top + dp(22f), 12f, togo > 0 ? DIM : ACCENT, Paint.Align.RIGHT);
-        float bl = left + dp(12f);
-        float br = right - dp(12f);
+        bold(c, "", 0f, 0f, size, TEXT, Paint.Align.CENTER);
+        float half = textPaint.measureText(text) / 2f + dp(16f);
+        float up = textPaint.getTextSize();
+        panel(c, x - half, y - up * 0.98f - dp(5f), x + half, y + up * 0.30f + dp(5f), dp(10f), 0xD90A121C);
+    }
+
+    /**
+     * The expedition, on the plate under the reach's name: where you are going, how far is left, and a bar that fills
+     * across sessions. Scored on the frontier, so a cruise home never costs you any of it. On the cruise it turns into
+     * the run home, with the way back upstream one tap away below it.
+     */
+    private void drawExpedition(Canvas c, float right) {
+        float bl = dp(22f);
+        float br = right - dp(14f);
+        label(c, expLine, br, dp(70f), SMALL, expProgress() >= 1f && dir > 0 ? ACCENT : TEXT, Paint.Align.RIGHT);
+        float room = br - bl - dp(16f) - dimPaint.measureText(expLine);
+        bold(c, expTitle, bl, dp(70f), fit(expTitle, 19f, room), 0xFFF5C518, Paint.Align.LEFT);
+        float by = dp(81f);
+        float bb = dp(95f);
+        if (dir < 0) {
+            float p = cruiseFrom > cruiseHome
+                    ? (float) ((cruiseFrom - along) / (cruiseFrom - cruiseHome)) : 1f;
+            bar(c, bl, by, br, bb, Math.max(0f, Math.min(1f, p)), 0xFFF5C518);
+            panel(c, turnBtnL, turnBtnT, turnBtnR, turnBtnB, dp(8f), 0xFF1B3A46);
+            bold(c, "TURN UPSTREAM", (turnBtnL + turnBtnR) / 2f, turnBtnT + dp(31f), 20f, ACCENT, Paint.Align.CENTER);
+            return;
+        }
         float p = expProgress();
-        bar(c, bl, top + dp(32f), br, top + dp(46f), p, p >= 1f ? ACCENT : 0xFF5AA7D6);
+        bar(c, bl, by, br, bb, p, p >= 1f ? ACCENT : 0xFF5AA7D6);
         // The boat's own mark, which can sit behind the frontier after a cruise.
         double span = expTarget - expStart;
         if (span > 0) {
             float q = (float) Math.max(0, Math.min(1, (along - expStart) / span));
             paint.setColor(0xFFE6EDF7);
-            c.drawRect(bl + (br - bl) * q - dp(1.5f), top + dp(28f), bl + (br - bl) * q + dp(1.5f), top + dp(50f), paint);
+            c.drawRect(bl + (br - bl) * q - dp(2f), by - dp(3f), bl + (br - bl) * q + dp(2f), bb + dp(3f), paint);
         }
-        label(c, expFoot, bl, top + dp(58f), 9f, DIM, Paint.Align.LEFT);
+    }
+
+    /** The two panels share the slot top centre. A weir is the nearer problem, so it goes first. */
+    private boolean weirPanelUp() {
+        if (weirSeg == null || dir < 0 || weirsDone.contains(weirKey)) {
+            return false;
+        }
+        double ahead = weirBase - along;
+        return weirBlocking || weirLift > 0 || (ahead > 0 && ahead < 140);
+    }
+
+    private boolean rapidsPanelUp() {
+        if (rapSeg == null || (weirSeg != null && !weirsDone.contains(weirKey) && weirBase - along < 140)) {
+            return false;
+        }
+        double ahead = rapBase - along;
+        return inRapids || (ahead > 0 && ahead < 120);
+    }
+
+    /**
+     * A row of the weir's or the rapids' panel: a word or a figure on the left, then room for a bar. The figure has a
+     * place of its own: riding on the marker it ran into the title above.
+     */
+    private void rowLabel(Canvas c, String text, float left, float mid, float size, int colour) {
+        bold(c, text, left, mid + dp(textDp(size)) * 0.36f, size, colour, Paint.Align.LEFT);
     }
 
     /**
@@ -5328,65 +5719,59 @@ final class RiverExplorerGame extends GameView {
      * rate drops - the whole point is that it has to be one burst.
      */
     private void drawWeirPanel(Canvas c, float w, float h) {
-        if (weirSeg == null || dir < 0 || weirsDone.contains(weirKey)) {
+        if (!weirPanelUp()) {
             return;
         }
         double ahead = weirBase - along;
-        if (!(weirBlocking || weirLift > 0 || (ahead > 0 && ahead < 140))) {
-            return;
-        }
-        float pw = dp(460f);
+        float pw = dp(620f);
         float left = w / 2f - pw / 2f;
-        float top = dp(10f);
-        panel(c, left, top, left + pw, top + dp(96f), dp(10f), 0xDD0A121C);
+        float top = dp(8f);
+        panel(c, left, top, left + pw, dp(PLATE_B), dp(10f), 0xE60A121C);
         long wk = weirBlocking ? -1 : weirLift > 0 ? -2 : Math.round(ahead);
         if (txWeirTitle.stale(wk)) {
-            txWeirTitle.s = weirBlocking ? "WEIR  ·  THE BOAT IS HELD"
+            txWeirTitle.s = weirBlocking ? "HELD AT THE WEIR"
                     : weirLift > 0 ? "OVER!" : "WEIR IN " + Math.round(ahead) + " m";
         }
-        String title = txWeirTitle.s;
-        bold(c, title, left + dp(14f), top + dp(24f), 16f, weirBlocking ? BAD : WARN, Paint.Align.LEFT);
+        float sl = left + dp(16f);
+        float sr = left + pw - dp(16f);
+        bold(c, txWeirTitle.s, sl, top + dp(30f), 22f, weirBlocking ? BAD : WARN, Paint.Align.LEFT);
         if (txWeirBurst.stale(weirTargetRate)) {
-            txWeirBurst.s = "BURST ABOVE " + weirTargetRate + " spm";
+            txWeirBurst.s = "BURST ABOVE " + weirTargetRate;
         }
-        label(c, txWeirBurst.s, left + pw - dp(14f), top + dp(24f), 12f, TEXT,
-                Paint.Align.RIGHT);
+        bold(c, txWeirBurst.s, sr, top + dp(30f), 22f, TEXT, Paint.Align.RIGHT);
         // The rate scale, with everything above the target shaded as the water you want.
-        float sl = left + dp(14f);
-        float sr = left + pw - dp(14f);
-        float sy = top + dp(40f);
+        float bl = sl + dp(74f);
+        float br = sr - dp(70f);
+        float sy = top + dp(43f);
         float lo = 14f;
         float hi = Math.max(40f, weirTargetRate + 8f);
-        bar(c, sl, sy, sr, sy + dp(14f), 0f, 0);
+        bar(c, bl, sy, br, sy + dp(16f), 0f, 0);
         paint.setColor(0x99F0B132);
-        rect.set(sl + (sr - sl) * (weirTargetRate - lo) / (hi - lo), sy, sr, sy + dp(14f));
-        c.drawRoundRect(rect, dp(7f), dp(7f), paint);
+        rect.set(bl + (br - bl) * (weirTargetRate - lo) / (hi - lo), sy, br, sy + dp(16f));
+        c.drawRoundRect(rect, dp(8f), dp(8f), paint);
         float rn = Math.max(lo, Math.min(hi, rateNow));
-        float nx = sl + (sr - sl) * (rn - lo) / (hi - lo);
+        float nx = bl + (br - bl) * (rn - lo) / (hi - lo);
         boolean hard = rateNow >= weirTargetRate;
         paint.setColor(hard ? ACCENT : BAD);
-        c.drawRect(nx - dp(2.5f), sy - dp(4f), nx + dp(2.5f), sy + dp(18f), paint);
+        c.drawRect(nx - dp(3f), sy - dp(4f), nx + dp(3f), sy + dp(20f), paint);
         if (txWeirRate.stale(Math.round(rateNow * 10f))) {
             txWeirRate.s = String.format(java.util.Locale.US, "%.1f", rateNow);
         }
-        label(c, txWeirRate.s, nx, sy - dp(6f), 10f, hard ? ACCENT : BAD,
-                Paint.Align.CENTER);
+        rowLabel(c, txWeirRate.s, sl, sy + dp(8f), 21f, hard ? ACCENT : BAD);
+        label(c, "spm", sr, sy + dp(15f), SMALL, DIM, Paint.Align.RIGHT);
         // The charge: seconds of burst banked, out of WEIR_SECONDS.
-        float cy = top + dp(70f);
-        label(c, "LIFT", sl, cy + dp(11f), 10f, DIM, Paint.Align.LEFT);
-        float bl = sl + dp(40f);
-        float br = sr - dp(60f);
-        bar(c, bl, cy, br, cy + dp(14f), weirCharge, weirCharge > 0.66f ? ACCENT : weirCharge > 0.25f ? WARN : BAD);
+        float cy = top + dp(72f);
+        rowLabel(c, "LIFT", sl, cy + dp(8f), 19f, TEXT);
+        bar(c, bl, cy, br, cy + dp(16f), weirCharge, weirCharge > 0.66f ? ACCENT : weirCharge > 0.25f ? WARN : BAD);
         if (weirCharge > 0.02f && weirCharge < 1f) {
             // A pip that rides the bar's end, so a charge that is bleeding back is obvious.
             paint.setColor(0xFFE6EDF7);
-            c.drawCircle(bl + (br - bl) * weirCharge, cy + dp(7f), dp(4f) + (hard ? dp(2f) : 0f), paint);
+            c.drawCircle(bl + (br - bl) * weirCharge, cy + dp(8f), dp(5f) + (hard ? dp(2f) : 0f), paint);
         }
         if (txWeirSecs.stale(Math.round((1f - weirCharge) * WEIR_SECONDS * 10f))) {
             txWeirSecs.s = String.format(java.util.Locale.US, "%.1f s", (1f - weirCharge) * WEIR_SECONDS);
         }
-        label(c, txWeirSecs.s,
-                sr, cy + dp(11f), 11f, TEXT, Paint.Align.RIGHT);
+        label(c, txWeirSecs.s, sr, cy + dp(15f), SMALL, TEXT, Paint.Align.RIGHT);
     }
 
     /**
@@ -5395,54 +5780,37 @@ final class RiverExplorerGame extends GameView {
      */
     private void drawArrivalPanel(Canvas c, float w, float h) {
         if (!expArrived) {
-            cruiseBtnR = -1f;
-            pressBtnR = -1f;
             return;
         }
         float pop = Math.min(1f, (float) (sessionSeconds - arrivedAt) / 0.35f);
-        float pw = dp(620f);
-        float ph = dp(190f);
+        float pw = dp(ARR_W);
+        float ph = dp(ARR_H);
         float left = w / 2f - pw / 2f;
-        float top = h * 0.44f - ph / 2f + (1f - pop) * dp(40f);
+        float top = arrivalTop(h);
         panel(c, left, top, left + pw, top + ph, dp(14f), (((int) (0xE8 * pop)) << 24) | 0x000A121C);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(dp(2f));
         paint.setColor(0xFFF5C518);
         c.drawRoundRect(rect, dp(14f), dp(14f), paint);
         paint.setStyle(Paint.Style.FILL);
-        if (txArrTitle.stale(System.identityHashCode(expName)) || !txArrTitle.s.endsWith(expName)) {
-            txArrTitle.s = "YOU REACHED " + expName;
-            txArrLine.s = "Turn for home with the current, or press on to " + expName + "'s successor upstream.";
+        if (txArrTitle.stale(System.identityHashCode(arrivedName))) {
+            txArrTitle.s = "YOU REACHED " + arrivedName;
         }
-        bold(c, txArrTitle.s, w / 2f, top + dp(40f), 24f, 0xFFF5C518, Paint.Align.CENTER);
-        label(c, txArrLine.s,
-                w / 2f, top + dp(66f), 12f, DIM, Paint.Align.CENTER);
-        float by = top + dp(90f);
-        float bh = dp(64f);
-        cruiseBtnL = left + dp(30f);
-        cruiseBtnT = by;
-        cruiseBtnR = w / 2f - dp(12f);
-        cruiseBtnB = by + bh;
+        bold(c, txArrTitle.s, w / 2f, top + dp(42f), 26f, 0xFFF5C518, Paint.Align.CENTER);
+        label(c, "Ride home with the current, or press on?", w / 2f, top + dp(76f), 19f, TEXT, Paint.Align.CENTER);
+        float by = top + dp(94f);
         panel(c, cruiseBtnL, cruiseBtnT, cruiseBtnR, cruiseBtnB, dp(10f), 0xFF12313B);
-        bold(c, "CRUISE HOME", (cruiseBtnL + cruiseBtnR) / 2f, by + dp(28f), 18f, ACCENT, Paint.Align.CENTER);
+        bold(c, "CRUISE HOME", (cruiseBtnL + cruiseBtnR) / 2f, by + dp(37f), 23f, ACCENT, Paint.Align.CENTER);
         if (txArrCruise.stale(Math.round(Math.max(0, along - cruiseHome) / 100.0))) {
-            txArrCruise.s = String.format(java.util.Locale.US, "%.1f km downstream, the current with you",
-                    Math.max(0, along - cruiseHome) / 1000.0);
+            txArrCruise.s = String.format(java.util.Locale.US, "%.1f km downstream", Math.max(0, along - cruiseHome) / 1000.0);
         }
-        label(c, txArrCruise.s,
-                (cruiseBtnL + cruiseBtnR) / 2f, by + dp(48f), 10f, DIM, Paint.Align.CENTER);
-        pressBtnL = w / 2f + dp(12f);
-        pressBtnT = by;
-        pressBtnR = left + pw - dp(30f);
-        pressBtnB = by + bh;
+        label(c, txArrCruise.s, (cruiseBtnL + cruiseBtnR) / 2f, by + dp(67f), SMALL, TEXT, Paint.Align.CENTER);
         panel(c, pressBtnL, pressBtnT, pressBtnR, pressBtnB, dp(10f), 0xFF2A2413);
-        bold(c, "PRESS ON", (pressBtnL + pressBtnR) / 2f, by + dp(28f), 18f, 0xFFF5C518, Paint.Align.CENTER);
+        bold(c, "PRESS ON", (pressBtnL + pressBtnR) / 2f, by + dp(37f), 23f, 0xFFF5C518, Paint.Align.CENTER);
         if (txArrNext.stale(Math.round((expTarget - expStart) / 100.0) * 31 + System.identityHashCode(expName))) {
-            txArrNext.s = "next: " + expName + String.format(java.util.Locale.US, ", %.1f km further",
-                    (expTarget - expStart) / 1000.0);
+            txArrNext.s = expName + String.format(java.util.Locale.US, ", %.1f km", (expTarget - expStart) / 1000.0);
         }
-        label(c, txArrNext.s,
-                (pressBtnL + pressBtnR) / 2f, by + dp(48f), 10f, DIM, Paint.Align.CENTER);
+        label(c, txArrNext.s, (pressBtnL + pressBtnR) / 2f, by + dp(67f), SMALL, TEXT, Paint.Align.CENTER);
     }
 
     /**
@@ -5450,69 +5818,55 @@ final class RiverExplorerGame extends GameView {
      * well the line is held, and the rocks cleared.
      */
     private void drawRapidsPanel(Canvas c, float w) {
-        if (rapSeg == null) {
-            return;
-        }
-        // Both panels sit top centre. A weir is the nearer problem, so it takes the slot.
-        if (weirSeg != null && !weirsDone.contains(weirKey) && weirBase - along < 140) {
+        if (!rapidsPanelUp()) {
             return;
         }
         double ahead = rapBase - along;
-        if (!(inRapids || (ahead > 0 && ahead < 120))) {
-            return;
-        }
-        float pw = dp(440f);
+        float pw = dp(620f);
         float left = w / 2f - pw / 2f;
-        float top = dp(10f);
-        panel(c, left, top, left + pw, top + dp(92f), dp(10f), 0xE60A121C);
+        float top = dp(8f);
+        panel(c, left, top, left + pw, dp(PLATE_B), dp(10f), 0xE60A121C);
         long rk = inRapids ? -1 - Math.min(ROCKS, runCleared + runHits + 1) : Math.round(ahead);
         if (txRapTitle.stale(rk)) {
             txRapTitle.s = inRapids
                     ? "RAPIDS  ·  ROCK " + Math.min(ROCKS, runCleared + runHits + 1) + " OF " + ROCKS
                     : "RAPIDS IN " + Math.round(ahead) + " m";
         }
-        String title = txRapTitle.s;
-        bold(c, title, left + dp(14f), top + dp(22f), 14f, WARN, Paint.Align.LEFT);
+        float sl = left + dp(16f);
+        float sr = left + pw - dp(16f);
+        bold(c, txRapTitle.s, sl, top + dp(30f), 22f, WARN, Paint.Align.LEFT);
         if (txRapHold.stale(rateLo * 1000L + rateHi)) {
-            txRapHold.s = "HOLD " + rateLo + "-" + rateHi + " spm";
+            txRapHold.s = "HOLD " + rateLo + "-" + rateHi;
         }
-        label(c, txRapHold.s, left + pw - dp(14f), top + dp(22f), 12f, TEXT, Paint.Align.RIGHT);
+        bold(c, txRapHold.s, sr, top + dp(30f), 22f, TEXT, Paint.Align.RIGHT);
         // Rate scale 14..36 spm with the band shaded and a needle for your rate now.
-        float sl = left + dp(14f);
-        float sr = left + pw - dp(14f);
-        float sy = top + dp(40f);
+        float bl = sl + dp(74f);
+        float br = sr - dp(132f);
+        float sy = top + dp(43f);
         float lo = 14f;
         float hi = 36f;
-        bar(c, sl, sy, sr, sy + dp(14f), 0f, 0);
+        bar(c, bl, sy, br, sy + dp(16f), 0f, 0);
         paint.setColor(0x9935D0BA);
-        rect.set(sl + (sr - sl) * (rateLo - lo) / (hi - lo), sy, sl + (sr - sl) * (rateHi - lo) / (hi - lo), sy + dp(14f));
-        c.drawRoundRect(rect, dp(7f), dp(7f), paint);
+        rect.set(bl + (br - bl) * (rateLo - lo) / (hi - lo), sy, bl + (br - bl) * (rateHi - lo) / (hi - lo), sy + dp(16f));
+        c.drawRoundRect(rect, dp(8f), dp(8f), paint);
         float rn = Math.max(lo, Math.min(hi, rateNow));
-        float nx = sl + (sr - sl) * (rn - lo) / (hi - lo);
+        float nx = bl + (br - bl) * (rn - lo) / (hi - lo);
         boolean inBand = rateNow >= rateLo && rateNow <= rateHi;
         paint.setColor(inBand ? TEXT : BAD);
-        c.drawRect(nx - dp(2.5f), sy - dp(4f), nx + dp(2.5f), sy + dp(18f), paint);
+        c.drawRect(nx - dp(3f), sy - dp(4f), nx + dp(3f), sy + dp(20f), paint);
         if (txRapRate.stale(Math.round(rateNow * 10f))) {
             txRapRate.s = String.format(java.util.Locale.US, "%.1f", rateNow);
         }
-        label(c, txRapRate.s, nx, sy - dp(6f), 10f, inBand ? TEXT : BAD, Paint.Align.CENTER);
-        // The line: how firmly the boat holds the safe water.
-        float ly = top + dp(66f);
-        label(c, "LINE", sl, ly + dp(10f), 10f, DIM, Paint.Align.LEFT);
-        float bl = sl + dp(40f);
-        float br = sr - dp(110f);
-        bar(c, bl, ly, br, ly + dp(12f), rhythm, rhythm > 0.5f ? ACCENT : rhythm > 0.3f ? WARN : BAD);
+        rowLabel(c, txRapRate.s, sl, sy + dp(8f), 21f, inBand ? ACCENT : BAD);
+        label(c, "spm", br + dp(14f), sy + dp(15f), SMALL, DIM, Paint.Align.LEFT);
+        // The line: how firmly the boat holds the safe water, and the rocks so far, a hit one red.
+        float ly = top + dp(72f);
+        rowLabel(c, "LINE", sl, ly + dp(8f), 19f, TEXT);
+        bar(c, bl, ly, br, ly + dp(16f), rhythm, rhythm > 0.5f ? ACCENT : rhythm > 0.3f ? WARN : BAD);
         for (int k = 0; k < ROCKS; k++) {
-            float dx = br + dp(14f) + k * dp(15f);
             int done = runCleared + runHits;
-            paint.setColor(!inRapids || k >= done ? 0xFF3A4656 : (runHitMask & (1 << k)) != 0 ? BAD : ACCENT);
-            c.drawCircle(dx, ly + dp(6f), dp(5f), paint);
-        }
-        if (inRapids && runHits > 0) {
-            if (txRapHits.stale(runHits)) {
-                txRapHits.s = runHits + " hit";
-            }
-            label(c, txRapHits.s, br + dp(14f) + ROCKS * dp(15f) - dp(8f), ly + dp(24f), 9f, BAD, Paint.Align.RIGHT);
+            paint.setColor(!inRapids || k >= done ? 0xFF46566A : (runHitMask & (1 << k)) != 0 ? BAD : ACCENT);
+            c.drawCircle(br + dp(21f) + k * dp(21f), ly + dp(8f), dp(8f), paint);
         }
     }
 
@@ -5523,17 +5877,17 @@ final class RiverExplorerGame extends GameView {
         }
         float t = (float) (sessionSeconds - flyInAt);
         if (t > 4.4f || albumOpen) {
-            flyIn = null;
             return;
         }
-        float cw = dp(360f);
-        float ch = dp(240f);
+        float cw = dp(480f);
+        float ch = dp(320f);
         float x;
         float y;
         float sc;
         float rot;
-        float restX = w / 2f;
-        float restY = h * 0.62f;
+        // To the right of the bow: the river ahead stays open.
+        float restX = w * 0.79f;
+        float restY = h * 0.60f;
         if (t < 0.5f) {
             float p = t / 0.5f;
             p = 1 - (1 - p) * (1 - p);
@@ -5573,22 +5927,21 @@ final class RiverExplorerGame extends GameView {
             }
         }
         bold(c, "POSTCARD ALBUM", dp(24f), dp(40f), 24f, 0xFFF5C518, Paint.Align.LEFT);
-        label(c, album.size() + " cards  ·  " + kinds + " of " + LANDMARKS.length + " landmarks collected",
-                dp(260f), dp(40f), 12f, DIM, Paint.Align.LEFT);
+        label(c, album.size() + " cards  ·  " + kinds + " of " + LANDMARKS.length + " landmarks",
+                dp(48f) + textPaint.measureText("POSTCARD ALBUM"), dp(40f), 20f, TEXT, Paint.Align.LEFT);
         // The eight kinds, lit when collected.
         float slot = (w - dp(48f)) / LANDMARKS.length;
         for (int i = 0; i < LANDMARKS.length; i++) {
             float cx = dp(24f) + slot * (i + 0.5f);
-            rect.set(cx - slot * 0.46f, dp(54f), cx + slot * 0.46f, dp(84f));
+            rect.set(cx - slot * 0.46f, dp(56f), cx + slot * 0.46f, dp(92f));
             paint.setColor(kindsFound[i] ? 0xFF3A2F12 : 0xFF141C26);
             c.drawRoundRect(rect, dp(6f), dp(6f), paint);
-            label(c, kindsFound[i] ? LANDMARKS[i] : "?  " + LANDMARKS[i].charAt(0) + "...", cx, dp(74f), 10f,
-                    kindsFound[i] ? 0xFFF5C518 : FAINT, Paint.Align.CENTER);
+            label(c, kindsFound[i] ? LANDMARKS[i] : "?  " + LANDMARKS[i].charAt(0) + "...", cx, dp(82f), SMALL,
+                    kindsFound[i] ? 0xFFF5C518 : DIM, Paint.Align.CENTER);
         }
         int pages = Math.max(1, (album.size() + CARDS_PER_PAGE - 1) / CARDS_PER_PAGE);
-        albumPage = Math.min(albumPage, pages - 1);
         if (album.isEmpty()) {
-            bold(c, "No postcards yet - row past a landmark to find your first.", w / 2f, h * 0.5f, 16f, TEXT, Paint.Align.CENTER);
+            bold(c, "No postcards yet - row past a landmark to find your first.", w / 2f, h * 0.5f, 22f, TEXT, Paint.Align.CENTER);
         } else {
             float gridTop = dp(100f);
             float gridBottom = h - dp(70f);
@@ -5613,9 +5966,9 @@ final class RiverExplorerGame extends GameView {
             }
         }
         float ny = h - dp(28f);
-        label(c, pages > 1 ? "◀  PREV" : "", dp(40f), ny, 14f, TEXT, Paint.Align.LEFT);
-        label(c, "page " + (albumPage + 1) + " of " + pages + "  ·  tap to close", w / 2f, ny, 12f, DIM, Paint.Align.CENTER);
-        label(c, pages > 1 ? "NEXT  ▶" : "", w - dp(40f), ny, 14f, TEXT, Paint.Align.RIGHT);
+        label(c, pages > 1 ? "◀  PREV" : "", dp(40f), ny, 20f, TEXT, Paint.Align.LEFT);
+        label(c, "page " + (albumPage + 1) + " of " + pages + "  ·  tap to close", w / 2f, ny, SMALL, DIM, Paint.Align.CENTER);
+        label(c, pages > 1 ? "NEXT  ▶" : "", w - dp(40f), ny, 20f, TEXT, Paint.Align.RIGHT);
     }
 
     /** One postcard centred on (cx, cy): a painted view in the light it was found in, and a caption. */
@@ -5681,10 +6034,10 @@ final class RiverExplorerGame extends GameView {
         paint.setColor(0xFFD8453C);
         c.drawRect(pr - cw * 0.12f, pt + dp(4f), pr - dp(4f), pt + cw * 0.12f, paint);
         float text = ch / dp(240f);
-        bold(c, LANDMARKS[p.type], pl, pb + ch * 0.12f, 17f * text, 0xFF3A2A1A, Paint.Align.LEFT);
-        label(c, p.reach + "  ·  " + KF_NAME[p.phase].toLowerCase(java.util.Locale.US), pl, pb + ch * 0.20f, 11f * text,
+        bold(c, LANDMARKS[p.type], pl, pb + ch * 0.11f, 17f * text, 0xFF3A2A1A, Paint.Align.LEFT);
+        label(c, p.reach + "  ·  " + KF_NAME[p.phase].toLowerCase(java.util.Locale.US), pl, pb + ch * 0.195f, 14f * text,
                 0xFF5A4A3A, Paint.Align.LEFT);
-        label(c, p.caption, pl, pb + ch * 0.27f, 10f * text, 0xFF7A6A5A, Paint.Align.LEFT);
+        label(c, p.caption, pl, pb + ch * 0.275f, 14f * text, 0xFF6A5A4A, Paint.Align.LEFT);
     }
 
     /* ---------- the GPU batch: one drawBitmapMesh for thousands of small shapes ---------- */
@@ -6201,9 +6554,14 @@ final class RiverExplorerGame extends GameView {
         private final int[] color = new int[MAX];
         private final boolean[] gravity = new boolean[MAX];
         private int next;
+        /** The 3D page throws its own spray, in the river; this one is only for the flat picture. */
+        boolean mute;
 
         void spawn(float px, float py, float pvx, float pvy, float seconds, float radius, int argb,
                    boolean falls) {
+            if (mute) {
+                return;
+            }
             int i = next;
             next = (next + 1) % MAX;
             x[i] = px;

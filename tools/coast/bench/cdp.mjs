@@ -5,7 +5,8 @@ const HERE = path.dirname(new URL(import.meta.url).pathname);
 export const TMP = fs.realpathSync(os.tmpdir());          // profiles and frames: never in the repo
 export const PAGE = path.resolve(HERE, '../../../app/src/main/assets/coastflight');
 const CH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-export async function open(dir, { w = 1896, h = 811 } = {}) {
+// page/mock/up: another page of ours (tools/scene), the script that goes before it, and what says it has started
+export async function open(dir, { w = 1896, h = 811, page = 'fly.html', mock = HERE + '/mock.js', up = '!!window.wakeDebug && !!window.__raf' } = {}) {
   const prof = fs.mkdtempSync(path.join(TMP, 'coast-prof-'));
   const p = spawn(CH, ['--headless=new', `--user-data-dir=${prof}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
     '--hide-scrollbars', '--mute-audio', '--disable-background-networking', '--disable-extensions', `--window-size=${w},${h}`,
@@ -23,11 +24,11 @@ export async function open(dir, { w = 1896, h = 811 } = {}) {
   const send = (method, params = {}) => new Promise((a, b) => { const i = ++id; wait.set(i, [a, b]); ws.send(JSON.stringify({ id: i, method, params })); });
   await send('Runtime.enable'); await send('Page.enable'); await send('Log.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: fs.readFileSync(HERE + '/mock.js', 'utf8') });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: fs.readFileSync(mock, 'utf8') });
   const ev = async e => { const r = await send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true });
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
-  await send('Page.navigate', { url: 'file://' + path.resolve(dir) + '/fly.html' });
-  for (let i = 0; i < 200; i++) { await new Promise(r => setTimeout(r, 50)); try { if (await ev('!!window.wakeDebug && !!window.__raf')) break; } catch (e) { /* loading */ } }
+  await send('Page.navigate', { url: 'file://' + path.resolve(dir) + '/' + page });
+  for (let i = 0; i < 200; i++) { await new Promise(r => setTimeout(r, 50)); try { if (await ev(up)) break; } catch (e) { /* loading */ } }
   // toDataURL straight after a frame, so nothing depends on the compositor; hud=true takes the page as shown
   const shot = async (file, { hud = false, q = 0.92 } = {}) => {
     if (hud) { await new Promise(r => setTimeout(r, 120)); const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(file, Buffer.from(r.data, 'base64')); return; }

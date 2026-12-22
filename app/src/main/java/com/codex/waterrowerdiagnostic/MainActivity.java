@@ -81,7 +81,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity
-        implements CoastFlightGame.Host, SpaceGame.Host, HandleSensor.Listener, HeartRateSensor.Listener {
+        implements CoastFlightGame.Host, SpaceGame.Host, ScenePage.Host, HandleSensor.Listener, HeartRateSensor.Listener {
     private static final String ACTION_USB_PERMISSION =
             "com.codex.waterrowerdiagnostic.USB_PERMISSION";
     private static final String APP_NAME = "WAKE";
@@ -2114,6 +2114,7 @@ public class MainActivity extends Activity
         shuffleActive = true;
         settleShuffleRecords();
         game.seedSpeed(carrySpeed);
+        shuffleOverlay.setGame(game);
         shuffleOverlay.setBoss(boss, SHUFFLE_TITLES[pick], shuffleBossMaxHp);
         shuffleOverlay.setWildcard(shuffleWildcard, wildcardName(shuffleWildcard),
                 wildcardDetail(shuffleWildcard));
@@ -4439,6 +4440,23 @@ public class MainActivity extends Activity
         }
     }
 
+    /* ---------- ScenePage.Host ---------- */
+
+    /** Forced, like SPACE's: frame times and page errors are how the tablet is judged. */
+    @Override
+    public void onSceneReport(String scene, String stage, String detail) {
+        log("Scene " + scene + " " + stage + ": " + detail);
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("scene", scene);
+            payload.put("stage", stage);
+            payload.put("detail", detail == null ? "" : detail);
+            publishEvent("scene", payload, true);
+        } catch (JSONException e) {
+            setUploadStatus("Event failed: " + e.getMessage());
+        }
+    }
+
     /* ---------- CoastFlightGame.Host ---------- */
 
     @Override
@@ -4491,7 +4509,7 @@ public class MainActivity extends Activity
             if (root.getWidth() <= 0 || root.getHeight() <= 0) {
                 return;
             }
-            Bitmap shot;
+            final Bitmap shot;
             try {
                 shot = Bitmap.createBitmap(root.getWidth(), root.getHeight(), Bitmap.Config.ARGB_8888);
             } catch (OutOfMemoryError e) {
@@ -4503,7 +4521,31 @@ public class MainActivity extends Activity
             if (shotButton != null) {
                 shotButton.setVisibility(View.INVISIBLE);
             }
+            // The 3D pages are drawn by the GPU, outside the view draw pass, and came out blank (3.39).
+            // PixelCopy reads the window as shown; give the button's absence a moment to reach it.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                root.postDelayed(() -> {
+                    try {
+                        android.view.PixelCopy.request(getWindow(), shot, result -> {
+                            if (result != android.view.PixelCopy.SUCCESS) {
+                                root.draw(new Canvas(shot));
+                            }
+                            sendScreenshot(label, shot);
+                        }, new Handler(Looper.getMainLooper()));
+                    } catch (IllegalArgumentException e) {
+                        root.draw(new Canvas(shot));
+                        sendScreenshot(label, shot);
+                    }
+                }, 80);
+                return;
+            }
             root.draw(new Canvas(shot));
+            sendScreenshot(label, shot);
+        }
+    }
+
+    private void sendScreenshot(String label, Bitmap shot) {
+        if (BuildConfig.SCREENSHOT_UPLOAD) {
             if (shotButton != null) {
                 shotButton.setVisibility(View.VISIBLE);
             }
@@ -4867,18 +4909,25 @@ public class MainActivity extends Activity
         if (game.getParent() instanceof ViewGroup) {
             ((ViewGroup) game.getParent()).removeView(game);
         }
-        if (overlay == null) {
+        // The game's own page (CANYON, RIVER) goes over the game and under SHUFFLE's overlay.
+        View page = game.pageView();
+        if (overlay == null && page == null) {
             root.addView(game, gameParams);
         } else {
             FrameLayout stack = new FrameLayout(this);
             stack.addView(game, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-            // The overlay outlives the screen it was last in, so detach it first.
-            if (overlay.getParent() instanceof ViewGroup) {
-                ((ViewGroup) overlay.getParent()).removeView(overlay);
+            for (View over : new View[] {page, overlay}) {
+                if (over == null) {
+                    continue;
+                }
+                // The overlay outlives the screen it was last in, so detach it first.
+                if (over.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) over.getParent()).removeView(over);
+                }
+                stack.addView(over, new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
             }
-            stack.addView(overlay, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
             root.addView(stack, gameParams);
         }
         return root;

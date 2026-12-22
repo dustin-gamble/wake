@@ -251,7 +251,7 @@ function setLevel(n) {
 function loadLevel() {
   var n = 3;
   try {
-    var s = window.localStorage.getItem('cf.level');
+    var s = window.localStorage.getItem(window.LEVEL_KEY || 'cf.level');
     if (s !== null && s !== undefined && s !== '') {
       n = parseInt(s, 10) || 0;
     }
@@ -261,7 +261,7 @@ function loadLevel() {
 
 function keepLevel() {
   try {
-    window.localStorage.setItem('cf.level', String(quality.level));
+    window.localStorage.setItem(window.LEVEL_KEY || 'cf.level', String(quality.level));
   } catch (e) { /* it will be learned again */ }
 }
 

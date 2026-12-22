@@ -253,6 +253,7 @@ abstract class GameView extends View {
         s4StrokeBase = -1;
         lastMeterStrokes = -1;
         strokeCatchUpAtMs = 0;
+        onResume();
         postInvalidateOnAnimation();
     }
 
@@ -265,6 +266,24 @@ abstract class GameView extends View {
     }
 
     protected void onStop() {
+    }
+
+    /** Back from {@link #stop} by way of {@link #resume}, not {@link #start}: SHUFFLE's look at the gauges. */
+    protected void onResume() {
+    }
+
+    /** A view this game wants stacked over itself, under anything the activity adds (3.39), or null. */
+    android.view.View pageView() {
+        return null;
+    }
+
+    /**
+     * Where SHUFFLE may put its wildcard card and its boss without covering this game's own panels (3.39), in
+     * dp: the card's left and top, how far the boss's middle is from the right edge, and the boss's width.
+     * Null for the usual places, top left and top centre.
+     */
+    float[] shuffleSpots() {
+        return null;
     }
 
     boolean isRunning() {

@@ -62,6 +62,13 @@ final class ShuffleOverlayView extends View {
     static final int WILD_RATE_CAP = 2;
     static final int WILD_NO_REST = 3;
     private int wildKind = WILD_NONE;
+    /** The game underneath, which may know better where its own panels leave room. */
+    private GameView under;
+
+    void setGame(GameView game) {
+        under = game;
+    }
+
     private String wildName = "";
     private String wildDetail = "";
     private float wildAge = 99f;
@@ -333,8 +340,10 @@ final class ShuffleOverlayView extends View {
         float breathe = 0.6f + 0.4f * (float) Math.sin(wildAge * 3.0);
         float bw = dp(250f) * pop;
         float bh = dp(50f);
-        float left = dp(14f) - (1f - in) * dp(40f);
-        rect.set(left, dp(10f), left + bw, dp(10f) + bh);
+        float[] spots = under == null ? null : under.shuffleSpots();
+        float left = dp(spots == null ? 14f : spots[0]) - (1f - in) * dp(40f);
+        float cardTop = dp(spots == null ? 10f : spots[1]);
+        rect.set(left, cardTop, left + bw, cardTop + bh);
         card.setAlpha((int) (230 * in));
         c.drawRoundRect(rect, dp(10f), dp(10f), card);
         ring.setStrokeWidth(dp(2f));
@@ -365,13 +374,20 @@ final class ShuffleOverlayView extends View {
         boolean down = bossDownAge < 3f;
         // Clamped: on a narrow layout w - 300dp goes negative, which inverts the bar's rect and
         // draws nothing at all.
-        float bw = Math.max(dp(140f), Math.min(w - dp(300f), dp(460f)));
-        float cx = w / 2f;
+        float[] spots = under == null ? null : under.shuffleSpots();
+        float bw = Math.max(dp(140f), Math.min(w - dp(300f), dp(spots == null ? 460f : spots[3])));
+        float cx = spots == null ? w / 2f : w - dp(spots[2]);
         float top = dp(14f);
         // The whole boss shakes for a moment after a hit.
         float shake = bossHitAge < 0.3f ? (1f - bossHitAge / 0.3f) * dp(5f) : 0f;
         float jitter = shake * (float) Math.sin(bossHitAge * 90.0);
 
+        if (spots != null && !down) {
+            // Over a picture rather than a flat sky, so the lettering needs something behind it.
+            rect.set(cx - bw / 2f - dp(6f), dp(6f), cx + bw / 2f + dp(6f), top + dp(86f));
+            card.setAlpha(230);
+            c.drawRoundRect(rect, dp(8f), dp(8f), card);
+        }
         // Head, bobbing; it falls off the top when beaten.
         float headR = dp(22f);
         float bob = (float) Math.sin(System.currentTimeMillis() / 420.0) * dp(3f);
@@ -428,7 +444,7 @@ final class ShuffleOverlayView extends View {
             big.setColor(good);
             big.setAlpha((int) (255 * Math.max(0f, 1f - bossDownAge / 3f)));
             big.setTextSize(dp(34f) * (0.7f + 0.3f * t));
-            c.drawText(bossDownText, cx, barTop + dp(76f), big);
+            c.drawText(bossDownText, w / 2f, barTop + dp(76f), big);
         }
     }
 

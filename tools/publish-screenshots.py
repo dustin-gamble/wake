@@ -11,7 +11,7 @@ choose into docs/screenshots/, scales them down for the web, and rebuilds the ga
 
 Publishing is deliberate, one image at a time: LOOK AT EACH IMAGE FIRST. The gauges screen and the
 diagnostics drawer can show a network address, and anything on screen becomes public on push.
-Coast Flight comes out blank from the in-app capture (WebGL); use a hardware screenshot for it.
+The in-app capture includes the 3D pages since 3.39.
 """
 import json
 import re

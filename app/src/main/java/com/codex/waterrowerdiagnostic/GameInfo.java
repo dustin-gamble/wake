@@ -42,9 +42,9 @@ final class GameInfo {
      * the rower opens that card's popup with this version recorded under {@link #seenKey}.
      */
     private static final String[][] NEW_LOOK = {
-            {"ZOMBIE RUN", "3.26"}, {"ROW RUNNER", "3.26"}, {"RIVER", "3.26"}, {"SKYLINE", "3.26"},
+            {"ZOMBIE RUN", "3.26"}, {"ROW RUNNER", "3.26"}, {"RIVER", "3.39"}, {"SKYLINE", "3.26"},
             {"COACH", "3.26"},
-            {"TUG OF WAR", "3.27"}, {"NIGHT GRID", "3.27"}, {"CANYON", "3.27"}, {"RACE", "3.27"},
+            {"TUG OF WAR", "3.27"}, {"NIGHT GRID", "3.27"}, {"CANYON", "3.39"}, {"RACE", "3.27"},
             {"WAVE RIDER", "3.27"},
             {"COMICS", "3.33"}, {"STARSHIP", "3.38"}, {"DUNGEON", "3.33"}, {"COAST FLIGHT", "3.38"},
             {"FIRE BRIGADE", "3.35"},
@@ -86,7 +86,7 @@ final class GameInfo {
             case "ROW RUNNER":
                 return "Twice the size, crisp pixel art. The drive is the push; stomps freeze for impact.";
             case "RIVER":
-                return "The boat surges on the drive and glides on the recovery. Oars bite, feather and drip.";
+                return "A real river now: banks, woods and sky mirrored in moving water, in the season outside your window. You sit in a varnished skiff, and its oars catch, pull and feather with yours.";
             case "SKYLINE":
                 return "A crane in the city hoists a block on every drive and drops it on the roof.";
             case "COACH":
@@ -96,7 +96,7 @@ final class GameInfo {
             case "NIGHT GRID":
                 return "Your water wheel is the power station - every drive sends a surge racing to the town.";
             case "CANYON":
-                return "FLY: the plane climbs on the drive through a canyon with real depth. DRIVE: a low chase camera at full speed.";
+                return "FLY is real 3D: a biplane down a red-rock canyon, over the river and under the arches, from afternoon light to dusk. Same rings, same roads, same rival. DRIVE is as it was.";
             case "RACE":
                 return "Broadcast camera on your boat - the gap is drawn on the water, with a coach launch and a cheering bank.";
             case "WAVE RIDER":
