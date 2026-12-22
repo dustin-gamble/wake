@@ -220,10 +220,15 @@ class CoastFlightGame extends GameView {
             if (!ticking) {
                 return;
             }
-            postInvalidateOnAnimation();
+            nextFrame();
             ui.postDelayed(this, TICK_MS);
         }
     };
+
+    @Override
+    protected boolean coveredByPage() {
+        return pageReady;
+    }
 
     /**
      * The page owns every pixel once it is up, so this draws only while it is not. The push is

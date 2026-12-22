@@ -750,63 +750,6 @@ final class StarshipArt {
         return b;
     }
 
-    /** The Lumen Choir's flagship, bow to the LEFT: a long lens of pale crystal with three spires. */
-    static Bitmap flagship(int width) {
-        int height = Math.round(width * 0.42f);
-        Bitmap b = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(b);
-        float k = width / 1000f;
-        c.scale(k, k);
-        Paint f = fill();
-        Paint s = stroke(3f);
-        // Spires.
-        float[] sx = {380, 520, 660};
-        float[] sh = {150, 210, 130};
-        for (int i = 0; i < 3; i++) {
-            Path sp = new Path();
-            sp.moveTo(sx[i] - 40, 230);
-            sp.lineTo(sx[i] - 6, 230 - sh[i]);
-            sp.lineTo(sx[i] + 6, 230 - sh[i]);
-            sp.lineTo(sx[i] + 40, 230);
-            sp.close();
-            f.setColor(0xFFFFFFFF);
-            f.setShader(new LinearGradient(sx[i] - 40, 0, sx[i] + 40, 0, 0xFFF4ECFF, 0xFF6A50B0, Shader.TileMode.CLAMP));
-            c.drawPath(sp, f);
-        }
-        // The lens.
-        Path lens = new Path();
-        lens.moveTo(10, 250);
-        lens.cubicTo(200, 170, 760, 160, 990, 230);
-        lens.cubicTo(760, 330, 220, 330, 10, 250);
-        lens.close();
-        f.setColor(0xFFFFFFFF);
-        f.setShader(new LinearGradient(0, 165, 0, 330,
-                new int[] {0xFFFBF6FF, 0xFFC0A8F0, 0xFF6A50B0, 0xFF2A1E50}, new float[] {0f, 0.3f, 0.7f, 1f},
-                Shader.TileMode.CLAMP));
-        c.drawPath(lens, f);
-        f.setShader(null);
-        // Facets and glowing seams.
-        s.setStrokeWidth(2.5f);
-        s.setColor(0xB0FFFFFF);
-        c.save();
-        c.clipPath(lens);
-        for (int i = 0; i < 14; i++) {
-            float x = 60 + i * 66;
-            c.drawLine(x, 160, x + 40, 340, s);
-        }
-        s.setColor(0xFFE8D8FF);
-        s.setStrokeWidth(4f);
-        c.drawLine(10, 250, 990, 232, s);
-        c.restore();
-        // A ring of lights along the belly.
-        f.setColor(0xFFFFFFFF);
-        for (int i = 0; i < 24; i++) {
-            float x = 80 + i * 36;
-            c.drawCircle(x, 278 + (float) Math.sin(i * 0.5f) * 6, 3.5f, f);
-        }
-        return b;
-    }
-
     /* ================================================================ rocks ===== */
 
     /** One asteroid, lit from the upper left, with craters. */
@@ -1602,22 +1545,20 @@ final class StarshipArt {
     }
 
     /**
-     * Runs one scene's bake off the screen's thread and hands the finished set over whole. Starting again,
-     * or stopping, drops whatever was still being painted.
+     * Runs one scene's bake off the screen's thread and hands it over in parts, in the order they were
+     * painted. Starting again, or stopping, drops whatever was still being painted.
      */
     static final class Baker {
         private volatile int current;
-        private Object done;
+        private final java.util.ArrayDeque<Object> done = new java.util.ArrayDeque<>();
 
         void start(final Bake job) {
             stop();
             final int id = current;
             Thread t = new Thread(() -> {
-                Object kit = job.run(id);
-                synchronized (Baker.this) {
-                    if (live(id)) {
-                        done = kit;
-                    }
+                Object last = job.run(id);
+                if (last != null) {
+                    post(id, last);
                 }
             }, "starship-bake");
             t.start();
@@ -1625,18 +1566,25 @@ final class StarshipArt {
 
         synchronized void stop() {
             current++;
-            done = null;
+            done.clear();
         }
 
         boolean live(int id) {
             return id == current;
         }
 
-        /** The finished set, once; null until then. */
+        /** Hands over a part that is ready before the rest. False: nobody wants it any more, so give up. */
+        synchronized boolean post(int id, Object part) {
+            if (!live(id)) {
+                return false;
+            }
+            done.add(part);
+            return true;
+        }
+
+        /** The next finished part, once; null when there is none waiting. */
         synchronized Object take() {
-            Object kit = done;
-            done = null;
-            return kit;
+            return done.poll();
         }
     }
 
@@ -1972,7 +1920,7 @@ final class StarshipArt {
             q.box(32, y - 19, 37, y + 19, 0x50000000, 0.3f);
             q.box(4, y - 17, 10, y + 17, 0xFF120E14, 0f);
             q.lamp(4, y - 13, 8, y + 13, 0xD0FF8A40);
-            q.pool(6, y, 17, 0x90FF7A30);
+            q.pool(6, y, 17, 0xA0A884FF);
         }
 
         // The hull: top strake, waist and belly, each facing its own way.
@@ -2165,20 +2113,20 @@ final class StarshipArt {
     static Bitmap varrak(int width, int seed, int wounds, Light l) {
         Relief q = new Relief(width, Math.round(width * 0.3f), width / 900f);
         java.util.Random r = new java.util.Random(seed);
-        int iron = 0xFF94604A;
-        int dark = 0xFF4A2A20;
+        int iron = 0xFF7C6A64;
+        int dark = 0xFF382A2A;
         // Rams: thick at the root, hooked in at the tip.
         float[] mx = {742, 800, 852, 892};
-        q.bend(Relief.band(mx, new float[] {84, 82, 92, 122}, new float[] {122, 104, 108, 128}), 0xFF7A4634,
+        q.bend(Relief.band(mx, new float[] {84, 82, 92, 122}, new float[] {122, 104, 108, 128}), 0xFF62504C,
                 0, 82, 0, 122, -0.8f, 0.6f);
-        q.bend(Relief.band(mx, new float[] {150, 166, 162, 142}, new float[] {188, 190, 178, 148}), 0xFF6A3A2C,
+        q.bend(Relief.band(mx, new float[] {150, 166, 162, 142}, new float[] {188, 190, 178, 148}), 0xFF54403C,
                 0, 150, 0, 190, -0.6f, 0.85f);
         q.lampLine(790, 134, 806, 134, 22f, 0xFFFF6A24);
         q.pool(798, 134, 62, 0xB0FF4A14);
         // Engines: three furnace mouths.
         for (int i = 0; i < 3; i++) {
             float y = 113 + i * 22;
-            q.bend(q.quad(56, y - 8, 22, y - 10, 22, y + 10, 56, y + 8), 0xFF6A5044, 0, y - 10, 0, y + 10, -0.9f, 0.9f);
+            q.bend(q.quad(56, y - 8, 22, y - 10, 22, y + 10, 56, y + 8), 0xFF5E5250, 0, y - 10, 0, y + 10, -0.9f, 0.9f);
             q.lamp(20, y - 6, 26, y + 6, 0xFFFFB060);
         }
         float[] segX = {40, 164, 296, 436, 586};
@@ -2230,12 +2178,12 @@ final class StarshipArt {
             while (x < b - 40) {
                 float bw = 12 + r.nextFloat() * 24;
                 if (r.nextInt(3) == 0) {
-                    q.dome(x + 9, cy + 1, 10, 0xFF8A6450, 0.9f);
+                    q.dome(x + 9, cy + 1, 10, 0xFF7C6860, 0.9f);
                     q.tube(x + 12, cy + 1, x + 34, cy + 3, 4.5f, 0xFF3C2A24);
                     bw = 30;
                 } else {
                     q.box(x, m1[0] + 5 + r.nextFloat() * 6, x + bw, m2[0] - 5 - r.nextFloat() * 6,
-                            r.nextInt(2) == 0 ? 0xFF6E4838 : 0xFF553629, 0.55f);
+                            r.nextInt(2) == 0 ? 0xFF6A5650 : 0xFF4A3A38, 0.55f);
                     if (r.nextInt(2) == 0) {
                         q.lamp(x + 4, cy - 3, x + 4 + bw * 0.4f, cy + 1, 0xFFFF9440);
                     }
@@ -2282,24 +2230,25 @@ final class StarshipArt {
         p.close();
         q.clear(cx, cy, rad * 0.8f);
         q.plate(p, 0xFF0C0504, -0.9f);
-        q.lampPath(p, 3.5f, 0xFFFFA040);
+        q.lampPath(p, 2.2f, 0xC8FF7A2C);
         q.pool(cx, cy, rad * 1.15f, 0xF0FF7A20);
         q.pool(cx - rad * 0.2f, cy + rad * 0.1f, rad * 0.5f, 0xFFFFE0A0);
         q.pool(cx, cy, rad * 2.4f, 0x50FF5A18);
     }
 
     /**
-     * The Lumen Choir's flagship, bow to the LEFT, 1000 by 420: a hull cut like a gemstone, organ-pipe
-     * spires along its back with tall lit windows, and light moving somewhere inside it.
+     * The Lumen Choir's flagship, bow to the LEFT, 1000 by 420: a hull cut like a dark gemstone, organ-pipe
+     * spires along its back, and a few hot windows. Only the facets turned to the sun are bright. The tall
+     * spires stand forward: the jump-drive card covers the sky above the stern.
      */
     static Bitmap choirShip(int width, Light l) {
         Relief q = new Relief(width, Math.round(width * 0.42f), width / 1000f);
         java.util.Random r = new java.util.Random(31);
         // Spires in two choirs, back row first. Each is a prism: a bright face, a dark face, a cap.
         float[][] sp = {
-                {318, 128, 22}, {350, 158, 24}, {402, 138, 22}, {470, 152, 24}, {556, 170, 26}, {612, 132, 22},
-                {704, 122, 22}, {748, 84, 20}, {806, 62, 18},
-                {380, 172, 34}, {520, 212, 42}, {660, 156, 34}, {446, 118, 26}, {590, 128, 28}, {286, 66, 22}};
+                {246, 104, 20}, {300, 150, 24}, {352, 128, 22}, {404, 190, 26}, {476, 134, 24}, {556, 84, 24},
+                {640, 62, 22}, {716, 48, 20}, {790, 40, 18},
+                {324, 172, 32}, {436, 212, 42}, {516, 116, 32}, {376, 112, 26}, {590, 66, 28}, {680, 52, 24}};
         for (int i = 0; i < sp.length; i++) {
             float x = sp[i][0];
             float ht = sp[i][1];
@@ -2308,26 +2257,30 @@ final class StarshipArt {
             float base = 226;
             float shoulder = base - ht * 0.72f;
             float tip = base - ht;
-            int col = back ? 0xFF7E6CB4 : 0xFFB6A4E4;
+            int col = back ? 0xFF322B50 : 0xFF484070;
             q.face(q.quad(x - wd, base, x - wd * 0.62f, shoulder, x, shoulder - 3, x, base), col, -0.62f, -0.15f);
             q.face(q.quad(x, base, x, shoulder - 3, x + wd * 0.62f, shoulder, x + wd, base),
-                    mix(col, 0xFF3A2A70, 0.35f), 0.66f, -0.05f);
-            q.face(q.quad(x - wd * 0.62f, shoulder, x - 1, tip, x + 1, tip, x, shoulder - 3), mix(col, 0xFFFFFFFF, 0.3f),
+                    mix(col, 0xFF120E26, 0.55f), 0.80f, 0.05f);
+            q.face(q.quad(x - wd * 0.62f, shoulder, x - 1, tip, x + 1, tip, x, shoulder - 3), mix(col, 0xFFFFFFFF, 0.12f),
                     -0.5f, -0.55f);
             q.face(q.quad(x, shoulder - 3, x - 1, tip, x + 1, tip, x + wd * 0.62f, shoulder), col, 0.5f, -0.35f);
             // Lancet windows, and the seam down the ridge.
-            int slots = back ? 2 : 4;
+            // Down to where the hull begins; it stands in front of their feet.
+            float foot = 172;
+            int slots = shoulder > 150 ? 0 : back ? 1 : 3;
             for (int j = 0; j < slots; j++) {
-                float y0 = shoulder + (base - shoulder) * (0.08f + 0.86f * j / slots);
-                float y1 = y0 + (base - shoulder) * 0.62f / slots;
+                float y0 = shoulder + (foot - shoulder) * (0.10f + 0.80f * (j + 0.4f * r.nextFloat()) / slots);
+                float y1 = y0 + (foot - shoulder) * 0.34f / slots;
                 float sl = wd * (0.30f + 0.04f * j);
-                q.lampLine(x - sl, y0 + 3, x - sl - 1, y1, back ? 2.5f : 4f, r.nextInt(4) == 0 ? 0x80FFE0F8 : 0xF0FFF0D8);
-                if (!back) {
-                    q.lampLine(x + sl, y0 + 3, x + sl + 1, y1, 3f, 0xB0D8B8FF);
+                if (r.nextInt(3) != 0) {
+                    q.lampLine(x - sl, y0, x - sl - 1, y1, back ? 2f : 3.5f, 0xE0FFC070);
+                    q.pool(x - sl, (y0 + y1) / 2, 11, 0x40FF9A40);
                 }
             }
-            q.lampLine(x, tip + 2, x, shoulder, 2.5f, 0xE0F0E4FF);
-            q.pool(x, tip + 4, back ? 9 : 15, 0xB0E8D8FF);
+            q.lampLine(x, tip + 3, x, shoulder, 1.5f, 0x60C0A8F0);
+            if (!back) {
+                q.pool(x, tip + 4, 10, 0xA0D8C8FF);
+            }
         }
         // The hull: a gem in five bands of facets, each turned its own way.
         float[] sx = {8, 90, 176, 268, 372, 470, 566, 668, 762, 858, 930, 994};
@@ -2342,16 +2295,16 @@ final class StarshipArt {
             }
         }
         Path hull = Relief.band(sx, up, dn);
-        q.bend(hull, 0xFFA894DC, 0, 174, 0, 326, -0.9f, 0.9f);
+        q.bend(hull, 0xFF4A4070, 0, 174, 0, 326, -0.9f, 0.9f);
         q.clip(hull);
         for (int j = 0; j < 5; j++) {
             float ny = -0.86f + 1.72f * (j + 0.5f) / 5f;
             for (int i = 0; i + 1 < sx.length; i++) {
-                float nx = (sx[i] - 470) / 1100f;
+                float nx = (sx[i] - 330) / 760f;
                 for (int t = 0; t < 2; t++) {
-                    float jx = (r.nextFloat() - 0.5f) * 0.75f;
-                    float jy = (r.nextFloat() - 0.5f) * 0.55f;
-                    int col = mix(0xFFC4B2F2, 0xFF6E58B8, r.nextFloat());
+                    float jx = (r.nextFloat() - 0.5f) * 0.85f;
+                    float jy = (r.nextFloat() - 0.5f) * 0.70f;
+                    int col = mix(0xFF584E84, 0xFF1C1634, r.nextFloat());
                     boolean flip = ((i + j) & 1) == 0;
                     Path p;
                     if (t == 0) {
@@ -2366,32 +2319,32 @@ final class StarshipArt {
                 }
             }
         }
-        // Light inside: deep pools, brighter where the spires root.
-        q.pool(330, 250, 120, 0x50B070FF);
-        q.pool(560, 236, 170, 0x60C890FF);
-        q.pool(780, 246, 110, 0x50A060F0);
-        // Gold tracery along two of the cuts, uneven.
+        // Something glowing deep inside, low amidships.
+        q.pool(420, 262, 90, 0x305030A0);
+        // Tracery along one cut, broken.
         for (int i = 0; i + 1 < sx.length; i++) {
-            q.lampLine(sx[i], y[2][i], sx[i + 1], y[2][i + 1], 2.5f, r.nextInt(3) == 0 ? 0x60FFE8C0 : 0xC0FFE8C0);
-            if (i > 1 && i < 9) {
-                q.lampLine(sx[i], y[4][i], sx[i + 1], y[4][i + 1], 2f, 0x70E0C8FF);
+            if (r.nextInt(3) != 0) {
+                q.lampLine(sx[i], y[2][i], sx[i + 1], y[2][i + 1], 1.6f, 0x70E8C890);
             }
         }
-        // The nave: a run of tall windows amidships, taller toward the middle.
-        for (int i = 0; i < 26; i++) {
-            float x = 300 + i * 17.5f;
-            if (r.nextInt(7) == 0) {
-                continue;
+        // Windows: hot, few, in uneven runs along the waist and one short run below it.
+        float x = 214;
+        while (x < 850) {
+            int run = 2 + r.nextInt(5);
+            for (int i = 0; i < run; i++) {
+                float ht = 6 + 5 * r.nextFloat();
+                q.lampLine(x, 254 - ht / 2, x, 254 + ht / 2, 3.6f, r.nextInt(6) == 0 ? 0xFFFFE8C0 : 0xFFFFB054);
+                x += 11;
             }
-            float ht = 9 + 17 * (float) Math.sin(Math.PI * (i + 0.5f) / 26f);
-            q.lampLine(x, 256 - ht / 2, x, 256 + ht / 2, 4f, r.nextInt(5) == 0 ? 0xFFFFD8F0 : 0xFFFFF2D0);
+            q.pool(x - run * 5.5f, 254, 15 + run * 5, 0x34FF8A30);
+            x += 26 + r.nextFloat() * 70;
         }
-        q.pool(520, 256, 210, 0x38FFE0A0);
+        for (int i = 0; i < 4; i++) {
+            q.lamp(560 + i * 13, 292, 566 + i * 13, 296, 0xFFFFA850);
+        }
         q.unclip();
         // The prow lamp and the engines.
         q.lamp(4, 247, 16, 252, 0xFFFFFFFF);
-        q.pool(14, 250, 26, 0xC0E8D8FF);
-        q.pool(984, 231, 24, 0xE0FFC8F0);
         return q.light(l);
     }
 
@@ -2619,5 +2572,218 @@ final class StarshipArt {
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         b.setPixels(out, 0, w, 0, 0, w, h);
         return b;
+    }
+
+    /* ================================================================ chapter 6: small craft and damage ===== */
+
+    /** A sprite with a dark edge {@code px} wide all round it, so it stands off whatever is behind. */
+    static Bitmap outlined(Bitmap src, float px, int colour) {
+        Bitmap b = Bitmap.createBitmap(src.getWidth(), src.getHeight(), Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        Paint q = new Paint(Paint.FILTER_BITMAP_FLAG);
+        q.setColorFilter(new android.graphics.LightingColorFilter(0xFF000000, colour & 0x00FFFFFF));
+        for (int i = 0; i < 12; i++) {
+            double a = i * Math.PI / 6;
+            c.drawBitmap(src, (float) Math.cos(a) * px, (float) Math.sin(a) * px, q);
+        }
+        q.setColorFilter(null);
+        c.drawBitmap(src, 0, 0, q);
+        return b;
+    }
+
+    /**
+     * A Varrak fighter in profile, nose to the LEFT, 160 by 67: a crimson dart with bone-edged wings.
+     * {@code roll} (radians) swings the near wing down toward us or up, so a weave is a row of these.
+     */
+    static Bitmap dart(int width, float roll, Light l) {
+        Relief q = new Relief(width, Math.round(width * 0.42f), width / 160f);
+        java.util.Random r = new java.util.Random(8);
+        int red = 0xFFC4462C;
+        int deep = 0xFF6A2018;
+        int bone = 0xFFF0DCC0;
+        float cy = 33;
+        float s = (float) Math.sin(roll);
+        float near = 29f * s;
+        float far = -24f * s;
+        // The far wing, behind the hull.
+        q.face(q.quad(72, cy - 1, 112, cy - 1, 146, cy + far, 130, cy + far), deep, 0.1f, s > 0 ? 0.3f : -0.6f);
+        q.face(q.quad(72, cy - 1, 76, cy - 1, 134, cy + far, 130, cy + far), mix(bone, deep, 0.4f), -0.3f, -0.4f);
+        // Tail fin.
+        q.face(q.quad(112, 24, 141, 5, 151, 7, 140, 27), red, -0.35f, -0.25f);
+        q.face(q.quad(112, 24, 141, 5, 144, 5, 117, 24), bone, -0.4f, -0.4f);
+        // Hull.
+        float[] hx = {4, 32, 60, 96, 126, 152};
+        float[] top = {34, 26.5f, 22, 19.5f, 20, 26};
+        float[] bot = {36, 40.5f, 45, 47, 46, 40};
+        Path hull = Relief.band(hx, top, bot);
+        q.bend(hull, red, 0, 19, 0, 47, -0.95f, 0.95f);
+        q.clip(hull);
+        q.armour(new float[] {50, 150}, new float[] {20, 20}, new float[] {33, 33}, 2, 12, 30, 0.4f, r);
+        q.box(0, 36.5f, 160, 39.5f, 0xE0301410, -0.5f);
+        q.box(84, 25, 104, 28.5f, bone, 0.2f);
+        q.box(108, 25, 113, 28.5f, bone, 0.2f);
+        q.seam(62, 20, 58, 47, 1.6f, 0.7f);
+        q.seam(118, 18, 122, 48, 1.6f, 0.7f);
+        q.unclip();
+        // The eye.
+        q.box(18, 28.5f, 47, 34.5f, 0xFF140606, -0.5f);
+        q.lamp(23, 30, 43, 33, 0xFFFFE070);
+        q.pool(33, 31.5f, 15, 0x90FFA030);
+        // The gun under the chin.
+        q.tube(12, 42, 58, 42, 3.4f, 0xFF3A2A28);
+        // The near wing, over the hull, with its pod.
+        q.face(q.quad(64, cy + 3, 122, cy + 4, 151, cy + 4 + near, 131, cy + 4 + near), red, -0.12f, s > 0 ? -0.72f : 0.62f);
+        q.face(q.quad(98, cy + 4, 122, cy + 4, 151, cy + 4 + near, 143, cy + 4 + near), deep, -0.05f, s > 0 ? -0.6f : 0.7f);
+        q.face(q.quad(64, cy + 3, 70, cy + 3, 136, cy + 4 + near, 131, cy + 4 + near), bone, -0.45f, s > 0 ? -0.6f : 0.3f);
+        q.tube(118, cy + 4 + near, 156, cy + 4 + near, 4.5f, 0xFF50343A);
+        // The burner.
+        q.tube(146, 33, 157, 33, 13, 0xFF4A3A38);
+        q.lamp(155, 28, 159, 38, 0xFFFFE0A0);
+        q.pool(156, 33, 13, 0xC0FF8A30);
+        return outlined(q.light(l), width / 160f * 1.5f, 0xFF05030A);
+    }
+
+    /** A missile in profile, nose to the LEFT, 96 by 29: bone body, red nose and bands, black fins. */
+    static Bitmap missile(int width, Light l) {
+        Relief q = new Relief(width, Math.round(width * 0.30f), width / 96f);
+        q.face(q.quad(70, 14, 86, 3, 93, 3, 88, 14), 0xFF5A4A50, -0.3f, -0.5f);
+        q.face(q.quad(70, 15, 86, 26, 93, 26, 88, 15), 0xFF3A2E34, 0f, 0.6f);
+        q.tube(16, 14.5f, 88, 14.5f, 12.5f, 0xFFF2E6D2);
+        float[] nx = {2, 9, 17};
+        q.bend(Relief.band(nx, new float[] {14, 9.6f, 8.3f}, new float[] {15, 19.4f, 20.7f}), 0xFFFF4A2A, 0, 8, 0, 21, -0.9f, 0.9f);
+        float[] bx = {30, 35};
+        q.bend(Relief.band(bx, new float[] {8.2f, 8.2f}, new float[] {20.8f, 20.8f}), 0xFFFF4A2A, 0, 8, 0, 21, -0.9f, 0.9f);
+        bx = new float[] {60, 64};
+        q.bend(Relief.band(bx, new float[] {8.2f, 8.2f}, new float[] {20.8f, 20.8f}), 0xFFFF4A2A, 0, 8, 0, 21, -0.9f, 0.9f);
+        q.seam(48, 8, 48, 21, 1.2f, 0.7f);
+        q.lamp(39, 13, 44, 16, 0xFFFFE070);
+        q.pool(41, 14.5f, 9, 0x90FF9030);
+        q.lamp(88, 10, 91, 19, 0xFFFFE8B0);
+        return outlined(q.light(l), width / 96f * 1.2f, 0xFF05030A);
+    }
+
+    /**
+     * Tears a sprite into {@code parts} pieces along ragged lines from top to bottom, the torn edges still
+     * glowing. {@code mid[i]} becomes where piece i's middle was, from the sprite's own middle, in pixels.
+     */
+    static Bitmap[] shatter(Bitmap src, int parts, int seed, float[] mid) {
+        java.util.Random r = new java.util.Random(seed);
+        int w = src.getWidth();
+        int h = src.getHeight();
+        int steps = 7;
+        float jag = w * 0.05f;
+        float[][] cut = new float[parts + 1][steps + 1];
+        for (int i = 0; i <= parts; i++) {
+            float x = i == 0 ? -jag * 2 : i == parts ? w + jag * 2 : w * (i + (r.nextFloat() - 0.5f) * 0.3f) / parts;
+            for (int j = 0; j <= steps; j++) {
+                cut[i][j] = x + (r.nextFloat() - 0.5f) * 2f * jag;
+            }
+        }
+        Bitmap[] out = new Bitmap[parts];
+        Paint s = stroke(1f);
+        for (int i = 0; i < parts; i++) {
+            float l = w;
+            float rr = 0;
+            Path p = new Path();
+            for (int j = 0; j <= steps; j++) {
+                float y = h * j / (float) steps;
+                l = Math.min(l, cut[i][j]);
+                rr = Math.max(rr, cut[i + 1][j]);
+                if (j == 0) {
+                    p.moveTo(cut[i][j], y);
+                } else {
+                    p.lineTo(cut[i][j], y);
+                }
+            }
+            for (int j = steps; j >= 0; j--) {
+                p.lineTo(cut[i + 1][j], h * j / (float) steps);
+            }
+            p.close();
+            l = Math.max(0, l);
+            rr = Math.min(w, rr);
+            Bitmap b = Bitmap.createBitmap(Math.max(1, (int) Math.ceil(rr - l)), h, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(b);
+            c.translate(-l, 0);
+            c.save();
+            c.clipPath(p);
+            c.drawBitmap(src, 0, 0, null);
+            c.restore();
+            s.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP));
+            int[] col = {0x60FF3A10, 0xC0FF7A20, 0xFFFFE8B0};
+            float[] wd = {0.085f, 0.04f, 0.014f};
+            for (int k = 0; k < 3; k++) {
+                s.setColor(col[k]);
+                s.setStrokeWidth(w * wd[k]);
+                c.drawPath(p, s);
+            }
+            s.setXfermode(null);
+            out[i] = b;
+            mid[i] = (l + rr) / 2f - w / 2f;
+        }
+        return out;
+    }
+
+    /** What a hit leaves on a hull: a ragged hole with embers in it, and soot round it. */
+    static Bitmap scar(int size, int seed) {
+        int[] out = new int[size * size];
+        float[] a = fbm(size, size, 5, 5, 4, 0.6f, seed);
+        float[] f = fbm(size, size, 9, 9, 2, 0.6f, seed + 7);
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                int i = y * size + x;
+                float dx = ((x + 0.5f) / size - 0.5f) * 2f;
+                float dy = ((y + 0.5f) / size - 0.5f) * 2.5f;
+                float d = (float) Math.sqrt(dx * dx + dy * dy) + (a[i] - 0.5f) * 0.55f;
+                float edge = 1f - step(0.80f, 1f, Math.max(Math.abs(dx), Math.abs(dy) / 1.25f));
+                float soot = sat(1f - (d - 0.22f) / 0.72f) * edge;
+                float hole = sat((0.33f - d) / 0.07f);
+                // Only some of the torn edge is still hot, and the fire inside sits low in the hole.
+                float hot = step(0.44f, 0.66f, f[i]);
+                float lip = sat(1f - Math.abs(d - 0.33f) / 0.05f) * hot;
+                float ember = hole * sat(0.35f + dy * 1.6f) * (0.35f + 0.65f * hot);
+                out[i] = argb(sat(soot * soot * 0.95f + hole), 0.015f + 0.95f * ember + 0.60f * lip,
+                        0.012f + 0.36f * ember + 0.22f * lip, 0.02f + 0.07f * ember + 0.05f * lip);
+            }
+        }
+        Bitmap b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        b.setPixels(out, 0, size, 0, 0, size, size);
+        return b;
+    }
+
+    /** A bubble of force, alpha only: clear in the middle, bright at the edge, in a loose honeycomb.
+     * {@code from} keeps only the part to the right of that share of the width, fading in from nothing. */
+    static Bitmap bubble(int w, int h, float from) {
+        int left = (int) (w * from);
+        int[] out = new int[(w - left) * h];
+        float[] a = fbm(w, h, 6, 4, 3, 0.55f, 77);
+        float cell = w / 17f;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                float dx = ((x + 0.5f) / w - 0.5f) * 2f;
+                float dy = ((y + 0.5f) / h - 0.5f) * 2f;
+                float d2 = dx * dx + dy * dy;
+                if (d2 >= 1f || x < left) {
+                    continue;
+                }
+                float nz = (float) Math.sqrt(1f - d2);
+                float rim = 1f - nz;
+                // Honeycomb, stretched toward the edge as it would be on a ball.
+                float px = (x - w / 2f) / cell * (1f + 0.35f * d2);
+                float py = (y - h / 2f) / cell * (1f + 0.35f * d2) * 1.1547f;
+                float row = (float) Math.floor(py + 0.5f);
+                float qx = px + (((int) row & 1) == 0 ? 0f : 0.5f);
+                float ex = Math.abs(qx - (float) Math.floor(qx + 0.5f));
+                float ey = Math.abs(py - row) / 1.1547f;
+                float e = Math.max(ex, ex * 0.5f + ey * 0.866f);
+                float line = step(0.40f, 0.5f, e);
+                float v = rim * rim * (0.45f + 0.75f * a[y * w + x]) + line * (0.05f + 0.55f * rim) * step(0.25f, 0.75f, a[y * w + x]);
+                v += 0.55f * step(0.80f, 0.97f, rim) * (1f - step(0.985f, 1f, rim));
+                if (left > 0) {
+                    v *= step(from, from + 0.75f * (1f - from), (x + 0.5f) / w);
+                }
+                out[y * (w - left) + x - left] = (int) (255f * sat(v)) << 24;
+            }
+        }
+        return alpha8(out, w - left, h);
     }
 }

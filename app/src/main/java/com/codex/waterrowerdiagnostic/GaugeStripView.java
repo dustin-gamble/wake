@@ -32,6 +32,7 @@ final class GaugeStripView extends View {
     private double clockSeconds;
     private boolean clockRunning;
     private boolean clockStarted;
+    private int clockShown = -1;
 
     GaugeStripView(Context context) {
         super(context);
@@ -45,10 +46,16 @@ final class GaugeStripView extends View {
     }
 
     void setClock(double seconds, boolean running, boolean started) {
+        // Called 30 times a second, for a figure that changes far less often than that.
+        int shown = Math.round((float) seconds);       // whole seconds, as formatTime prints it
+        boolean same = running == clockRunning && started == clockStarted && shown == clockShown;
         this.clockSeconds = seconds;
         this.clockRunning = running;
         this.clockStarted = started;
-        postInvalidateOnAnimation();
+        if (!same) {
+            clockShown = shown;
+            postInvalidateOnAnimation();
+        }
     }
 
     /** Session totals, or -1 while no session is running. See {@link #setSession}. */

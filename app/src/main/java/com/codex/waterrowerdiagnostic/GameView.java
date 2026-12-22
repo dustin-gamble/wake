@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.view.Choreographer;
 import android.view.View;
 
 /**
@@ -133,7 +134,7 @@ abstract class GameView extends View {
         }
         trackStrokes(s, now);
         onStatusChanged(s);
-        postInvalidateOnAnimation();
+        nextFrame();
     }
 
     /**
@@ -332,9 +333,47 @@ abstract class GameView extends View {
         return boat.value();
     }
 
+    /**
+     * True while a web page covers this view completely (COAST FLIGHT, SPACE). The physics, the
+     * clocks and {@link #render} still run every frame, but without asking for a redraw: any redraw
+     * of this view makes Android composite the whole page again, and up to 3.37 that happened 60
+     * times a second under a page that had 25 to 40 new frames to show.
+     */
+    protected boolean coveredByPage() {
+        return false;
+    }
+
+    private boolean unseenPosted;
+    private final Choreographer.FrameCallback unseen = nanos -> {
+        unseenPosted = false;
+        if (!running) {
+            return;
+        }
+        if (coveredByPage()) {
+            frame(null);
+        } else {
+            postInvalidateOnAnimation();
+        }
+    };
+
+    /** Ask for the next frame, drawn or not. UI thread. */
+    protected final void nextFrame() {
+        if (!coveredByPage()) {
+            postInvalidateOnAnimation();
+        } else if (!unseenPosted) {
+            unseenPosted = true;
+            Choreographer.getInstance().postFrameCallback(unseen);
+        }
+    }
+
     @Override
     protected final void onDraw(Canvas canvas) {
         super.onDraw(canvas);
+        frame(canvas);
+    }
+
+    /** One step of the game. {@code canvas} is null while {@link #coveredByPage()}. */
+    private void frame(Canvas canvas) {
         long now = System.currentTimeMillis();
         float dt = lastFrameMs > 0 ? Math.min(0.1f, (now - lastFrameMs) / 1000f) : 0f;
         lastFrameMs = now;
@@ -372,7 +411,7 @@ abstract class GameView extends View {
             recordFrame(t0, System.nanoTime());
         }
         if (running) {
-            postInvalidateOnAnimation();
+            nextFrame();
         }
     }
 

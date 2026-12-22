@@ -833,31 +833,10 @@ function rowPAt(zl) {
 
 /**
  * Builds one kilometre, a few milliseconds a frame (a generator), so a kilometre never costs a
- * hitch. Since 3.32 a chunk is one vertex buffer and three index lists, each drawn in one call:
- *
- *   near  the fine terrain and the small things (beach life, buoys, half the trees), interleaved
- *         in 32 bands along the kilometre - the page starts the draw at the band the camera is
- *         in, so the part of its own kilometre behind the lens is never sent - then everything
- *         else, then the other half of the trees.
- *   mid   the fine terrain, everything else, and a prefix of the second half of the trees.
- *   far   a coarse terrain (every other row; away from the shore every other column) instead.
- *
- * "Everything else" - road, landmarks, towns, rocks, the sky, farms - is the same in all three.
- * The coarse terrain and the near/far split are what pay for the detail added in 3.32: the fine
- * terrain was ~3,100 triangles a kilometre at every distance, a third of the frame.
+ * hitch. The order of the dice (rng, drng) is part of the coast: clouds, boats and sights come out of
+ * the same stream as the towns and rocks before them, so those keep drawing from it as they always have.
+ * What is drawn for them lives in land.js: a skin of ground and rock, and the props standing on it.
  */
-var bandItems = [];
-var rowStart = new Int32Array(ROWS + 1);
-var aRanges = [];
-var aLate = [];
-var bandCount = new Int32Array(ROWS);
-
-function bandItem(zl, s, e) {
-  if (e > s) {
-    bandItems.push(clamp(Math.floor(zl / RSTEP), 0, ROWS - 1), s, e);
-  }
-}
-
 function* chunkJob(ch) {
   var z0 = ch.z0;
   var zr0 = wrapZ(z0);
@@ -869,6 +848,7 @@ function* chunkJob(ch) {
   mb.reset();
   surfScratch.reset();
   ch.clouds = [];
+  ch.cards = [];
   ch.boats = [];
   ch.gulls = [];
   ch.spray = [];
@@ -876,9 +856,6 @@ function* chunkJob(ch) {
   ch.ships = [];
   ch.balloons = [];
   ch.gliders = [];
-  bandItems.length = 0;
-  aRanges.length = 0;
-  aLate.length = 0;
   var minY = -60;
   var maxY = 50;
 
@@ -907,32 +884,39 @@ function* chunkJob(ch) {
     }
   }
 
-  // ---- fine terrain, a row at a time: the near list is banded by these rows ----
-  for (var r2 = 0; r2 < ROWS; r2++) {
-    rowStart[r2] = mb.ni;
-    terrainQuads(mb, z0, r2, r2 + 1, FINE_COLS);
-    if (r2 % 6 === 5) {
+  SkySea.buildSea(ch);
+  yield 0;
+
+  // ---- the skin of the ground (land.js): its own columns, a row at a time ----
+  landBegin(ch);
+  for (var lr = -1; lr <= LNR + 1; lr++) {
+    landRow(lr, z0, (lr & 1) === 0 || lr < 2 || lr > LNR - 2);
+    if (lr % 8 === 7) {
       yield 0;
     }
   }
-  rowStart[ROWS] = mb.ni;
-  var fineEnd = mb.ni;
-
-  // ---- shared by every level: road, landmarks, towns, rocks, sky, the countryside ----
-  if (rowRoad[0] > -1e8 || rowRoad[ROWS] > -1e8) {
-    buildRoad(mb, z0);
+  landFlatten();
+  yield 0;
+  for (var lv = 0; lv <= LNR; lv++) {
+    landVerts(LM, lv, z0);
+    if (lv % 12 === 11) {
+      yield 0;
+    }
   }
+  yield 0;
+  landRoad(PM, z0);
+  var roadEnd = PM.ni;
   yield 0;
 
   // Surf along the waterline (its own mesh and draw).
-  buildSurf(surfScratch, z0);
+  SkySea.buildSurf(surfScratch, z0);
   yield 0;
 
   var lapZ = z0 - zr0;
   for (var li = 0; li < LANDMARKS.length; li++) {
     var L = LANDMARKS[li];
     if (L.z >= zr0 && L.z < zr0 + CHUNK) {
-      var top = buildLandmark(mb, surfScratch, ch, L, z0, lapZ);
+      var top = buildLandmark(PM, surfScratch, ch, L, z0, lapZ);
       if (top > maxY) {
         maxY = top;
       }
@@ -940,15 +924,17 @@ function* chunkJob(ch) {
     }
   }
 
+  var markEnd = PM.ni;
+  landFarms(PM, z0);
   var rng = new Rng(Math.floor(zr0 / CHUNK) * 7919 + 17);
   var Pm = rowP[ROWS >> 1];
   if (rng.next() < Pm.town * 0.55) {
     var vz = rng.range(150, 850);
     var vu = Math.max(Pm.beachW * 1.5 + Pm.cliffRun + 40, rng.range(120, 700));
-    buildTown(mb, z0, vu, vz, Math.round(rng.range(10, 28)), rng, 220);
+    buildTown(PM, z0, vu, vz, Math.round(rng.range(10, 28)), rng, 220);
   }
   yield 0;
-  buildRocks(mb, surfScratch, z0, rng);
+  buildRocks(PM, surfScratch, z0, rng);
   yield 0;
 
   var cloudTop = buildSky(mb, ch, z0, rng);
@@ -960,312 +946,67 @@ function* chunkJob(ch) {
   // The countryside and the shore's small change. Its own dice, so the clouds, boats and trees
   // of every kilometre are exactly where they were before 3.32.
   var drng = new Rng(Math.floor(zr0 / CHUNK) * 2711 + 91);
-  buildCountry(mb, surfScratch, z0, drng);
-  var sharedEnd = mb.ni;
+  buildCountry(PM, surfScratch, z0, drng);
+  var countryEnd = PM.ni;
   yield 0;
 
-  // ---- the far list's terrain ----
-  for (var r3 = 0; r3 < ROWS; r3 += 2) {
-    terrainQuads(mb, z0, r3, r3 + 2, COARSE_COLS);
-  }
-  var coarseEnd = mb.ni;
+  // ---- near only: beach life and buoys ----
+  buildBeachLife(PM, z0, drng);
+  landHedgesOut(PM);
+  var lifeEnd = PM.ni;
   yield 0;
 
-  // ---- near only: beach life and buoys, banded ----
-  buildBeachLife(mb, z0, drng);
+  LM.big = LM.ni;
+  landScree(z0);
   yield 0;
 
   // Boats and birds for the actor pass: positions only, built here once.
   planLife(ch, z0, rng);
   planSights(ch, z0, drng);
 
-  // ---- trees, last: every other one goes to the near bands, the rest in tenths for distance ----
-  var Pmid = rowP[ROWS >> 1];
-  // At most ~760 a kilometre: the redwood stretch at the old 1,054 put 137k triangles on screen.
-  var want = Math.round(clamp((Pmid.conifer + Pmid.oak + Pmid.cypress + Pmid.palm), 0, 1.4) * 620 * Pmid.trees);
-  want = Math.min(want, 760);
-  var placed = 0;
-  var tries = 0;
+  // ---- the wild trees ----
   var trng = new Rng(Math.floor(zr0 / CHUNK) * 104729 + 3);
-  while (placed < want && tries < want * 4 && mb.room(40, 60)) {
-    tries++;
-    var ts = mb.ni;
-    if (placeTree(mb, z0, trng)) {
-      placed++;
-      if (placed & 1) {
-        bandItem(lastTreeZ, ts, mb.ni);
-      } else {
-        aRanges.push(ts, mb.ni);
-      }
-    }
-    if (tries % 120 === 0) {
-      yield 0;
-    }
+  for (var tr = 0; tr < LNR; tr += 8) {
+    landWood(z0, trng, tr, tr + 8);
+    yield 0;
   }
-  ch.trees = placed;
+  var cut = new Int32Array(LT_BANDS);
+  landTreesOut(PM, cut, z0);
   yield 0;
 
-  // ---- assemble the three index lists ----
-  var idx = mb.idx;
-  var sharedLen = sharedEnd - fineEnd;
-  var coarseLen = coarseEnd - sharedEnd;
-  var nA = aRanges.length / 2;
-  var cutA = new Int32Array(11);
-  var aLen = 0;
-  var ai = 0;
-  for (var k = 1; k <= 10; k++) {
-    var upto = Math.round((k * nA) / 10);
-    while (ai < upto) {
-      aLen += aRanges[ai * 2 + 1] - aRanges[ai * 2];
-      ai++;
-    }
-    cutA[k] = aLen;
-  }
-  // Late ranges (the promenade palms) come only with the full set.
-  for (var al = 0; al < aLate.length; al += 2) {
-    aLen += aLate[al + 1] - aLate[al];
-  }
-  cutA[10] = aLen;
-  var itemsLen = 0;
-  bandCount.fill(0);
-  for (var b = 0; b < bandItems.length; b += 3) {
-    itemsLen += bandItems[b + 2] - bandItems[b + 1];
-    bandCount[bandItems[b]]++;
-  }
-  var nearArr = new Uint16Array(fineEnd + itemsLen + sharedLen + aLen);
-  var bands = new Int32Array(ROWS + 1);
-  var o = 0;
-  for (var band = 0; band < ROWS; band++) {
-    bands[band] = o;
-    nearArr.set(idx.subarray(rowStart[band], rowStart[band + 1]), o);
-    o += rowStart[band + 1] - rowStart[band];
-    if (bandCount[band] > 0) {
-      for (var bi = 0; bi < bandItems.length; bi += 3) {
-        if (bandItems[bi] === band) {
-          nearArr.set(idx.subarray(bandItems[bi + 1], bandItems[bi + 2]), o);
-          o += bandItems[bi + 2] - bandItems[bi + 1];
-        }
-      }
-    }
-  }
-  bands[ROWS] = o;
-  o = copyTail(nearArr, o, idx, fineEnd, sharedEnd);
-  yield 0;
-  var midArr = new Uint16Array(fineEnd + sharedLen + aLen);
-  midArr.set(idx.subarray(0, sharedEnd), 0);
-  copyTail(midArr, sharedEnd, idx, sharedEnd, sharedEnd);
-  var farArr = new Uint16Array(coarseLen + sharedLen + aLen);
-  farArr.set(idx.subarray(sharedEnd, coarseEnd), 0);
-  farArr.set(idx.subarray(fineEnd, sharedEnd), coarseLen);
-  copyTail(farArr, coarseLen + sharedLen, idx, sharedEnd, sharedEnd);
-  yield 0;
-
-  // ---- upload: the vertices in one slice, the three index lists in the next ----
+  // ---- upload: a buffer a slice ----
   var minX = Math.min(rowShore[0], rowShore[ROWS]) - 9000;
   var maxX = Math.max(rowShore[0], rowShore[ROWS]) + 7000;
-  ch.box = [minX, minY, 0, maxX, maxY + 20, CHUNK];
-  ch.mesh = R3.uploadVerts(mb);
+  ch.box = [minX, minY, 0, maxX, maxY + 45, CHUNK];
+  ch.mesh = mb.ni > 0 ? R3.upload(mb) : null;
   yield 0;
-  ch.lod = {
-    near: R3.uploadIdx(nearArr), mid: R3.uploadIdx(midArr), far: R3.uploadIdx(farArr),
-    bands: bands, fineLen: fineEnd, sharedLen: sharedLen, coarseLen: coarseLen, cutA: cutA
-  };
+  var land = landEnds(z0);
+  land.cut = cut;
+  land.mesh = landUpload(R3.gl, LM);
+  yield 0;
+  landGroundIdx(land);
+  yield 0;
+  land.props = landUpload(R3.gl, PM);
+  yield 0;
+  landPropIdx(land, roadEnd, markEnd, countryEnd, lifeEnd);
+  yield 0;
+  ch.land = land;
+  var group = landGroupAdd(ch, land);
+  if (group) {
+    yield 0;
+    landGroupBuild(group);
+  }
   ch.surf = surfScratch.nv > 0 ? R3.upload(surfScratch) : null;
-  ch.tris = nearArr.length / 3;
-  ch.verts = mb.nv;
+  ch.tris = (land.near + land.pTree + cut[0]) / 3;
+  ch.verts = LM.nv + PM.nv;
   ch.ready = true;
 }
 
-/** Appends the shared range [s, e), then the A trees and the late A ranges, at `o`. */
-function copyTail(out, o, idx, s, e) {
-  if (e > s) {
-    out.set(idx.subarray(s, e), o);
-    o += e - s;
-  }
-  for (var a = 0; a < aRanges.length; a += 2) {
-    out.set(idx.subarray(aRanges[a], aRanges[a + 1]), o);
-    o += aRanges[a + 1] - aRanges[a];
-  }
-  for (var l = 0; l < aLate.length; l += 2) {
-    out.set(idx.subarray(aLate[l], aLate[l + 1]), o);
-    o += aLate[l + 1] - aLate[l];
-  }
-  return o;
-}
-
-/* Terrain columns: all of them near, and far off every other one away from the sea floor columns
-   (which are already sparse). The shoreline column (u = 0) is in both. */
-var FINE_COLS = [];
-var COARSE_COLS = [];
-(function () {
-  for (var c = 0; c < NC; c++) {
-    FINE_COLS.push(c);
-    if (UCOLS[c] <= -250 || (c - COL0) % 2 === 0 || c === NC - 1) {
-      COARSE_COLS.push(c);
-    }
-  }
-})();
-
-/** Terrain faces between grid rows ra and rb, across the given columns. */
-function terrainQuads(mb, z0, ra, rb, cols) {
-  var col = tmpCol;
-  var za = rowZ[ra] - z0;
-  var zb = rowZ[rb] - z0;
-  var Pr = rowP[(ra + rb) >> 1];
-  for (var k = 0; k < cols.length - 1; k++) {
-    var c0 = cols[k];
-    var c1 = cols[k + 1];
-    var u0 = UCOLS[c0];
-    var u1 = UCOLS[c1];
-    var xA = rowShore[ra] + u0;
-    var xB = rowShore[rb] + u0;
-    var xC = rowShore[ra] + u1;
-    var xD = rowShore[rb] + u1;
-    var hA = gridH[ra * NC + c0];
-    var hB = gridH[rb * NC + c0];
-    var hC = gridH[ra * NC + c1];
-    var hD = gridH[rb * NC + c1];
-    // Triangle A-B-C.
-    var n1 = faceNy(xA, hA, za, xB, hB, zb, xC, hC, za);
-    groundColour((u0 * 2 + u1) / 3, (hA + hB + hC) / 3, n1, Pr, (xA + xB + xC) / 3, z0 + (za * 2 + zb) / 3, col);
-    mb.face(xA, hA, za, xB, hB, zb, xC, hC, za, col);
-    // Triangle C-B-D.
-    var n2 = faceNy(xC, hC, za, xB, hB, zb, xD, hD, zb);
-    groundColour((u0 + u1 * 2) / 3, (hC + hB + hD) / 3, n2, Pr, (xC + xB + xD) / 3, z0 + (za + zb * 2) / 3, col);
-    mb.face(xC, hC, za, xB, hB, zb, xD, hD, zb, col);
-  }
-}
-
-function faceNy(ax, ay, az, bx, by, bz, cx, cy, cz) {
-  var ux = bx - ax;
-  var uy = by - ay;
-  var uz = bz - az;
-  var vx = cx - ax;
-  var vy = cy - ay;
-  var vz = cz - az;
-  var nx = uy * vz - uz * vy;
-  var ny = uz * vx - ux * vz;
-  var nz = ux * vy - uy * vx;
-  return Math.abs(ny) / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
-}
-
-/* ---------------- the road ribbon ---------------- */
-
-var ROAD_COL = [78, 76, 74];
-var ROAD_LINE = [214, 196, 120];
-
-function buildRoad(mb, z0) {
-  var steps = 40;
-  var prev = null;
-  for (var s = 0; s <= steps; s++) {
-    var zl = (s / steps) * CHUNK;
-    var z = z0 + zl;
-    var P = rowPAt(zl);
-    if (P.road <= 0.5) {
-      prev = null;
-      continue;
-    }
-    var ru = roadU(z, P);
-    var x = shoreX(z) + ru;
-    var y = roadH(z) + 0.5;
-    var cur = { x: x, y: y, zl: zl };
-    if (prev) {
-      var dx = cur.x - prev.x;
-      var dzz = cur.zl - prev.zl;
-      var l = Math.sqrt(dx * dx + dzz * dzz) || 1;
-      var sx = (dzz / l) * ROAD_WIDTH * 0.5;
-      var sz = (-dx / l) * ROAD_WIDTH * 0.5;
-      mb.face(prev.x - sx, prev.y, prev.zl - sz, cur.x - sx, cur.y, cur.zl - sz, prev.x + sx, prev.y, prev.zl + sz, ROAD_COL);
-      mb.face(prev.x + sx, prev.y, prev.zl + sz, cur.x - sx, cur.y, cur.zl - sz, cur.x + sx, cur.y, cur.zl + sz, ROAD_COL);
-      if (s % 2 === 0) {
-        // A dashed centre line, every other segment.
-        var lx = sx * 0.06;
-        var lz = sz * 0.06;
-        mb.face(prev.x - lx, prev.y + 0.05, prev.zl - lz, cur.x - lx, cur.y + 0.05, cur.zl - lz, prev.x + lx, prev.y + 0.05, prev.zl + lz, ROAD_LINE);
-        mb.face(prev.x + lx, prev.y + 0.05, prev.zl + lz, cur.x - lx, cur.y + 0.05, cur.zl - lz, cur.x + lx, cur.y + 0.05, cur.zl + lz, ROAD_LINE);
-      }
-    }
-    prev = cur;
-  }
-}
-
-/* ---------------- surf ---------------- */
-
-/** A surf vertex: position, along-shore metres, and (v, rocky, strength). */
-function surfVert(sb, x, y, z, au, v, kind, strength) {
-  var i = sb.nv++;
-  var o = i * 5;
-  sb.f[o] = x;
-  sb.f[o + 1] = y;
-  sb.f[o + 2] = z;
-  sb.f[o + 3] = au;
-  var co = i * 20 + 16;
-  sb.u[co] = clamp(Math.round(v * 255), 0, 255);
-  sb.u[co + 1] = clamp(Math.round(kind * 255), 0, 255);
-  sb.u[co + 2] = clamp(Math.round(strength * 255), 0, 255);
-  sb.u[co + 3] = 0;
-  return i;
-}
-
-function buildSurf(sb, z0) {
-  var prev = -1;
-  var prevKind = 0;
-  for (var r = 0; r <= ROWS; r++) {
-    // Find where this row crosses sea level near the shore.
-    var u0 = null;
-    for (var c = COL0 - 6; c < COL0 + 6; c++) {
-      var ha = gridH[r * NC + c];
-      var hb = gridH[r * NC + c + 1];
-      if (ha <= 0 && hb > 0) {
-        u0 = UCOLS[c] + (UCOLS[c + 1] - UCOLS[c]) * (-ha / (hb - ha));
-        break;
-      }
-    }
-    if (u0 === null || !sb.room(4, 12)) {
-      prev = -1;
-      continue;
-    }
-    var deep = -heightU(u0 - 70, rowZ[r], rowP[r]);
-    var kind = clamp((deep - 4) / 10, 0, 1);
-    var width = lerp(95, 26, kind);
-    var x = rowShore[r];
-    var zl = rowZ[r] - z0;
-    var au = rowZ[r];
-    var onshore = gridAt(u0 + 6, zl) + 0.3;
-    var a = surfVert(sb, x + u0 - width, 0.3, zl, au, 0, kind, 0.85);
-    var b = surfVert(sb, x + u0 - width * 0.12, 0.35, zl, au, 0.86, kind, 1);
-    var cc = surfVert(sb, x + u0 + 6, Math.max(0.4, onshore), zl, au, 1, kind, 0.9);
-    if (prev >= 0) {
-      sb.tri(prev, a, prev + 1);
-      sb.tri(prev + 1, a, b);
-      sb.tri(prev + 1, b, prev + 2);
-      sb.tri(prev + 2, b, cc);
-    }
-    prev = a;
-    prevKind = kind;
-  }
-  return prevKind;
-}
+/* ---------------- surf: skysea.js ---------------- */
 
 /** A ring of white water round anything standing in the sea. */
 function surfRing(sb, x, zl, r, width) {
-  if (!sb.room(40, 80)) {
-    return;
-  }
-  var seg = 14;
-  var base = sb.nv;
-  for (var s = 0; s <= seg; s++) {
-    var a = (s / seg) * Math.PI * 2;
-    var ca = Math.cos(a);
-    var sa = Math.sin(a);
-    surfVert(sb, x + ca * (r + width), 0.32, zl + sa * (r + width), s * 31, 0.1, 0.8, 0.9);
-    surfVert(sb, x + ca * r, 0.4, zl + sa * r, s * 31, 1, 0.8, 1);
-  }
-  for (var s2 = 0; s2 < seg; s2++) {
-    var i0 = base + s2 * 2;
-    sb.tri(i0, i0 + 2, i0 + 1);
-    sb.tri(i0 + 1, i0 + 2, i0 + 3);
-  }
+  SkySea.surfRing(sb, x, zl, r, width);
 }
 
 /* ---------------- object helpers ---------------- */
@@ -1322,6 +1063,10 @@ function beam(mb, x0, y0, z0, x1, y1, z1, w, h, c, a) {
 }
 
 function quad(mb, P, i0, i1, i2, i3, c, a, cx, cy, cz) {
+  if (mb.skin) {
+    landSkin(mb, P, i0, i1, i2, i3, c, a, cx, cy, cz);
+    return;
+  }
   mb.face(P[i0 * 3], P[i0 * 3 + 1], P[i0 * 3 + 2], P[i1 * 3], P[i1 * 3 + 1], P[i1 * 3 + 2],
     P[i2 * 3], P[i2 * 3 + 1], P[i2 * 3 + 2], c, a, cx, cy, cz);
   mb.face(P[i0 * 3], P[i0 * 3 + 1], P[i0 * 3 + 2], P[i2 * 3], P[i2 * 3 + 1], P[i2 * 3 + 2],
@@ -1350,51 +1095,7 @@ function box(mb, x, y, z, w, d, h, rot, c, a) {
 
 /** A house: walls, a gable roof along its long side, sometimes a lit window. */
 function house(mb, x, y, z, w, d, h, rot, wall, roof, lit) {
-  var cs = Math.cos(rot);
-  var sn = Math.sin(rot);
-  var base = y - 3;
-  box(mb, x, base, z, w, d, h + 3, rot, wall);
-  var top = base + h + 3;
-  var rh = Math.min(w, d) * 0.42;
-  // Ridge along the longer axis.
-  var along = w >= d;
-  var hw = w / 2 + 0.6;
-  var hd = d / 2 + 0.6;
-  function pt(lx, ly, lz) {
-    return [x + lx * cs - lz * sn, top + ly, z + lx * sn + lz * cs];
-  }
-  var c1 = pt(-hw, 0, -hd);
-  var c2 = pt(hw, 0, -hd);
-  var c3 = pt(hw, 0, hd);
-  var c4 = pt(-hw, 0, hd);
-  var r1 = along ? pt(-hw, rh, 0) : pt(0, rh, -hd);
-  var r2 = along ? pt(hw, rh, 0) : pt(0, rh, hd);
-  var cy = top + rh * 0.3;
-  if (along) {
-    tri3(mb, c1, c2, r2, roof, x, cy, z);
-    tri3(mb, c1, r2, r1, roof, x, cy, z);
-    tri3(mb, c4, c3, r2, roof, x, cy, z);
-    tri3(mb, c4, r2, r1, roof, x, cy, z);
-    tri3(mb, c1, c4, r1, wall, x, cy, z);
-    tri3(mb, c2, c3, r2, wall, x, cy, z);
-  } else {
-    tri3(mb, c1, c4, r2, roof, x, cy, z);
-    tri3(mb, c1, r2, r1, roof, x, cy, z);
-    tri3(mb, c2, c3, r2, roof, x, cy, z);
-    tri3(mb, c2, r2, r1, roof, x, cy, z);
-    tri3(mb, c1, c2, r1, wall, x, cy, z);
-    tri3(mb, c4, c3, r2, wall, x, cy, z);
-  }
-  if (lit) {
-    // A warm window on the seaward wall, which glows once the sun is low.
-    var wx = -w / 2 - 0.15;
-    var p1 = pt(wx, -h * 0.55, -d * 0.18);
-    var p2 = pt(wx, -h * 0.55, d * 0.18);
-    var p3 = pt(wx, -h * 0.25, d * 0.18);
-    var p4 = pt(wx, -h * 0.25, -d * 0.18);
-    mb.face(p1[0], p1[1], p1[2], p2[0], p2[1], p2[2], p3[0], p3[1], p3[2], WINDOW, 40, x, p1[1], z);
-    mb.face(p1[0], p1[1], p1[2], p3[0], p3[1], p3[2], p4[0], p4[1], p4[2], WINDOW, 40, x, p1[1], z);
-  }
+  landHouse(mb, x, y, z, w, d, h, rot, wall, roof, lit);
 }
 
 var WINDOW = [255, 196, 110];
@@ -1476,188 +1177,21 @@ function blob(mb, x, y, z, rx, ry, rz, c, seed, jitter, floorY, topCol) {
 
 /* ---------------- trees ---------------- */
 
-/**
- * Trees use shared vertices with soft normals - at 300 m a faceted tree is a speck of noise, and
- * shared corners cost a third of the vertices. The winding is fixed up against the tree's axis.
- */
-function treeTri(mb, a, b, c, cx, cy, cz) {
-  var f = mb.f;
-  var ax = f[a * 5];
-  var ay = f[a * 5 + 1];
-  var az = f[a * 5 + 2];
-  var ux = f[b * 5] - ax;
-  var uy = f[b * 5 + 1] - ay;
-  var uz = f[b * 5 + 2] - az;
-  var vx = f[c * 5] - ax;
-  var vy = f[c * 5 + 1] - ay;
-  var vz = f[c * 5 + 2] - az;
-  var nx = uy * vz - uz * vy;
-  var ny = uz * vx - ux * vz;
-  var nz = ux * vy - uy * vx;
-  var dx = (ax + f[b * 5] + f[c * 5]) / 3 - cx;
-  var dy = (ay + f[b * 5 + 1] + f[c * 5 + 1]) / 3 - cy;
-  var dz = (az + f[b * 5 + 2] + f[c * 5 + 2]) / 3 - cz;
-  if (nx * dx + ny * dy + nz * dz < 0) {
-    mb.tri(a, c, b);
-  } else {
-    mb.tri(a, b, c);
-  }
-}
-
-function cone(mb, x, y0, z, y1, r, sides, cBase, cTip, rot) {
-  var apex = mb.vert(x, y1, z, 0, 1, 0, cTip);
-  var first = mb.nv;
-  for (var s = 0; s < sides; s++) {
-    var a = rot + (s / sides) * Math.PI * 2;
-    var ca = Math.cos(a);
-    var sa = Math.sin(a);
-    mb.vert(x + ca * r, y0, z + sa * r, ca, 0.6, sa, cBase);
-  }
-  var cy = (y0 * 2 + y1) / 3;
-  for (var k = 0; k < sides; k++) {
-    treeTri(mb, apex, first + k, first + ((k + 1) % sides), x, cy, z);
-  }
-}
-
-function trunk(mb, x, y0, z, y1, r, c, lean) {
-  var first = mb.nv;
-  for (var s = 0; s < 3; s++) {
-    var a = (s / 3) * Math.PI * 2;
-    var ca = Math.cos(a);
-    var sa = Math.sin(a);
-    mb.vert(x + ca * r, y0, z + sa * r, ca, 0, sa, c);
-    mb.vert(x + ca * r * 0.7 + (lean || 0), y1, z + sa * r * 0.7, ca, 0, sa, c);
-  }
-  var cy = (y0 + y1) / 2;
-  for (var k = 0; k < 3; k++) {
-    var a0 = first + k * 2;
-    var b0 = first + ((k + 1) % 3) * 2;
-    treeTri(mb, a0, b0, b0 + 1, x + (lean || 0) * 0.5, cy, z);
-    treeTri(mb, a0, b0 + 1, a0 + 1, x + (lean || 0) * 0.5, cy, z);
-  }
-}
-
-/** A canopy blob with shared, outward normals: an octahedron squashed and jittered. */
-function canopy(mb, x, y, z, rx, ry, rz, c, cTop, seed) {
-  var first = mb.nv;
-  var D = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
-  for (var i = 0; i < 6; i++) {
-    var j = 0.85 + hash2(seed, i) * 0.3;
-    mb.vert(x + D[i][0] * rx * j, y + D[i][1] * ry * j, z + D[i][2] * rz * j, D[i][0], D[i][1] + 0.3, D[i][2],
-      i === 2 ? cTop : c);
-  }
-  var F = [[0, 2, 4], [4, 2, 1], [1, 2, 5], [5, 2, 0], [0, 4, 3], [4, 1, 3], [1, 5, 3], [5, 0, 3]];
-  for (var f = 0; f < 8; f++) {
-    treeTri(mb, first + F[f][0], first + F[f][1], first + F[f][2], x, y, z);
-  }
-}
-
-var TREE_COL = {
-  conifer: [[34, 70, 44], [44, 84, 50], [30, 62, 40]],
-  coniferTip: [70, 112, 66],
-  bark: [112, 64, 42],
-  oak: [[70, 96, 46], [88, 108, 52], [96, 104, 56]],
-  oakTop: [124, 140, 70],
-  cypress: [[38, 66, 46], [46, 76, 50]],
-  palm: [74, 122, 60],
-  palmTrunk: [150, 126, 92]
-};
-
+/* Trees are cards from the atlas (land.js); these are the ones world.js plants by hand. */
 function conifer(mb, x, y, z, H, v) {
-  var c = TREE_COL.conifer[v % 3];
-  trunk(mb, x, y - 1, z, y + H * 0.32, H * 0.035, TREE_COL.bark, 0);
-  cone(mb, x, y + H * 0.16, z, y + H * 0.74, H * 0.24, 5, c, TREE_COL.coniferTip, v);
-  cone(mb, x, y + H * 0.5, z, y + H, H * 0.15, 5, c, TREE_COL.coniferTip, v + 0.6);
+  landTree('conifer', x, y, z, H, v);
 }
 
-function oak(mb, x, y, z, H, v, dry) {
-  var c = TREE_COL.oak[v % 3];
-  if (dry) {
-    c = [Math.min(255, c[0] + 26), Math.min(255, c[1] + 10), c[2]];
-  }
-  trunk(mb, x, y - 1, z, y + H * 0.45, H * 0.06, TREE_COL.bark, 0);
-  canopy(mb, x, y + H * 0.62, z, H * 0.55, H * 0.36, H * 0.5, c, TREE_COL.oakTop, v * 13 + 1);
+function oak(mb, x, y, z, H, v) {
+  landTree('oak', x, y, z, H, v);
 }
 
 function cypress(mb, x, y, z, H, v) {
-  // Wind off the sea leans it inland (+x) and flattens its crown.
-  var c = TREE_COL.cypress[v % 2];
-  var lean = H * 0.35;
-  trunk(mb, x, y - 1, z, y + H * 0.62, H * 0.05, TREE_COL.bark, lean);
-  canopy(mb, x + lean + H * 0.15, y + H * 0.78, z, H * 0.75, H * 0.22, H * 0.5, c, TREE_COL.oakTop, v * 7 + 3);
+  landTree('cypress', x, y, z, H, v);
 }
 
 function palm(mb, x, y, z, H, v) {
-  var bend = (v % 2 ? 1 : -1) * H * 0.12;
-  trunk(mb, x, y - 1, z, y + H, H * 0.03, TREE_COL.palmTrunk, bend);
-  var cx = x + bend;
-  var cy = y + H;
-  var crown = mb.vert(cx, cy + H * 0.04, z, 0, 1, 0, TREE_COL.palm);
-  for (var f = 0; f < 5; f++) {
-    var a = (f / 5) * Math.PI * 2 + v;
-    var ca = Math.cos(a);
-    var sa = Math.sin(a);
-    var tip = mb.vert(cx + ca * H * 0.42, cy - H * 0.16, z + sa * H * 0.42, ca * 0.3, 1, sa * 0.3, TREE_COL.palm);
-    var s1 = mb.vert(cx + ca * H * 0.2 - sa * H * 0.08, cy + H * 0.02, z + sa * H * 0.2 + ca * H * 0.08, 0, 1, 0, TREE_COL.palm);
-    var s2 = mb.vert(cx + ca * H * 0.2 + sa * H * 0.08, cy + H * 0.02, z + sa * H * 0.2 - ca * H * 0.08, 0, 1, 0, TREE_COL.palm);
-    treeTri(mb, crown, s1, tip, cx, cy - H, z);
-    treeTri(mb, crown, tip, s2, cx, cy - H, z);
-  }
-}
-
-/** One tree attempt somewhere in the chunk. Returns true if one was planted. */
-var lastTreeZ = 0;
-
-function placeTree(mb, z0, rng) {
-  var zl = rng.next() * CHUNK;
-  lastTreeZ = zl;
-  var P = rowPAt(zl);
-  var land0 = P.beachW * 0.8 + 4;
-  var u = land0 + Math.pow(rng.next(), 1.5) * 5200;
-  var x0 = rowXAt(zl);
-  var x = x0 + u;
-  var z = z0 + zl;
-  var h = gridAt(u, zl);
-  if (h < 3) {
-    return false;
-  }
-  var slope = gridSlope(u, zl);
-  if (slope > 0.9) {
-    return false;
-  }
-  var ru = P.road > 0.5 ? roadU(z, P) : -1e9;
-  if (Math.abs(u - ru) < 16) {
-    return false;
-  }
-  // Forests come in patches; open grass between them.
-  var patch = vnoise(x * 0.0035 + 1.9, z * 0.0035) * 0.5 + 0.5;
-  var total = P.conifer + P.oak + P.cypress + P.palm;
-  if (total <= 0.01) {
-    return false;
-  }
-  var dens = clamp(total, 0, 1.2) * (P.conifer > 0.6 ? 0.35 + patch : patch * 1.4 - 0.15);
-  if (rng.next() > dens) {
-    return false;
-  }
-  var pick = rng.next() * total;
-  var v = Math.floor(rng.next() * 6);
-  var size = 0.8 + rng.next() * 0.45;
-  if ((pick -= P.conifer) < 0) {
-    // Redwood country grows them tall.
-    var H = (P.conifer > 0.8 ? 58 : 30) * size * (1 + rng.next() * 0.5);
-    conifer(mb, x, h, zl, H, v);
-  } else if ((pick -= P.oak) < 0) {
-    oak(mb, x, h, zl, 17 * size, v, P.dry > 0.5);
-  } else if ((pick -= P.cypress) < 0) {
-    // Cypress cling to the cliff tops.
-    if (u > P.beachW + P.cliffRun + 400 && rng.next() < 0.7) {
-      return false;
-    }
-    cypress(mb, x, h, zl, 15 * size, v);
-  } else {
-    palm(mb, x, h, zl, 20 * size, v);
-  }
-  return true;
+  landTree('palm', x, y, z, H, v);
 }
 
 /* ---------------- villages ---------------- */
@@ -1699,8 +1233,13 @@ function buildTown(mb, z0, uc, zc, count, rng, radius) {
     var tint = 0.9 + rng.next() * 0.12;
     var wc = [Math.min(255, Math.round(wall[0] * tint)), Math.min(255, Math.round(wall[1] * tint)),
       Math.min(255, Math.round(wall[2] * (tint - 0.02)))];
-    house(mb, x, h, zl, w, d, hh, rot + (rng.next() < 0.5 ? 0 : Math.PI / 2), wc, roof, rng.next() < 0.5);
+    rng.next();
+    rng.next();
     placed++;
+  }
+  // The dice are thrown as they always were; the town itself is laid out in land.js.
+  if (placed > 3) {
+    landTown(mb, z0, uc, zc, placed, radius);
   }
   return placed;
 }
@@ -1719,7 +1258,7 @@ function buildRocks(mb, sb, z0, rng) {
       var h = gridAt(u, zl);
       var x = rowXAt(zl) + u;
       var r = rng.range(3, 9);
-      blob(mb, x, Math.max(h, -2) + r * 0.2, zl, r, r * 0.6, r * 0.9, rock, b * 31 + Math.floor(z0), 0.5);
+      landBoulder(x, Math.max(h, -2), zl, r * 0.8, b * 31 + Math.floor(z0) % 9973);
     }
   }
   // Sea stacks: tall, irregular, grass on top, white water round the foot.
@@ -1730,99 +1269,17 @@ function buildRocks(mb, sb, z0, rng) {
     var xs = rowXAt(zs) + us;
     var hs = rng.range(18, 34 + P.cliffH * 0.3);
     var rs = rng.range(9, 20);
-    stack(mb, xs, zs, hs, rs, rock, grassCap, s * 17 + Math.floor(z0 / 1000));
+    landStack(xs, zs, hs, rs, s * 17 + Math.floor(z0 / 1000));
     surfRing(sb, xs, zs, rs * 1.05, 9);
   }
-}
-
-function stack(mb, x, z, H, R, rock, cap, seed) {
-  var sides = 7;
-  var ring0 = column(mb, x, -10, z, H * 0.45, R * 1.15, R * 0.95, sides, rock, undefined, 0.5, seed);
-  var P1 = [];
-  for (var s = 0; s < sides; s++) {
-    var ang = (s / sides) * Math.PI * 2 + 0.3;
-    var j = 1 + (hash2(seed + s, 53) - 0.5) * 0.55;
-    P1.push([x + Math.cos(ang) * R * 0.7 * j + (hash2(seed, 3) - 0.5) * R * 0.4, H, z + Math.sin(ang) * R * 0.7 * j]);
-  }
-  for (var k = 0; k < sides; k++) {
-    var n = (k + 1) % sides;
-    tri3(mb, ring0[k], ring0[n], P1[n], rock, x, H * 0.5, z);
-    tri3(mb, ring0[k], P1[n], P1[k], rock, x, H * 0.5, z);
-  }
-  capFan(mb, P1, [x, H + R * 0.2, z], cap);
 }
 
 /* ---------------- the sky: clouds, the marine layer, weather fronts ---------------- */
 
 var SUN_TMP = [0, 0, 0];
-var DECK_H = new Float32Array(11 * 12);
 var CLOUD_WHITE = [250, 251, 253];
 var CLOUD_STORM = [118, 124, 136];
-var FOG_DECK = [240, 243, 247];
-var FOG_THIN = [200, 211, 224];
-var FOG_LEAN = [0, 1, 0, 0.7];
 
-var CLOUD_BELLY = [228, 233, 242];
-var STORM_BELLY = [84, 90, 104];
-var DECK_COLS = [-7000, -5200, -3800, -2700, -1900, -1300, -850, -500, -250, -80, 60, 180];
-var DECK_COL = [0, 0, 0];
-
-/**
- * A cloud lump: an icosahedron's twelve corners shared, with outward normals, colours that grade
- * from a white top to a softer belly, and - since 3.32 - the height through the whole cloud in the
- * vertex alpha (191 at the base .. 254 at the top). That alpha is what sends these vertices down
- * the shader's cloud path: soft wrap lighting, a belly in the cloud's own shade, thin edges that
- * take the sky's colour and a silver lining against the sun. A cloud reads as a volume because of
- * those, not because of more triangles.
- *
- * lean (optional) [x, y, z, k]: tip every normal a share k toward one direction. The marine
- * layer's billows pass the deck's up-and-sunward lean, or their shaded bellies read as grey
- * boulders on snow; sky clouds keep their shape normals.
- */
-function puff(mb, x, y, z, rx, ry, rz, seed, jitter, floorY, top, belly, lean, baseY, depth) {
-  if (!mb.room(12, 60)) {
-    return;
-  }
-  var base = mb.nv;
-  var P = [];
-  for (var i = 0; i < 12; i++) {
-    var j = 1 + (hash2(seed, i) - 0.5) * jitter;
-    var vx = ICO_V[i][0];
-    var vy = ICO_V[i][1];
-    var vz = ICO_V[i][2];
-    var py = Math.max(floorY, y + vy * ry * j);
-    var k = smooth01((py - baseY) / Math.max(1, depth));
-    var c = [Math.round(lerp(belly[0], top[0], k)), Math.round(lerp(belly[1], top[1], k)),
-      Math.round(lerp(belly[2], top[2], k))];
-    P.push([x + vx * rx * j, py, z + vz * rz * j]);
-    var ox = vx;
-    var oy = vy * 0.85 + 0.3;
-    var oz = vz;
-    if (lean) {
-      ox = lerp(ox, lean[0], lean[3]);
-      oy = lerp(oy, lean[1], lean[3]);
-      oz = lerp(oz, lean[2], lean[3]);
-    }
-    mb.vert(x + vx * rx * j, py, z + vz * rz * j, ox, oy, oz, c, 191 + Math.round(63 * k));
-  }
-  for (var f = 0; f < 20; f++) {
-    var F = ICO_F[f];
-    var A = P[F[0]];
-    var B = P[F[1]];
-    var C = P[F[2]];
-    var nx = (B[1] - A[1]) * (C[2] - A[2]) - (B[2] - A[2]) * (C[1] - A[1]);
-    var ny = (B[2] - A[2]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[2] - A[2]);
-    var nz = (B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0]);
-    var dx = (A[0] + B[0] + C[0]) / 3 - x;
-    var dy = (A[1] + B[1] + C[1]) / 3 - y;
-    var dz = (A[2] + B[2] + C[2]) / 3 - z;
-    if (nx * dx + ny * dy + nz * dz < 0) {
-      mb.tri(base + F[0], base + F[2], base + F[1]);
-    } else {
-      mb.tri(base + F[0], base + F[1], base + F[2]);
-    }
-  }
-}
 
 /**
  * A cumulus, built the way they grow: a flat base of wide lumps in a rough line, a heap of rounder
@@ -1831,7 +1288,6 @@ function puff(mb, x, y, z, rx, ry, rz, seed, jitter, floorY, top, belly, lean, b
  */
 function cumulus(mb, ch, x, y, zl, z0, size, rng, colr) {
   var storm = colr === CLOUD_STORM;
-  var belly = storm ? STORM_BELLY : CLOUD_BELLY;
   var depth = size * (storm ? 1.25 : 1.6);
   var lumps = [];
   var ang = rng.range(0, Math.PI);
@@ -1846,8 +1302,6 @@ function cumulus(mb, ch, x, y, zl, z0, size, rng, colr) {
     var ox = ca * t + rng.range(-0.2, 0.2) * size;
     var oz = sa * t * 0.8 + rng.range(-0.2, 0.2) * size;
     var oy = r * 0.32;
-    puff(mb, x + ox, y + oy, zl + oz, r * 1.12, r * 0.72, r * 0.95, seed + i * 13, 0.35, y,
-      colr, belly, null, y, depth);
     lumps.push(x + ox, y + oy, z0 + zl + oz, r * 0.85);
   }
   var nm = 2 + Math.floor(rng.next() * 2);
@@ -1857,8 +1311,6 @@ function cumulus(mb, ch, x, y, zl, z0, size, rng, colr) {
     var mx = ca * tm + rng.range(-0.15, 0.15) * size;
     var mz = sa * tm * 0.8 + rng.range(-0.15, 0.15) * size;
     var my = size * rng.range(0.42, 0.62) * (storm ? 0.8 : 1);
-    puff(mb, x + mx, y + my, zl + mz, rm, rm * 0.86, rm, seed + 97 + m * 31, 0.3, y,
-      colr, belly, null, y, depth);
     lumps.push(x + mx, y + my, z0 + zl + mz, rm * 0.85);
   }
   var nt = storm ? 1 : (rng.next() < 0.55 ? 1 : 2);
@@ -1867,60 +1319,16 @@ function cumulus(mb, ch, x, y, zl, z0, size, rng, colr) {
     var tx = rng.range(-0.25, 0.25) * len * ca;
     var tz = rng.range(-0.25, 0.25) * len * sa;
     var ty = size * rng.range(0.86, 1.06) * (storm ? 0.75 : 1);
-    puff(mb, x + tx, y + ty, zl + tz, rt, rt * 0.9, rt, seed + 211 + q * 17, 0.3, y,
-      colr, belly, null, y, depth);
     lumps.push(x + tx, y + ty, z0 + zl + tz, rt * 0.85);
   }
   ch.clouds.push(lumps);
+  SkySea.planCloud(ch, lumps, storm, seed);
   return y + depth;
 }
 
-/** Height of the marine layer's deck vertex at column c of a row at z with fog top tt. */
-function deckVertH(c, zz, tt) {
-  if (tt <= 0) {
-    return -40;
-  }
-  var u = DECK_COLS[c];
-  var swell = vnoise(u * 0.004 + 3.1, zz * 0.009) * 20;
-  // Thin out over the land: the marine layer stops at the cliffs. Far out to sea the top rolls
-  // in long swells; over the bird's own line it stays at the height the game tests against.
-  var landFade = u > 0 ? 1 - u / 260 : 1;
-  var jag = Math.abs(u) > 600 ? 1 + 0.3 * vnoise(u * 0.0011 + 5.3, zz * 0.0017) : 1;
-  return tt * landFade * jag - 6 + swell;
-}
-
-/**
- * The top of the white deck at a world point, on the triangle that was drawn (or -40 in clear
- * air). The page uses it to know how deep in the murk the camera really is, so the fog it draws
- * starts where the deck the rower can see starts - not 20 m off, which is what made sinking into
- * the deck a pop.
- */
+/** The top of the white deck at a world point, -40 in clear air: how deep in the murk the camera is. */
 function deckAt(x, z) {
-  var z0 = Math.floor(z / CHUNK) * CHUNK;
-  var zl = z - z0;
-  var r = Math.min(9, Math.floor(zl / 100));
-  var fz = clamp(zl / 100 - r, 0, 1);
-  var zA = z0 + r * 100;
-  var zB = zA + 100;
-  var tA = fogTopAt(zA);
-  var tB = fogTopAt(zB);
-  if (tA <= 0 && tB <= 0) {
-    return -40;
-  }
-  var u = x - shoreX(z);
-  var c = 0;
-  while (c < DECK_COLS.length - 2 && DECK_COLS[c + 1] < u) {
-    c++;
-  }
-  var fu = clamp((u - DECK_COLS[c]) / (DECK_COLS[c + 1] - DECK_COLS[c]), 0, 1);
-  var A = deckVertH(c, zA, tA);
-  var B = deckVertH(c, zB, tB);
-  var C = deckVertH(c + 1, zA, tA);
-  var D = deckVertH(c + 1, zB, tB);
-  if (fu + fz <= 1) {
-    return A + (B - A) * fz + (C - A) * fu;
-  }
-  return D + (B - D) * (1 - fu) + (C - D) * (1 - fz);
+  return SkySea.deckAt(x, z);
 }
 
 function buildSky(mb, ch, z0, rng) {
@@ -1935,105 +1343,8 @@ function buildSky(mb, ch, z0, rng) {
     var size = rng.range(70, 190);
     top = Math.max(top, cumulus(mb, ch, x, y, zl, z0, size, rng, CLOUD_WHITE));
   }
-  // The marine layer, where a fog bank lies: a white deck over the sea, under the cliffs.
-  var any = false;
-  var tops = [];
-  for (var r = 0; r <= 10; r++) {
-    var t = fogTopAt(z0 + r * 100);
-    tops.push(t);
-    if (t > 0) {
-      any = true;
-    }
-  }
-  if (any) {
-    // One shared grid, every normal leaning up and toward the sun. Flat-shaded and lit honestly,
-    // the deck came out as a grey slab and its leading edge as a dark wall; a marine layer is the
-    // brightest thing on the coast, so it is lit as if every facet caught the sun. Where it is
-    // thin (the bank's edges) it takes some of the sea's grey-blue, so it reads as a veil there.
-    var nc = DECK_COLS.length;
-    sunAt(z0 + CHUNK / 2, SUN_TMP);
-    var nx = SUN_TMP[0] * 0.7;
-    var ny = 1 + SUN_TMP[1] * 0.7;
-    var nz = SUN_TMP[2] * 0.7;
-    FOG_LEAN[0] = nx;
-    FOG_LEAN[1] = ny;
-    FOG_LEAN[2] = nz;
-    if (mb.room(11 * nc, 10 * (nc - 1) * 6)) {
-      var base = mb.nv;
-      var H = DECK_H;
-      for (var rr = 0; rr <= 10; rr++) {
-        for (var c = 0; c < nc; c++) {
-          H[rr * nc + c] = deckVertH(c, z0 + rr * 100, tops[rr]);
-        }
-      }
-      for (var r1 = 0; r1 <= 10; r1++) {
-        var rx = rowXAt(r1 * 100);
-        var thin = clamp(1 - tops[r1] / 150, 0, 1) * 0.75;
-        DECK_COL[0] = Math.round(lerp(FOG_DECK[0], FOG_THIN[0], thin));
-        DECK_COL[1] = Math.round(lerp(FOG_DECK[1], FOG_THIN[1], thin));
-        DECK_COL[2] = Math.round(lerp(FOG_DECK[2], FOG_THIN[2], thin));
-        for (var c1 = 0; c1 < nc; c1++) {
-          var h = H[r1 * nc + c1];
-          var ca = Math.max(0, c1 - 1);
-          var cb = Math.min(nc - 1, c1 + 1);
-          var ra = Math.max(0, r1 - 1);
-          var rb = Math.min(10, r1 + 1);
-          var gx = (H[r1 * nc + cb] - H[r1 * nc + ca]) / Math.max(1, DECK_COLS[cb] - DECK_COLS[ca]);
-          var gz = (H[rb * nc + c1] - H[ra * nc + c1]) / Math.max(1, (rb - ra) * 100);
-          // The slope's own normal for the billows, then the lean toward the sun. The swell's
-          // crests carry the cloud path's full light and its troughs a share of a belly's shade
-          // (alpha 222..254), so from above the deck reads as heaped, not as a white sheet.
-          var zz = z0 + r1 * 100;
-          var crest = vnoise(DECK_COLS[c1] * 0.004 + 3.1, zz * 0.009) * 0.7
-            + vnoise(DECK_COLS[c1] * 0.013 + 8.3, zz * 0.021) * 0.3;
-          var dk = 0.5 + 0.5 * smooth01((crest + 0.55) / 1.1);
-          mb.vert(rx + DECK_COLS[c1], h, r1 * 100, nx - gx * 2.5, ny, nz - gz * 2.5, DECK_COL, 191 + Math.round(63 * dk));
-        }
-      }
-      for (var r2 = 0; r2 < 10; r2++) {
-        for (var c2 = 0; c2 < nc - 1; c2++) {
-          var i0 = base + r2 * nc + c2;
-          mb.tri(i0, i0 + nc, i0 + 1);
-          mb.tri(i0 + 1, i0 + nc, i0 + nc + 1);
-        }
-      }
-      // Billows. A smooth ramp out of the sea read as a white wall cut with a ruler, and a row of
-      // billows at an even pace read as a fence; so they come in clusters with open gaps, every
-      // size, along the edges and scattered over the top as well.
-      var prng = new Rng(Math.floor(z0 / 100) + 17);
-      for (var r3 = 0; r3 <= 10; r3++) {
-        var t3 = tops[r3];
-        if (t3 <= 0) {
-          continue;
-        }
-        var tn = tops[Math.min(10, r3 + 2)];
-        var tp = tops[Math.max(0, r3 - 2)];
-        var edge = !(t3 > 150 && tn > 150 && tp > 150);
-        // Edges every other row; the body of the bank only now and then.
-        if ((edge && (r3 & 1)) || (!edge && prng.next() > 0.3)) {
-          continue;
-        }
-        var rx3 = rowXAt(r3 * 100);
-        var bx = -6900 + prng.range(0, 500);
-        while (bx < 120) {
-          var cluster = 1 + Math.floor(prng.next() * (edge ? 4 : 2));
-          for (var q = 0; q < cluster && bx < 120; q++) {
-            var big = prng.next();
-            var br = (edge ? 70 : 50) + big * big * (edge ? 190 : 120);
-            br *= bx > -900 ? 0.7 : 1;
-            var lf = bx > 0 ? 1 - bx / 260 : 1;
-            var by = Math.max(10, t3 * lf * (edge ? 0.72 : 0.92) - 6);
-            puff(mb, rx3 + bx, by, r3 * 100 + prng.range(-45, 45), br * prng.range(0.85, 1.3),
-              br * 0.5 + t3 * (edge ? 0.15 : 0.04), br * prng.range(0.7, 1.0),
-              Math.floor(bx + z0 + r3), 0.45, by - br * 0.3, CLOUD_WHITE, FOG_DECK, FOG_LEAN, by - br * 0.3, br);
-            bx += br * prng.range(0.9, 1.5);
-          }
-          bx += prng.range(edge ? 500 : 900, edge ? 1800 : 2600);
-        }
-      }
-    }
-    top = Math.max(top, 300);
-  }
+  // The marine layer, where a fog bank lies: a white deck over the sea, spilling in over the low ground.
+  top = Math.max(top, SkySea.buildDeck(ch, z0));
   // A weather front: a dark, low ceiling of cloud across the coast.
   for (var f = 0; f < FRONT_LIST.length; f++) {
     var F = FRONT_LIST[f];
@@ -2045,6 +1356,7 @@ function buildSky(mb, ch, z0, rng) {
       }
     }
   }
+  SkySea.sortCards(ch);
   return top;
 }
 
@@ -2198,7 +1510,7 @@ function buildCountry(mb, sb, z0, rng) {
       var rx = rng.range(16, 38);
       var rz = rng.range(10, 24);
       var sx = rowXAt(sz) + su;
-      blob(mb, sx, -0.5, sz, rx, 1.6, rz, shelfRock, k * 7 + Math.floor(z0 / 1000), 0.35, -3);
+      landLump(sx, -0.5, sz, rx, 1.8, rz, k * 7 + Math.floor(z0 / 1000), 0, -3);
       surfRing(sb, sx, sz, Math.max(rx, rz) * 0.92, 7);
     }
   }
@@ -2278,23 +1590,7 @@ function vineyard(mb, z0, rng) {
       || okGround(z0, u0 + w / 2, zl0 + len / 2, 4, 0.32) < -1e8) {
       continue;
     }
-    for (var i = 0; i < rows; i++) {
-      var u = u0 + i * gap;
-      var c = VINE[i & 1];
-      for (var s = 0; s < 3; s++) {
-        var za = zl0 + (s * len) / 3;
-        var zb = zl0 + ((s + 1) * len) / 3;
-        var xa = rowXAt(za) + u;
-        var xb = rowXAt(zb) + u;
-        var ha = gridAt(u, za) + 0.1;
-        var hb = gridAt(u, zb) + 0.1;
-        // A low hedge: two sloped faces meeting along the top.
-        mb.face(xa - 1.4, ha, za, xb - 1.4, hb, zb, xa, ha + 2.0, za, c, undefined, xa + 2, ha + 0.5, za);
-        mb.face(xa, ha + 2.0, za, xb - 1.4, hb, zb, xb, hb + 2.0, zb, c, undefined, xb + 2, hb + 0.5, zb);
-        mb.face(xa + 1.4, ha, za, xb + 1.4, hb, zb, xa, ha + 2.0, za, c, undefined, xa - 2, ha + 0.5, za);
-        mb.face(xa, ha + 2.0, za, xb + 1.4, hb, zb, xb, hb + 2.0, zb, c, undefined, xb - 2, hb + 0.5, zb);
-      }
-    }
+    landVines(mb, u0, zl0, w, len, rows);
     return;
   }
 }
@@ -2315,8 +1611,8 @@ function tors(mb, z0, rng, P) {
       var bx = x + rng.range(-16, 16);
       var bz = clamp(zl + rng.range(-16, 16), 3, CHUNK - 3);
       var bh = gridAt(bx - rowXAt(bz), bz);
-      blob(mb, bx, bh + s * 0.3, bz, s, s * rng.range(0.7, 1.25), s * rng.range(0.7, 1.0), rock,
-        Math.floor(bx * 3 + bz), 0.45, bh - 2);
+      landLump(bx, bh + s * 0.3 + landDrop(bx, bz), bz, s, s * rng.range(0.7, 1.25), s * rng.range(0.7, 1.0),
+        Math.floor(bx * 3 + bz), 0);
     }
     return;
   }
@@ -2374,9 +1670,7 @@ function promenade(mb, z0, rng) {
       var u = bw + rng.range(3, 10);
       var h = gridAt(u, zl);
       if (h > 2 && gridSlope(u, zl) < 0.5) {
-        var s = mb.ni;
         palm(mb, rowXAt(zl) + u, h, zl, 18 * rng.range(0.85, 1.15), i + Math.floor(zl));
-        aLate.push(s, mb.ni);
       }
       zl += rng.range(13, 22);
     }
@@ -2425,7 +1719,6 @@ function buildBeachLife(mb, z0, rng) {
     return;
   }
   var P = rowP[ROWS >> 1];
-  var s;
   if (P.town > 0.25 && P.beachW > 26) {
     var clusters = 1 + Math.floor(rng.next() * (1 + P.town * 2));
     for (var c = 0; c < clusters; c++) {
@@ -2446,13 +1739,11 @@ function buildBeachLife(mb, z0, rng) {
           continue;
         }
         var x = rowXAt(zl) + u;
-        s = mb.ni;
         umbrella(mb, x, h, zl, rng.range(2.3, 2.9), UMBRELLA_COLS[Math.floor(rng.next() * UMBRELLA_COLS.length)], rng.next() * 3);
         if (rng.next() < 0.55) {
           towel(mb, x + rng.range(2.6, 4.6), h + 0.15, zl + rng.range(-2, 2),
             TOWEL_COLS[Math.floor(rng.next() * TOWEL_COLS.length)], rng.next() * 3);
         }
-        bandItem(zl, s, mb.ni);
       }
       if (rng.next() < 0.65) {
         var lz = clamp(zc + rng.range(-70, 70), 5, CHUNK - 5);
@@ -2460,9 +1751,7 @@ function buildBeachLife(mb, z0, rng) {
         var lu = lbw * 0.52;
         var lh = gridAt(lu, lz);
         if (lh > 1.1) {
-          s = mb.ni;
-          lifeguard(mb, rowXAt(lz) + lu, lh, lz, coastDir(lz), LIFEGUARD[Math.floor(rng.next() * LIFEGUARD.length)]);
-          bandItem(lz, s, mb.ni);
+            lifeguard(mb, rowXAt(lz) + lu, lh, lz, coastDir(lz), LIFEGUARD[Math.floor(rng.next() * LIFEGUARD.length)]);
         }
       }
     }
@@ -2480,10 +1769,8 @@ function buildBeachLife(mb, z0, rng) {
         continue;
       }
       var xb = rowXAt(zb) + ub;
-      s = mb.ni;
       column(mb, xb, -2, zb, 2.4, 1.0, 0.6, 5, BUOY[b & 1]);
       column(mb, xb, 2.4, zb, 3.2, 0.4, 0.4, 4, BUOY_LAMP, 60);
-      bandItem(zb, s, mb.ni);
     }
   }
 }
@@ -2608,7 +1895,9 @@ function buildLandmark(mb, sb, ch, L, z0, lapZ) {
       var tu = Math.max(L.u, P.beachW * 1.4 + P.cliffRun + 40);
       var tx = x0 + tu;
       var th = gridAt(tu, zl);
+      mb.skin = { cell: 'wallS', w: 9, h: 9 };
       box(mb, tx, th - 2, zl, 9, 9, 26, 0, WHITE);
+      mb.skin = null;
       capFan(mb, [[tx - 5, th + 24, zl - 5], [tx + 5, th + 24, zl - 5], [tx + 5, th + 24, zl + 5], [tx - 5, th + 24, zl + 5]], [tx, th + 36, zl], col255(P.roof));
       return th + 40;
     case 'seaarch':
@@ -2640,13 +1929,13 @@ function buildLandmark(mb, sb, ch, L, z0, lapZ) {
         var sz = zl + sr.range(-320, 320);
         var sx = rowXAt(sz) + su;
         var srad = sr.range(12, 26);
-        stack(mb, sx, sz, sr.range(45, 95), srad, col255(P.rock, 0.82), col255(P.grass), L.index * 9 + s);
+        landStack(sx, sz, sr.range(45, 95), srad, L.index * 9 + s);
         surfRing(sb, sx, sz, srad * 1.05, 11);
       }
       return 100;
     case 'lone':
       x = x0 + L.u;
-      blob(mb, x, -3, zl, 26, 14, 20, col255(P.rock, 0.8), L.index * 7, 0.4, -12, col255(P.grass, 0.9));
+      landLump(x, -3, zl, 26, 14, 20, L.index * 7, 1, -12);
       surfRing(sb, x, zl, 25, 10);
       cypress(mb, x - 2, 9, zl, 22, 1);
       return 40;
@@ -2658,6 +1947,7 @@ function buildLandmark(mb, sb, ch, L, z0, lapZ) {
       u = L.u;
       x = x0 + u;
       h = gridAt(u, zl);
+      mb.skin = { cell: 'manor', w: 22, h: 12 };
       box(mb, x, h - 2, zl, 64, 26, 24, 0.1, WHITE);
       box(mb, x + 20, h - 2, zl + 30, 30, 18, 16, 0.1, WHITE);
       for (var t = -1; t <= 1; t += 2) {
@@ -2666,6 +1956,7 @@ function buildLandmark(mb, sb, ch, L, z0, lapZ) {
         box(mb, twx, h - 2, twz, 13, 13, 46, 0.1, WHITE);
         capFan(mb, [[twx - 8, h + 44, twz - 8], [twx + 8, h + 44, twz - 8], [twx + 8, h + 44, twz + 8], [twx - 8, h + 44, twz + 8]], [twx, h + 62, twz], RED);
       }
+      mb.skin = null;
       house(mb, x, h + 21, zl, 64, 26, 2, 0.1, WHITE, RED, false);
       for (var cy = 0; cy < 14; cy++) {
         var cr = new Rng(cy * 7 + 5);
@@ -2732,18 +2023,15 @@ function seaArch(mb, sb, x, zl, rock, grass, seed) {
   var H = 42;
   var legs = [-34, 34];
   for (var i = 0; i < 2; i++) {
-    column(mb, x + (i ? 6 : -4), -10, zl + legs[i], H, 16, 11, 7, rock, undefined, 0.45, seed * 3 + i);
     surfRing(sb, x, zl + legs[i], 16, 10);
   }
-  // The lintel: a heavy, uneven slab over the gap.
-  beam(mb, x - 2, H - 6, zl - 40, x + 2, H - 4, zl + 40, 22, 14, rock);
-  blob(mb, x, H + 3, zl, 18, 6, 40, grass, seed, 0.3, H);
+  landArch(x, zl, H, seed);
 }
 
 function thunderRock(mb, x, zl, rock, grass, seed) {
-  // Two lumpy blobs merged: a rounded dome with a shoulder.
-  blob(mb, x, 40, zl, 150, 135, 125, rock, seed * 11, 0.18, -12, grass);
-  blob(mb, x + 60, 20, zl + 70, 95, 80, 85, rock, seed * 13, 0.25, -12, grass);
+  // A rounded dome with a shoulder.
+  landLump(x, 40, zl, 150, 135, 125, seed * 11, 0.35, -12);
+  landLump(x + 60, 20, zl + 70, 95, 80, 85, seed * 13, 0.5, -12);
 }
 
 function pier(mb, sb, ch, x0, zl, P, z0, wheel) {
@@ -2751,7 +2039,9 @@ function pier(mb, sb, ch, x0, zl, P, z0, wheel) {
   var y = 7;
   var start = x0 + Math.max(20, P.beachW * 0.6);
   var end = x0 - len;
-  beam(mb, start, y, zl, end, y, zl, 12, 1.6, [150, 120, 92]);
+  mb.skin = { cell: 'planks', w: 12, h: 12 };
+  beam(mb, start, y, zl, end, y, zl, 12, 1.6, [214, 184, 150]);
+  mb.skin = null;
   for (var p = start - 10; p > end; p -= 28) {
     beam(mb, p, y - 0.8, zl - 4.5, p, -6, zl - 4.5, 1.2, 1.2, [110, 92, 74]);
     beam(mb, p, y - 0.8, zl + 4.5, p, -6, zl + 4.5, 1.2, 1.2, [110, 92, 74]);
@@ -2795,8 +2085,12 @@ function harbour(mb, sb, ch, x0, zl, P, z0, seed) {
   // A breakwater arm: out from the shore, then along it, sheltering the boats.
   var rock = [120, 116, 110];
   var outX = x0 - 320;
-  beam(mb, x0 + 20, 2, zl - 220, outX, 2, zl - 220, 16, 7, rock);
-  beam(mb, outX, 2, zl - 220, outX - 20, 2, zl + 200, 16, 7, rock);
+  mb.skin = { cell: 'stone', top: 'concrete', w: 16, h: 9 };
+  beam(mb, x0 + 20, 2, zl - 220, outX, 2, zl - 220, 9, 7, [176, 170, 160]);
+  beam(mb, outX, 2, zl - 220, outX - 20, 2, zl + 200, 9, 7, [176, 170, 160]);
+  mb.skin = null;
+  landRubble(x0 + 20, zl - 220, outX, zl - 220, seed);
+  landRubble(outX, zl - 220, outX - 20, zl + 200, seed + 5);
   surfRing(sb, outX - 20, zl + 200, 9, 8);
   column(mb, outX - 20, 5, zl + 200, 17, 2.2, 1.8, 6, RED);
   column(mb, outX - 20, 17, zl + 200, 19.5, 1.5, 1.5, 6, LAMP, 70);
@@ -2848,15 +2142,33 @@ function waterfall(mb, sb, ch, x0, zl, z0, P) {
     pts.push([x0 + u - 3, heightU(u, z0 + zl, P) + 2.5, zl]);
   }
   var FALL = [236, 244, 255];
+  mb.flag = 20;
+  var first = mb.nv;
   for (var k = 0; k < pts.length - 1; k++) {
     var a = pts[k];
     var b = pts[k + 1];
-    var w = 9 + k * 0.8;
-    mb.face(a[0], a[1], a[2] - w, b[0], b[1], b[2] - w, a[0], a[1], a[2] + w, FALL, 150, a[0] + 60, a[1] - 20, a[2]);
-    mb.face(a[0], a[1], a[2] + w, b[0], b[1], b[2] - w, b[0], b[1], b[2] + w, FALL, 150, a[0] + 60, a[1] - 20, a[2]);
+    var w = 8 + k * 0.9;
+    // Two sheets, the inner one narrower and a little proud, so the strands part and cross.
+    for (var sheet = 0; sheet < 2; sheet++) {
+      var wa = sheet ? w * 0.5 : w;
+      var px = sheet * -1.6;
+      var sh = sheet ? 2.5 * Math.sin(k * 1.3) : 0;
+      var s2 = sheet ? 2.5 * Math.sin((k + 1) * 1.3) : 0;
+      landFace(mb, [b[0] + px, b[1], b[2] + s2 - wa - 0.6], [b[0] + px, b[1], b[2] + s2 + wa + 0.6], [a[0] + px, a[1], a[2] + sh + wa], [a[0] + px, a[1], a[2] + sh - wa],
+        'fall', sheet, 1 - sheet, 0, 0.5, FALL, 150);
+    }
+  }
+  mb.flag = 0;
+  // One light all the way down: white water glows, whichever way the rock behind it leans.
+  for (var q = first * 24 + 12; q < mb.nv * 24; q += 24) {
+    mb.b[q] = -80;
+    mb.b[q + 1] = 92;
+    mb.b[q + 2] = 34;
   }
   var foot = pts[pts.length - 1];
   surfRing(sb, foot[0] - 10, zl, 14, 12);
+  ch.spray.push({ x: foot[0] - 16, y: Math.max(1, foot[1]), z: z0 + zl - 11, kind: 'mist' });
+  ch.spray.push({ x: foot[0] - 14, y: Math.max(1, foot[1]), z: z0 + zl + 12, kind: 'mist' });
   ch.spray.push({ x: foot[0] - 8, y: Math.max(1, foot[1]), z: z0 + zl, kind: 'mist' });
   return pts[0][1] + 20;
 }
@@ -2886,7 +2198,9 @@ function buildBridge(mb, sb, z0, lapZ) {
   for (var dz = -1150; dz < 1150; dz += step) {
     var ya = roadH(z0 + zc + dz) - 1.5;
     var yb = roadH(z0 + zc + dz + step) - 1.5;
+    mb.skin = { cell: 'steel', top: 'street', w: 28, h: 28 };
     beam(mb, x, ya, zc + dz, x, yb, zc + dz + step, hw * 2 + 2, 6, BRIDGE_RED);
+    mb.skin = null;
   }
   // Main cables: a parabola between the towers, falling to the anchorages either side.
   for (var side = -1; side <= 1; side += 2) {
@@ -2930,7 +2244,9 @@ function buildBridge(mb, sb, z0, lapZ) {
     }
     var tall = rng.range(18, 34) + (bu < 2600 ? rng.range(10, 80) : 0);
     var w = rng.range(18, 30);
+    mb.skin = { cell: 'block', top: 'concrete', w: 20, h: 16 };
     box(mb, bx, bh - 3, bz, w, w * rng.range(0.7, 1.3), tall, rng.range(0, 1), [208, 206, 200]);
+    mb.skin = null;
     // Lit floors near the top, for the city at dusk.
     box(mb, bx, bh + tall * 0.55, bz, w + 0.4, w * 0.7 + 0.4, tall * 0.3, 0, WINDOW, 120);
   }
@@ -2965,176 +2281,41 @@ function atri(mb, px, py, pz, F, U, S, sc, a, b, c, col, alpha, cx, cy, cz) {
     col, alpha, ox, oy, oz);
 }
 
-/* The bird, in its own metres: x to its right, y up, z forward. Wingspan about 3.2. */
-var BIRD_RINGS = [
-  [0.64, 0.085, 0.07], [0.44, 0.12, 0.04], [0.16, 0.17, 0.0], [-0.18, 0.15, 0.0], [-0.46, 0.075, 0.03]
-];
-var BIRD_PAL = {
-  gull: { body: [238, 238, 232], belly: [250, 250, 246], wing: [142, 154, 166], tip: [34, 36, 40], beak: [236, 178, 56], tail: [236, 236, 230] },
-  ghost: { body: [200, 222, 255], belly: [214, 232, 255], wing: [170, 196, 240], tip: [120, 150, 220], beak: [210, 220, 255], tail: [200, 222, 255] },
-  leader: { body: [92, 66, 40], belly: [140, 104, 62], wing: [110, 80, 50], tip: [250, 196, 80], beak: [250, 196, 80], tail: [92, 66, 40] },
-  dark: { body: [60, 58, 60], belly: [90, 88, 88], wing: [72, 70, 72], tip: [30, 30, 32], beak: [200, 160, 60], tail: [60, 58, 60] },
-  // The flock: a shade darker on the back than the hero so the hero stands out, but light enough
-  // to read against the sea at half resolution (the old dark palette came out as black streaks).
-  flock: { body: [222, 224, 226], belly: [246, 246, 244], wing: [118, 128, 142], tip: [44, 46, 52], beak: [230, 172, 54], tail: [222, 224, 226] },
-  // Distant gulls: four triangles, so one pale colour that reads on sky and sea alike.
-  far: { body: [236, 238, 240], belly: [246, 246, 244], wing: [196, 202, 210], tip: [70, 74, 82], beak: [230, 172, 54], tail: [236, 238, 240] }
-};
-var wingLow = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]];
+/* A gull too far off for the real one (bird.js): white body, grey arms, black hands. */
+var FAR_ARM = [168, 177, 188];
+var FAR_TIP = [46, 48, 54];
+var FAR_WHITE = [240, 241, 238];
+var FG = { nose: [0, 0.06, 0.95], tail: [0, 0.05, -0.95], lft: [-0.17, 0.02, 0.05], rgt: [0.17, 0.02, 0.05], bot: [0, -0.16, 0.05],
+  shF: [0, 0.06, 0.32], shB: [0, 0.05, -0.32], wrF: [0, 0, 0.44], wrB: [0, 0, -0.22], tip: [0, 0, -0.42], hand: [0, 0, 0.02] };
 
-var wingPts = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]];
-var WING_LOW_SRC = [0, 2, 4, 5, 0, 0];
-var WING_THICK = [0.09, 0.08, 0.05, 0.015, 0, 0];
-
-/* The body never changes shape, so its rings are built once per detail level. */
-function birdRings(sides) {
-  var rings = [];
-  for (var r = 0; r < BIRD_RINGS.length; r++) {
-    var R = BIRD_RINGS[r];
-    var ring = [];
-    for (var k = 0; k < sides; k++) {
-      var a = (k / sides) * Math.PI * 2 + Math.PI / sides;
-      ring.push([Math.cos(a) * R[1] * 1.05, R[2] + Math.sin(a) * R[1] * 0.9, R[0]]);
-    }
-    rings.push(ring);
-  }
-  return rings;
-}
-var BIRD_BODY = { 4: birdRings(4), 6: birdRings(6) };
-var BK = {
-  nose: [0, 0.06, 0.78], b1: [0.03, 0.05, 0.76], b2: [-0.03, 0.05, 0.76], b3: [0, 0.03, 0.97],
-  b4: [0, 0.0, 0.8], tailRoot: [0, 0.03, -0.55], t1: [0.06, 0.04, -0.42], t2: [0.22, 0.03, -0.88],
-  t3: [0, 0.03, -0.82], t4: [-0.06, 0.04, -0.42], t5: [-0.22, 0.03, -0.88],
-  f1: [0, 0.06, 0.7], f2: [0.12, 0, -0.1], f3: [-0.12, 0, -0.1], f4: [0, 0.06, -0.7]
-};
-var cov = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]];
-
-/**
- * One wing's corners for a pose. `flap` lifts the whole wing at the shoulder (radians, + up),
- * `bend` adds more at the wrist, `fold` draws the hand in and back (0..1, the upstroke).
- */
-function wingPose(s, flap, bend, fold) {
-  var shx = 0.1;
-  var shy = 0.05;
-  var cf = Math.cos(flap);
-  var sf = Math.sin(flap);
-  var inner = 0.7 * (1 - fold * 0.25);
-  // Wrist, from the shoulder.
-  var wx = shx + inner * cf;
-  var wy = shy + inner * sf;
-  var a2 = flap + bend;
-  var c2 = Math.cos(a2);
-  var s2 = Math.sin(a2);
-  var outer = 0.85 * (1 - fold * 0.45);
-  var sweep = fold * 0.28;
-  function hand(d, z, out) {
-    out[0] = s * (wx + d * outer * c2);
-    out[1] = wy + d * outer * s2;
-    out[2] = z - sweep * d;
-    return out;
-  }
-  // 0 shoulder front, 1 shoulder back, 2 wrist front, 3 wrist back,
-  // 4 hand front (mid), 5 tip, 6 primary back, 7 inner primary back.
-  wingPts[0][0] = s * shx; wingPts[0][1] = shy + 0.02; wingPts[0][2] = 0.26;
-  wingPts[1][0] = s * shx; wingPts[1][1] = shy - 0.02; wingPts[1][2] = -0.3;
-  wingPts[2][0] = s * wx; wingPts[2][1] = wy; wingPts[2][2] = 0.3 - sweep * 0.3;
-  wingPts[3][0] = s * wx; wingPts[3][1] = wy; wingPts[3][2] = -0.36 - sweep * 0.3;
-  hand(0.55, 0.16, wingPts[4]);
-  hand(1.0, -0.12, wingPts[5]);
-  hand(0.9, -0.42, wingPts[6]);
-  hand(0.45, -0.44, wingPts[7]);
-}
-
-/**
- * The bird. `lod` 0 is the hero (the player's own), 1 a flock mate, 2 a distant gull.
- * Returns nothing; writes into the actor buffer.
- */
-function drawBird(mb, px, py, pz, F, U, S, sc, flap, bend, fold, pal, lod, alpha) {
-  if (!mb.room(360, 0)) {
+function drawFarGull(mb, px, py, pz, F, U, S, sc, flap) {
+  if (!mb.room(36, 0)) {
     return;
   }
-  var A = alpha;
-  if (lod >= 2) {
-    // A distant gull: a body and four wing triangles.
-    for (var s0 = -1; s0 <= 1; s0 += 2) {
-      wingPose(s0, flap, bend, fold);
-      atri(mb, px, py, pz, F, U, S, sc, wingPts[0], wingPts[2], wingPts[1], pal.wing, A, 0, -1, 0);
-      atri(mb, px, py, pz, F, U, S, sc, wingPts[2], wingPts[5], wingPts[3], pal.wing, A, 0, -1, 0);
-    }
-    atri(mb, px, py, pz, F, U, S, sc, BK.f1, BK.f2, BK.f3, pal.body, A, 0, -1, 0);
-    atri(mb, px, py, pz, F, U, S, sc, BK.f4, BK.f2, BK.f3, pal.tail, A, 0, -1, 0);
-    return;
-  }
-  var sides = lod === 0 ? 6 : 4;
-  var rings = BIRD_BODY[sides];
-  for (var r2 = 0; r2 < rings.length - 1; r2++) {
-    var ra = rings[r2];
-    var rb = rings[r2 + 1];
-    var zc = (BIRD_RINGS[r2][0] + BIRD_RINGS[r2 + 1][0]) / 2;
-    for (var k2 = 0; k2 < sides; k2++) {
-      var n = (k2 + 1) % sides;
-      var under = ra[k2][1] + ra[n][1] < 0;
-      var c = under ? pal.belly : pal.body;
-      atri(mb, px, py, pz, F, U, S, sc, ra[k2], ra[n], rb[n], c, A, 0, 0.02, zc);
-      atri(mb, px, py, pz, F, U, S, sc, ra[k2], rb[n], rb[k2], c, A, 0, 0.02, zc);
-    }
-  }
-  // Head cap and beak.
-  var head = rings[0];
-  for (var h = 0; h < sides; h++) {
-    atri(mb, px, py, pz, F, U, S, sc, head[h], head[(h + 1) % sides], BK.nose, pal.body, A, 0, 0.05, 0.6);
-  }
-  atri(mb, px, py, pz, F, U, S, sc, BK.b1, BK.b2, BK.b3, pal.beak, A, 0, 0.0, 0.7);
-  atri(mb, px, py, pz, F, U, S, sc, BK.b1, BK.b2, BK.b4, pal.beak, A, 0, 0.1, 0.7);
-  // Rear cap and a fanned tail.
-  var rear = rings[rings.length - 1];
-  for (var t = 0; t < sides; t++) {
-    atri(mb, px, py, pz, F, U, S, sc, rear[t], rear[(t + 1) % sides], BK.tailRoot, pal.body, A, 0, 0.03, -0.3);
-  }
-  atri(mb, px, py, pz, F, U, S, sc, BK.t1, BK.t2, BK.t3, pal.tail, A, 0, -1, -0.6);
-  atri(mb, px, py, pz, F, U, S, sc, BK.t4, BK.t5, BK.t3, pal.tail, A, 0, -1, -0.6);
-  atri(mb, px, py, pz, F, U, S, sc, BK.t1, BK.t4, BK.t3, pal.tail, A, 0, -1, -0.6);
-  // Wings.
+  var up = 0.14 + flap * 0.6;
+  var over = up - 0.42 - flap * 0.15;
   for (var s = -1; s <= 1; s += 2) {
-    wingPose(s, flap, bend, fold);
-    var W = wingPts;
-    atri(mb, px, py, pz, F, U, S, sc, W[0], W[2], W[3], pal.wing, A, s * 0.3, -1, 0);
-    atri(mb, px, py, pz, F, U, S, sc, W[0], W[3], W[1], pal.wing, A, s * 0.3, -1, 0);
-    atri(mb, px, py, pz, F, U, S, sc, W[2], W[4], W[7], pal.wing, A, s * 0.3, -1, 0);
-    atri(mb, px, py, pz, F, U, S, sc, W[2], W[7], W[3], pal.wing, A, s * 0.3, -1, 0);
-    atri(mb, px, py, pz, F, U, S, sc, W[4], W[5], W[6], pal.tip, A, s * 0.3, -1, 0);
-    atri(mb, px, py, pz, F, U, S, sc, W[4], W[6], W[7], pal.tip, A, s * 0.3, -1, 0);
-    // A white underside with real thickness at the leading edge, tapering to the trailing edge:
-    // the wing has body seen level or from below, instead of vanishing into a line.
-    var L = wingLow;
-    for (var li = 0; li < 6; li++) {
-      var src = W[WING_LOW_SRC[li]];
-      L[li][0] = src[0];
-      L[li][1] = src[1] - WING_THICK[li];
-      L[li][2] = src[2];
-    }
-    // L: 0 shoulder front, 1 wrist front, 2 hand front, 3 tip; trailing corners are shared.
-    atri(mb, px, py, pz, F, U, S, sc, L[0], L[1], W[3], pal.belly, A, s * 0.3, 1, 0);
-    atri(mb, px, py, pz, F, U, S, sc, L[0], W[3], W[1], pal.belly, A, s * 0.3, 1, 0);
-    atri(mb, px, py, pz, F, U, S, sc, L[1], L[2], W[7], pal.belly, A, s * 0.3, 1, 0);
-    atri(mb, px, py, pz, F, U, S, sc, L[1], W[7], W[3], pal.belly, A, s * 0.3, 1, 0);
-    atri(mb, px, py, pz, F, U, S, sc, L[2], L[3], W[6], pal.tip, A, s * 0.3, 1, 0);
-    atri(mb, px, py, pz, F, U, S, sc, L[2], W[6], W[7], pal.tip, A, s * 0.3, 1, 0);
-    // The leading edge itself, top to bottom, so the thickness shows from ahead and the side.
-    atri(mb, px, py, pz, F, U, S, sc, W[0], W[2], L[1], pal.body, A, s * 0.3, 0, -1);
-    atri(mb, px, py, pz, F, U, S, sc, W[0], L[1], L[0], pal.body, A, s * 0.3, 0, -1);
-    atri(mb, px, py, pz, F, U, S, sc, W[2], W[4], L[2], pal.body, A, s * 0.3, 0, -1);
-    atri(mb, px, py, pz, F, U, S, sc, W[2], L[2], L[1], pal.body, A, s * 0.3, 0, -1);
-    if (lod === 0) {
-      // A paler covert band along the leading edge of the arm.
-      cov[0][0] = (W[0][0] + W[1][0]) / 2; cov[0][1] = (W[0][1] + W[1][1]) / 2 + 0.012; cov[0][2] = 0.1;
-      cov[1][0] = (W[2][0] + W[3][0]) / 2; cov[1][1] = (W[2][1] + W[3][1]) / 2 + 0.012; cov[1][2] = 0.1;
-      cov[2][0] = W[0][0]; cov[2][1] = W[0][1] + 0.012; cov[2][2] = W[0][2];
-      cov[3][0] = W[2][0]; cov[3][1] = W[2][1] + 0.012; cov[3][2] = W[2][2];
-      atri(mb, px, py, pz, F, U, S, sc, cov[2], cov[3], cov[1], pal.body, A, s * 0.3, -1, 0);
-      atri(mb, px, py, pz, F, U, S, sc, cov[2], cov[1], cov[0], pal.body, A, s * 0.3, -1, 0);
-    }
+    var wx = 0.1 + 0.66 * Math.cos(up);
+    var wy = 0.06 + 0.66 * Math.sin(up);
+    var tx = wx + 0.92 * Math.cos(over);
+    var ty = wy + 0.92 * Math.sin(over);
+    FG.shF[0] = FG.shB[0] = s * 0.1;
+    FG.wrF[0] = FG.wrB[0] = s * wx;
+    FG.wrF[1] = wy;
+    FG.wrB[1] = wy - 0.02;
+    FG.hand[0] = s * (wx + tx) * 0.5;
+    FG.hand[1] = (wy + ty) * 0.5;
+    FG.tip[0] = s * tx;
+    FG.tip[1] = ty;
+    atri(mb, px, py, pz, F, U, S, sc, FG.shF, FG.wrF, FG.wrB, FAR_ARM, 255, 0, -2, 0);
+    atri(mb, px, py, pz, F, U, S, sc, FG.shF, FG.wrB, FG.shB, FAR_ARM, 255, 0, -2, 0);
+    atri(mb, px, py, pz, F, U, S, sc, FG.wrF, FG.hand, FG.wrB, FAR_ARM, 255, 0, -2, 0);
+    atri(mb, px, py, pz, F, U, S, sc, FG.hand, FG.tip, FG.wrB, FAR_TIP, 255, 0, -2, 0);
   }
+  atri(mb, px, py, pz, F, U, S, sc, FG.nose, FG.rgt, FG.lft, FAR_WHITE, 255, 0, -2, 0);
+  atri(mb, px, py, pz, F, U, S, sc, FG.tail, FG.rgt, FG.lft, FAR_WHITE, 255, 0, -2, 0);
+  atri(mb, px, py, pz, F, U, S, sc, FG.nose, FG.rgt, FG.bot, FAR_WHITE, 255, 0, 0.2, 0);
+  atri(mb, px, py, pz, F, U, S, sc, FG.nose, FG.lft, FG.bot, FAR_WHITE, 255, 0, 0.2, 0);
 }
 
 var CAR_COLS = [[200, 40, 40], [40, 90, 190], [235, 235, 230], [40, 40, 44], [230, 180, 40], [60, 140, 90]];

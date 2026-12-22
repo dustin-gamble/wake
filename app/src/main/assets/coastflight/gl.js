@@ -48,24 +48,28 @@ var R3 = (function () {
     'uniform vec3 uFogN;\n' +      // wrapped phases of the density patches (the page drifts them)
     'uniform vec3 uFogUp;\n' +     // the murk overhead, lit from above
     'uniform vec3 uFogDn;\n' +     // the murk below, over the sea
-    'float fogAmt(vec3 p) {\n' +
-    '  float d = length(p);\n' +
-    '  float f = clamp((d - uFog.x) * uFog.y, 0.0, 1.0);\n' +
-    '  f = f * f * (3.0 - 2.0 * f) * uFog.z;\n' +
-    '  if (uFogL.z > 0.001) {\n' +
+    'float murkAmt(vec3 p) {\n' +
+    '    float d = length(p);\n' +
     // The share of the sight line under the top: all of it level or down, less looking up.
     '    float span = abs(p.y);\n' +
     '    float under = span > 1.0 ? clamp((uFogL.x - min(p.y, 0.0)) / span, 0.0, 1.0) : step(0.0, uFogL.x);\n' +
     '    float n = sin(p.x * 0.0093 + p.z * 0.0041 + uFogN.x) * sin(p.z * 0.0062 - p.x * 0.0029 + uFogN.y)\n' +
     '      + 0.45 * sin(p.x * 0.021 - p.z * 0.017 + p.y * 0.03 + uFogN.z);\n' +
     '    float g = 1.0 - exp(-uFogL.y * d * under * (1.0 + 0.42 * n));\n' +
-    '    f = 1.0 - (1.0 - f) * (1.0 - g * uFogL.z);\n' +
+    '    return g * uFogL.z;\n' +
+    '}\n' +
+    'float fogAmt(vec3 p) {\n' +
+    '  float f = clamp((length(p) - uFog.x) * uFog.y, 0.0, 1.0);\n' +
+    '  f = f * f * (3.0 - 2.0 * f) * uFog.z;\n' +
+    '  if (uFogL.z > 0.001) {\n' +
+    '    f = 1.0 - (1.0 - f) * (1.0 - murkAmt(p));\n' +
     '  }\n' +
     '  return f;\n' +
     '}\n' +
     'vec3 fogClear(vec3 v) {\n' +
-    '  float s = max(dot(v, uSun), 0.0);\n' +
-    '  return mix(uFogA, uFogB, s * s * s * s * s * s);\n' +
+    // A wide lobe: the glow of a low sun reaches a third of the way round the horizon.
+    '  float s = 0.5 + 0.5 * dot(v, uSun);\n' +
+    '  return mix(uFogA, uFogB, s * s * s);\n' +
     '}\n' +
     // The murk from inside: bright overhead, a warm patch where the sun is, grey-blue below.
     'vec3 fogIn(vec3 v) {\n' +
@@ -134,95 +138,6 @@ var R3 = (function () {
     'varying vec3 vCol;\n' +
     'void main() { gl_FragColor = vec4(vCol, uAlpha); }\n';
 
-  // The sea: a disc of vertices around the camera, waves and lighting per vertex, and one texture
-  // lookup per fragment for the sparkle of the sun on the water.
-  var WATER_VS =
-    'attribute vec2 aXZ;\n' +
-    'uniform mat4 uVP;\n' +
-    'uniform vec3 uOff;\n' +       // disc centre relative to the camera
-    // The three swells' phase at the disc centre, time included, worked out in doubles and wrapped
-    // to 2 pi by the page: a float clock in the shader would lose precision within the hour.
-    'uniform vec3 uPh;\n' +
-    'uniform vec2 uUV;\n' +        // sparkle texture offset at the disc centre, scrolled and wrapped
-    'uniform float uRough;\n' +    // swell height: storms make it bigger
-    'uniform vec3 uSky;\n' +
-    'uniform vec3 uDeep;\n' +
-    FOG_GLSL +
-    'varying vec3 vCol;\n' +
-    'varying float vA;\n' +
-    'varying float vSpec;\n' +
-    'varying vec2 vUV;\n' +
-    'void main() {\n' +
-    '  float r = length(aXZ);\n' +
-    '  float amp = (1.0 - clamp(r / 1600.0, 0.0, 1.0)) * uRough;\n' +
-    '  float a1 = dot(aXZ, vec2(0.0061, 0.0042)) + uPh.x;\n' +
-    '  float a2 = dot(aXZ, vec2(-0.0038, 0.0097)) + uPh.y;\n' +
-    '  float a3 = dot(aXZ, vec2(0.021, -0.013)) + uPh.z;\n' +
-    '  float h = (sin(a1) * 0.9 + sin(a2) * 0.55 + sin(a3) * 0.18) * amp;\n' +
-    '  float c1 = cos(a1) * 0.9;\n' +
-    '  float c2 = cos(a2) * 0.55;\n' +
-    '  float c3 = cos(a3) * 0.18;\n' +
-    '  float dx = (c1 * 0.0061 - c2 * 0.0038 + c3 * 0.021) * amp;\n' +
-    '  float dz = (c1 * 0.0042 + c2 * 0.0097 - c3 * 0.013) * amp;\n' +
-    '  vec3 n = normalize(vec3(-dx * 9.0, 1.0, -dz * 9.0));\n' +
-    '  vec3 p = vec3(aXZ.x, h, aXZ.y) + uOff;\n' +
-    '  gl_Position = uVP * vec4(p, 1.0);\n' +
-    '  float d = length(p);\n' +
-    '  vec3 v = p / max(d, 0.01);\n' +
-    '  float fr = 1.0 - max(-dot(v, n), 0.0);\n' +
-    '  fr = fr * fr * fr;\n' +
-    '  vec3 rf = reflect(v, n);\n' +
-    '  float rs = max(dot(rf, uSun), 0.0);\n' +
-    '  vec3 sky = mix(uSky, uFogB, rs * rs);\n' +
-    '  vec3 col = mix(uDeep, sky, 0.1 + 0.8 * fr);\n' +
-    '  float f = fogAmt(p);\n' +
-    '  vCol = mix(col, fogCol(v), f);\n' +
-    '  vSpec = pow(rs, 60.0) * (1.0 - f);\n' +
-    '  vA = mix(mix(0.52, 0.94, fr), 1.0, f);\n' +
-    '  vUV = aXZ * 0.035 + uUV;\n' +
-    '}\n';
-
-  var WATER_FS =
-    'precision mediump float;\n' +
-    'uniform sampler2D uTex;\n' +
-    'uniform vec3 uSunCol;\n' +
-    'varying vec3 vCol;\n' +
-    'varying float vA;\n' +
-    'varying float vSpec;\n' +
-    'varying vec2 vUV;\n' +
-    'void main() {\n' +
-    '  float g = texture2D(uTex, vUV).r;\n' +
-    '  gl_FragColor = vec4(vCol + uSunCol * vSpec * (0.5 + 3.5 * g * g), vA);\n' +
-    '}\n';
-
-  var SKY_VS =
-    'attribute vec3 aDir;\n' +
-    'uniform mat4 uVP;\n' +
-    'uniform vec3 uZen;\n' +
-    'uniform vec3 uGlowC;\n' +
-    FOG_GLSL +
-    'varying vec3 vCol;\n' +
-    'void main() {\n' +
-    '  vec3 d = normalize(aDir);\n' +
-    '  gl_Position = uVP * vec4(d * 50.0, 1.0);\n' +
-    '  float up = max(d.y, 0.0);\n' +
-    '  vec3 c = mix(fogClear(d), uZen, pow(up, 0.5));\n' +
-    '  float s = max(dot(d, uSun), 0.0);\n' +
-    '  c += uGlowC * (pow(s, 12.0) * 0.4 + pow(s, 200.0) * 0.6) * (1.0 - up * 0.6);\n' +
-    // Inside the murk the sky shows only through what fog lies between here and the top along
-    // this direction: a glow overhead near the top, nothing level or down.
-    '  if (uFogL.z > 0.001) {\n' +
-    '    float t = d.y > 0.01 ? exp(-uFogL.y * max(uFogL.x, 0.0) / d.y) : 0.0;\n' +
-    '    c = mix(c, mix(fogIn(d), c, t), uFogL.z);\n' +
-    '  }\n' +
-    '  vCol = c;\n' +
-    '}\n';
-
-  var SKY_FS =
-    'precision mediump float;\n' +
-    'varying vec3 vCol;\n' +
-    'void main() { gl_FragColor = vec4(vCol, 1.0); }\n';
-
   // Soft particles and glows: spray, wakes, whale splashes, the ghost's halo, rain shafts.
   var FX_VS =
     'attribute vec3 aPos;\n' +
@@ -246,48 +161,6 @@ var R3 = (function () {
     'void main() {\n' +
     '  vec4 t = texture2D(uTex, vUV);\n' +
     '  gl_FragColor = vec4(vCol.rgb * t.rgb, vCol.a * t.a);\n' +
-    '}\n';
-
-  // Breaking surf: a ribbon along the waterline. `v` runs 0 offshore to 1 at the sand; lines of
-  // white water roll shoreward and a wash of foam sits on the beach. Rock coast foams harder.
-  var SURF_VS =
-    'attribute vec3 aPos;\n' +
-    'attribute float aU;\n' +
-    'attribute vec4 aV;\n' +
-    'uniform mat4 uVP;\n' +
-    'uniform vec3 uOff;\n' +
-    'uniform float uT;\n' +       // the breaking phase, 0..1, wrapped by the page (all uses are periodic)
-    FOG_GLSL +
-    'varying float vV;\n' +
-    'varying float vPh;\n' +
-    'varying float vK;\n' +
-    'varying float vA;\n' +
-    'void main() {\n' +
-    '  vec3 p = aPos + uOff;\n' +
-    '  gl_Position = uVP * vec4(p, 1.0);\n' +
-    '  vV = aV.x;\n' +
-    '  vK = aV.y;\n' +
-    '  vA = aV.z * (1.0 - fogAmt(p));\n' +
-    '  vPh = uT + sin(aU * 0.0071) * 0.3 + sin(aU * 0.0193 + 1.3) * 0.12;\n' +
-    '}\n';
-
-  var SURF_FS =
-    'precision mediump float;\n' +
-    'varying float vV;\n' +
-    'varying float vPh;\n' +
-    'varying float vK;\n' +
-    'varying float vA;\n' +
-    'void main() {\n' +
-    '  float p1 = fract(vPh);\n' +
-    '  float p2 = fract(vPh + 0.37);\n' +
-    '  float p3 = fract(vPh + 0.71);\n' +
-    '  float l = (1.0 - smoothstep(0.0, 0.05, abs(vV - p1))) * p1;\n' +
-    '  l = max(l, (1.0 - smoothstep(0.0, 0.04, abs(vV - p2))) * p2 * 0.8);\n' +
-    '  l = max(l, (1.0 - smoothstep(0.0, 0.035, abs(vV - p3))) * p3 * 0.6);\n' +
-    '  float wash = smoothstep(0.72, 0.98, vV) * (0.6 + 0.4 * sin(vPh * 25.13 + vV * 6.0));\n' +
-    '  float rock = smoothstep(0.15, 0.9, vV) * (0.55 + 0.45 * sin(vPh * 37.7 + vV * 9.0));\n' +
-    '  float a = mix(max(l, wash), rock, vK);\n' +
-    '  gl_FragColor = vec4(0.96, 0.98, 1.0, a * vA);\n' +
     '}\n';
 
   /* ---------------- plumbing ---------------- */
@@ -353,28 +226,6 @@ var R3 = (function () {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
     return t;
-  }
-
-  /** Sparkle: sparse bright specks, tileable because the noise is periodic. */
-  function sparkleTexture() {
-    var n = 64;
-    var c = document.createElement('canvas');
-    c.width = n;
-    c.height = n;
-    var g = c.getContext('2d');
-    var img = g.createImageData(n, n);
-    var seed = 1234567;
-    for (var i = 0; i < n * n; i++) {
-      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-      var r = (seed >> 8) / 8388608;
-      var v = r > 0.86 ? 255 : r > 0.6 ? 90 : 25;
-      img.data[i * 4] = v;
-      img.data[i * 4 + 1] = v;
-      img.data[i * 4 + 2] = v;
-      img.data[i * 4 + 3] = 255;
-    }
-    g.putImageData(img, 0, 0);
-    return canvasTexture(c, true);
   }
 
   /**
@@ -622,81 +473,10 @@ var R3 = (function () {
     gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 20, 16);
   }
 
-  function bindSurf() {
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
-    gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 20, 12);
-    gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 20, 16);
-  }
-
   function bindFx() {
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
     gl.vertexAttribPointer(1, 2, gl.UNSIGNED_BYTE, true, 20, 12);
     gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 20, 16);
-  }
-
-  /* ---------------- fixed geometry: the sky dome and the sea disc ---------------- */
-
-  function skyDome() {
-    var dirs = [];
-    var idx = [];
-    var rings = [-0.3, -0.04, 0, 0.03, 0.08, 0.16, 0.3, 0.5, 0.75, 1.0];
-    var seg = 32;
-    for (var r = 0; r < rings.length; r++) {
-      var y = rings[r];
-      var rad = Math.sqrt(Math.max(0, 1 - y * y));
-      for (var s = 0; s <= seg; s++) {
-        var a = (s / seg) * Math.PI * 2;
-        dirs.push(Math.cos(a) * rad, y, Math.sin(a) * rad);
-      }
-    }
-    for (var r2 = 0; r2 < rings.length - 1; r2++) {
-      for (var s2 = 0; s2 < seg; s2++) {
-        var i0 = r2 * (seg + 1) + s2;
-        var i1 = i0 + seg + 1;
-        idx.push(i0, i1, i0 + 1, i0 + 1, i1, i1 + 1);
-      }
-    }
-    var vbo = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(dirs), gl.STATIC_DRAW);
-    var ibo = gl.createBuffer();
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
-    return { vbo: vbo, ibo: ibo, count: idx.length };
-  }
-
-  /** A disc of rings around the camera, dense in the middle where the waves are close. */
-  function seaDisc(radius) {
-    var seg = 56;
-    var rings = 30;
-    var xz = [0, 0];
-    var idx = [];
-    for (var r = 1; r <= rings; r++) {
-      var rr = radius * Math.pow(r / rings, 2.3);
-      for (var s = 0; s < seg; s++) {
-        var a = (s / seg) * Math.PI * 2;
-        xz.push(Math.cos(a) * rr, Math.sin(a) * rr);
-      }
-    }
-    for (var s0 = 0; s0 < seg; s0++) {
-      idx.push(0, 1 + ((s0 + 1) % seg), 1 + s0);
-    }
-    for (var r2 = 1; r2 < rings; r2++) {
-      for (var s1 = 0; s1 < seg; s1++) {
-        var a0 = 1 + (r2 - 1) * seg + s1;
-        var a1 = 1 + (r2 - 1) * seg + ((s1 + 1) % seg);
-        var b0 = a0 + seg;
-        var b1 = a1 + seg;
-        idx.push(a0, a1, b0, a1, b1, b0);
-      }
-    }
-    var vbo = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(xz), gl.STATIC_DRAW);
-    var ibo = gl.createBuffer();
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
-    return { vbo: vbo, ibo: ibo, count: idx.length, tris: idx.length / 3 };
   }
 
   /* ---------------- dynamic buffers ---------------- */
@@ -757,34 +537,36 @@ var R3 = (function () {
     enabledAttribs = 0;
     progs.lit = program(LIT_VS, LIT_FS, ['aPos', 'aNor', 'aCol'],
       ['uVP', 'uOff', 'uSunCol', 'uSky', 'uGnd', 'uGlow', 'uAlpha', 'uZen'].concat(FOG_U));
-    progs.water = program(WATER_VS, WATER_FS, ['aXZ'],
-      ['uVP', 'uOff', 'uPh', 'uUV', 'uRough', 'uSky', 'uDeep', 'uTex', 'uSunCol'].concat(FOG_U));
-    progs.sky = program(SKY_VS, SKY_FS, ['aDir'], ['uVP', 'uZen', 'uGlowC'].concat(FOG_U));
     progs.fx = program(FX_VS, FX_FS, ['aPos', 'aUV', 'aCol'], ['uVP', 'uTex'].concat(FOG_U));
-    progs.surf = program(SURF_VS, SURF_FS, ['aPos', 'aU', 'aV'], ['uVP', 'uOff', 'uT'].concat(FOG_U));
-    R3.tex = { sparkle: sparkleTexture(), atlas: atlasTexture() };
-    R3.sky = skyDome();
-    R3.sea = seaDisc(9000);
+    R3.tex = { atlas: atlasTexture() };
+    SkySea.init(gl);
     gl.clearColor(0.7, 0.8, 0.9, 1);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.frontFace(gl.CCW);
     gl.cullFace(gl.BACK);
     R3.gl = gl;
+    if (typeof landInit === 'function') {
+      landInit(gl);
+    }
     return true;
   }
 
   return {
     init: init,
+    FOG_GLSL: FOG_GLSL,
+    FOG_U: FOG_U,
     info: info,
     progs: progs,
     use: use,
+    program: program,
+    fogGlsl: FOG_GLSL,
+    fogUniforms: FOG_U,
     upload: upload,
     uploadVerts: uploadVerts,
     uploadIdx: uploadIdx,
     free: free,
     bindLit: bindLit,
-    bindSurf: bindSurf,
     bindFx: bindFx,
     viewProj: viewProj,
     frustum: frustum,
@@ -793,8 +575,6 @@ var R3 = (function () {
     DynBuffer: DynBuffer,
     gl: null,
     tex: null,
-    sky: null,
-    sea: null,
     canvas: function () { return canvas; }
   };
 })();

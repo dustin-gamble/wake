@@ -55,6 +55,9 @@ This is a local-only Android diagnostic app plus laptop dashboard. Do not deploy
 
 ## Coast Flight: our own 3D coast, nothing from the internet (3.29.0)
 
+**3.38 replaced how it is drawn** (see "a real gull, a textured coast" below). The rules, the feed, the bridge and the
+saved data here still hold; the shader, bird, cloud and cut-first notes for 3.29 and 3.33 are history.
+
 The rower's verdict on 3.28: "costal flight is not good, we should not use satellite imagery, we
 should build up our own 3d world". Up to 3.28 it was a CesiumJS globe over Bing/Google tiles fetched
 with an Ion token. **3.29 replaced all of it** with a small WebGL1 world drawn in the page, and
@@ -129,9 +132,73 @@ nothing leaves the local network any more - not the library, not tiles, not a to
   slab and its billows were slate-bellied icosahedra that read as boulders on snow. Both now tip
   their normals up and toward the sun (`puff(..., lean)` / `FOG_LEAN`). Fog, surf and snow are the
   brightest things on a coast; do the same for anything new that should read that way.
-- A headless harness lives with the agent's scratch work (`mock.js` stands in for the bridge and
-  demo rower, `shoot.mjs` screenshots a given km, `scan70.js` checks for anything Chrome 70 cannot
-  parse). Re-create it if it is gone; run `scan70` on every change.
+- The headless harness is in the repo since 3.38: `tools/coast/bench/`. Run `scan70.js` on every change.
+
+### 3.38: a real gull, a textured coast, and a picture in two layers
+
+The rower: "make the flying soaring one really awesome too. Try to make the bird look real. Add more
+detail to the scenery." Rules (`game.js`) and everything they read (`heightAt`, `fogTopAt`, `shoreX`,
+`pathX`, `sunAt`, the landmarks, every cloud, boat and gull position) are unchanged, checked over
+72,036 values. All art is generated: `tools/coast/` (`paint_bird.py`, `gen_ground.py`, `gen_props.py`,
+`bake_sky.py`) writes the `tex*.js` files; re-running them gives the same bytes. No downloaded pictures.
+
+- **`bird.js`**: one mesh (4,216 triangles near, 904 far) of separately built feathers, bent on the GPU by
+  24 stations along the wing. `Bird.pose({phase, beat, amp, bank, roll, hover, look...})` then `Bird.draw`.
+  Wing phase 0 is the top of the beat. **`stepWings` restarts the beat at each catch, so the pull IS the
+  downstroke**, and the wings hold a glide through the recovery. The flock, the leader, the ghost and the
+  nearest five circling gulls are the same model with different looks (one brown first-year bird).
+- **`picture.js`**: the world is drawn into its own buffer at `quality.scale`, stretched with edge smoothing onto
+  a sharper canvas, and the near birds are drawn on top at full sharpness. The bird is what the rower
+  looks at, so it never pays for the scenery's resolution.
+- **Quality now measures instead of guessing.** The old rule dropped resolution whenever frames were slow and
+  sat at its 0.42 floor on the tablet for good, though the tablet's frame time did not change with it.
+  `adaptQuality` tries a level for 2.5 s, compares with the level before and after, and keeps a change
+  only if it paid. Seven levels, remembered in `localStorage` (`cf.level`). It sends `quality` events
+  (at most 14 a visit) and `perf` lines carry `level=`. **Read these from the tablet first.**
+- **Side view:** every 70 s the camera swings out beside the bird for 13 s, never during a photo, postcard or fog.
+- **`land.js`** (ground, cliffs, trees, towns): smooth ground with two tiling maps, a rock per region, ravines and
+  strata, painted tree cards, streets, fields. Kilometres past 2 km are drawn three to a group.
+- **`skysea.js`** (sea, surf, clouds, fog, sky): one opaque sea with real depth per kilometre, so **nothing
+  below -3 m is drawn under it**; cloud cards from a baked volume render; cloud shadow over land and sea
+  (`light.shade`, `R3.tex.cloudShade`).
+- **Costs, Mac harness:** 28-45 draws (was 19-25), 42k-119k triangles (redwoods worst), +20% build time a
+  kilometre, about 12 MB of textures. **Unmeasured on the Mali.** Cut first, sky and sea: `planFront` 15 -> 8,
+  `planScraps`, `planShreds` 12 -> 6, `SURF_FAR` 3200 -> 2300, `DECK_FAR` 6100 -> 5000, the mist veils. Land:
+  tree distance `D` in `landWild`, `NEAR_LOD`/`MID_LOD` 1200/3000 -> 900/2000, forest density `rho` in
+  `landWood`, boulders and driftwood in `landScree`, hedges and vines. If the clouds are re-baked with
+  changes, measure the crop table `CELL` in `skysea.js` again.
+- **Test bench: `tools/coast/bench/`** (headless Chrome, virtual time, 25 spm; closes its browser itself):
+  `tour.mjs PAGE OUT.png "km:agl,..."` contact sheet and cost per stop, `strip.mjs` one stroke, `view.mjs` bird
+  portraits, `card.mjs` a clean loop for the home card, `same.mjs OLD NEW` proves the rules did not move,
+  `scan70.js` (run with `node --expose-internals`). **`holes.mjs FROM TO STEP`** clears to magenta and looks for
+  it: it found a wedge of missing sea, because `ahead()` in `skysea.js` skipped kilometres behind the camera
+  by position. Anything that culls must use where the camera looks (`cam.forward`), or the side view
+  leaves gaps.
+- **The low reefs off the beach are real ground** (`heightAt`), so they keep their shape; `landVerts` paints
+  them as wet rock. As sand they read as a rendering fault.
+- **The card's flipbook is not cut from the preview clip** (there the bird is a speck under the display):
+  `card.mjs`, crop to the bird, then `IN=<folder> FRAMES=19 MAXKB=110 tools/make-flipbooks.sh coast-flight`.
+- **A uniform shared by a vertex and a fragment shader must have the same precision in both**, or the program does
+  not link. The fog code declares `uSun` highp in the vertex shader; a fragment shader needs its own name.
+
+### A covered GameView must not ask for redraws (3.38)
+
+COAST FLIGHT and SPACE put a WebView over a GameView whose frame loop feeds the page. That loop called
+`postInvalidateOnAnimation()` 60 times a second, and **every redraw of the hidden view makes Android composite the
+whole page again**, new frame or not. `GameView.coveredByPage()` (true once the page is ready) now steps the
+physics, clocks and `render(null, dt)` from a Choreographer callback with no redraw. In such a game `render`
+must not touch the canvas, and anything that wants a frame calls `nextFrame()`, never `postInvalidate...`.
+`GaugeStripView.setClock` likewise redraws only when its figure changes. On the emulator, same page:
+SPACE 26 -> 40 redraws a second, COAST FLIGHT 10 -> 16 (one run each, on a busy Mac: a direction, not a size).
+**Redraw counts cannot compare builds from before and after this change**: the old ones include composites with no
+new page frame. Compare the page's own `perf` p50 instead.
+
+### STARSHIP chapter 6 redrawn (3.38)
+
+Looks only (gameplay replayed old against new, 3,253 values equal). Emulator: 100-135 draws (204 worst), fill 1.6-2.3
+screens, 2.6 worst, 4.7 for under a second in the jump, 12.4 MB of bitmaps. Cut first: distant gun flashes,
+second muzzle glow, flagship belly lights 6 -> 3, fighter trails 10 -> 5, ring arcs 4 -> 2, reactor light
+overlay, hull holes 18 -> 8, full-charge glow.
 
 ### The tablet's WebView is Chrome 70 - write for a 2018 engine
 
@@ -252,7 +319,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.37.0-debug
+3.38.0-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -276,6 +343,9 @@ The rower asked for "launch it, test with mock rowing, screenshot it, then revie
   Driving the same model with `intensityAt()` and a per-stroke coast predicted 41.9 s ending at the
   shoulder at session t=45 s, against 44 s observed - close enough to trust. The flat model is what
   produced a wrong number in the 3.21.0 commit message.
+- **A game name with a space must survive two shells, and a wrong one fails silently: WAKE opens on home and
+  the demo rower rows there.** A 3.38 sweep reported 0 crashes over twelve pictures of the home screen. From a
+  script use `adb shell "am start ... --es game 'COAST FLIGHT'"`, and look at the pictures before believing the count.
 - **Launch extras:** `adb shell am start -S -n com.codex.waterrowerdiagnostic.debug/com.codex.waterrowerdiagnostic.MainActivity --ez demo true --es game "'HEAD RACE'"`.
   `game` is a home card title; `demoWatts` sets the base power. The help tour is skipped.
   Screens that are not home cards open with `--es screen RECORDS|HELP|CALIBRATE|CANYON_DRIVE|SESSION_ART`

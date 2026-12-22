@@ -93,12 +93,9 @@ function planChunks(camZ, birdZ) {
 function freeChunk(c) {
   R3.free(c.mesh);
   R3.free(c.surf);
-  if (c.lod) {
-    R3.free(c.lod.near);
-    R3.free(c.lod.mid);
-    R3.free(c.lod.far);
-    c.lod = null;
-  }
+  landFree(c);
+  R3.free(c.sea);
+  R3.free(c.deck);
 }
 
 /** Runs chunk generators for up to `budget` ms. One at a time: world.js has one scratch mesh. */
@@ -169,7 +166,7 @@ var bird = {
   F: [0, 0, 1], U: [0, 1, 0], S: [-1, 0, 0],       // forward, up, right (banked)
   Fh: [0, 0, 1], Sh: [-1, 0, 0],                    // heading only
   slope: 0, pitch: 0, theta: 0, turn: 0, prevTheta: 0, prevWeave: 0, weaveSlope: 0,
-  flap: 0, bend: 0, fold: 0
+  amp: 0.6, hover: 1, armed: true, prevBank: 0, rollRate: 0, look: 0, nod: 0, lookTo: 0, nodTo: 0, lookIn: 0
 };
 
 function pathSlope(z) {
@@ -287,18 +284,58 @@ function orientBird() {
 function stepWings(dt, fresh) {
   var beat = state.driveShown;
   var hovering = state.hovering;
-  var freq = hovering ? 1.7 : 2.3;
-  state.wingPhase += dt * Math.PI * 2 * freq * (0.1 + 0.9 * beat);
+  bird.hover += ((hovering ? 1 : 0) - bird.hover) * Math.min(1, dt * 1.6);
+  // Every drive starts with the wings coming over the top, so the pull itself is the downstroke.
+  if (beat < 0.09) {
+    bird.armed = true;
+  } else if (bird.armed) {
+    bird.armed = false;
+    state.wingPhase = -0.75;
+  }
+  state.wingPhase += dt * Math.PI * 2 * (hovering ? 2.5 : 2.4) * (0.3 + 0.7 * beat);
   if (state.wingPhase > 1000) {
     state.wingPhase -= Math.PI * 200;
   }
   var typical = Math.max(40, state.typicalWatts);
-  var amp = hovering ? 0.55 : 0.42 + 0.22 * Math.min(1.3, state.smoothWatts / typical);
-  var s = Math.sin(state.wingPhase);
-  var glide = (!hovering && fresh) ? 0.12 : (!hovering ? 0.04 : 0);
-  bird.flap = s * amp * beat + (1 - beat) * glide;
-  bird.fold = Math.max(0, Math.cos(state.wingPhase)) * 0.55 * beat;
-  bird.bend = -0.3 * s * beat - (1 - beat) * 0.06;
+  var amp = hovering ? 0.72 : 0.46 + 0.20 * Math.min(1.35, state.smoothWatts / typical);
+  bird.amp += (amp - bird.amp) * Math.min(1, dt * 3);
+  var rr = dt > 0 ? (state.bank - bird.prevBank) / dt : 0;
+  bird.prevBank = state.bank;
+  bird.rollRate += (clamp(rr, -0.8, 0.8) - bird.rollRate) * Math.min(1, dt * 5);
+  // It looks about: a glance to one side every few seconds, longest while it glides.
+  bird.lookIn -= dt;
+  if (bird.lookIn < 0) {
+    bird.lookIn = 2.2 + Math.random() * 5;
+    var away = Math.random();
+    bird.lookTo = away < 0.45 ? 0 : (away < 0.72 ? -1 : 1) * (0.18 + Math.random() * 0.42);
+    bird.nodTo = -0.10 - Math.random() * 0.14;
+  }
+  bird.look += (bird.lookTo - bird.look) * Math.min(1, dt * 5);
+  bird.nod += (bird.nodTo - bird.nod) * Math.min(1, dt * 4);
+}
+
+/** Down is the slow half of a real wingbeat, up the quick one. */
+function beatPhase(p) {
+  return p + 0.22 * Math.cos(p);
+}
+
+var birdPose = { phase: 0, beat: 0, amp: 0.6, bank: 0, roll: 0, fast: 0, climb: 0, hover: 0, look: 0, nod: 0, t: 0, seed: 0 };
+
+function poseHero() {
+  var p = birdPose;
+  p.phase = beatPhase(state.wingPhase);
+  p.beat = Math.min(1, state.driveShown * (1 + 0.7 * bird.hover));
+  p.amp = bird.amp;
+  p.bank = state.bank;
+  p.roll = bird.rollRate;
+  p.fast = clamp((state.airspeed - 25) / 55, 0, 1);
+  p.climb = clamp(state.climb / 5, -1, 1);
+  p.hover = bird.hover;
+  p.look = bird.look;
+  p.nod = bird.nod;
+  p.t = seconds;
+  p.seed = 0;
+  Bird.pose(p);
 }
 
 /* ---------------- the camera ---------------- */
@@ -311,6 +348,26 @@ var cam = {
   vp: new Float32Array(16), planes: new Float32Array(24)
 };
 
+var SWEEP_EVERY = 70;      // seconds of flying between side views
+var SWEEP_LAST = 13;
+var SWEEP_ANGLE = 0.92;
+var sweep = { t: 25, side: 1, w: 0 };
+
+/** The side view's angle round the bird: 0 behind it, positive toward its right. */
+function stepSweep(dt) {
+  var clear = !state.hovering && cam.lookW < 0.05 && !photo.pending && !pc.pending && state.fog < 0.5;
+  if (!state.hovering) {
+    sweep.t += dt;
+  }
+  if (sweep.t > SWEEP_EVERY + SWEEP_LAST) {
+    sweep.t = 0;
+    sweep.side = -sweep.side;
+  }
+  var on = clear && sweep.t > SWEEP_EVERY ? 1 : 0;
+  sweep.w += (on - sweep.w) * Math.min(1, dt * 0.9);
+  return sweep.w < 0.004 ? 0 : sweep.side * SWEEP_ANGLE * smooth01(sweep.w * 1.15);
+}
+
 function stepCamera(dt, now) {
   var Fh = bird.Fh;
   var Sh = bird.Sh;
@@ -318,9 +375,9 @@ function stepCamera(dt, now) {
   // Close behind and a little above, so the bird is the hero: its wings span about a third of the
   // screen and the drive's wingbeat is plain. Swoop: climbing drops the camera toward the bird's
   // line, sinking lifts it.
-  var back = 7.0 + 1.0 * speedK;
+  var back = 6.0 + 1.1 * speedK;
   var climbK = clamp(state.climb / 5, -1.6, 1);
-  var high = 3.0 - 1.8 * climbK;
+  var high = 3.3 - 1.3 * climbK;
   var side = -state.bank * 5;
   var ox = -Fh[0] * back + Sh[0] * side;
   var oz = -Fh[2] * back + Sh[2] * side;
@@ -334,12 +391,24 @@ function stepCamera(dt, now) {
     oz = -Fh[2] * 9.5 * ca + Sh[2] * 9.5 * sa;
     oy = 2.6;
   }
+  // Every minute or so of clear flying the camera drifts out to one side and back, so you see the
+  // bird fly past the coast it is following. Never while something is being looked at.
+  var sw = stepSweep(dt);
+  if (sw !== 0) {
+    var sa2 = Math.sin(sw);
+    var ca2 = Math.cos(sw);
+    var near2 = back * (1 - 0.10 * Math.abs(sa2));
+    ox = -Fh[0] * near2 * ca2 + Sh[0] * (near2 * sa2 + side);
+    oz = -Fh[2] * near2 * ca2 + Sh[2] * (near2 * sa2 + side);
+    oy = high * (1 - 0.35 * Math.abs(sa2));
+  }
   // Where the look goes: ahead of the bird, or round to a landmark for a postcard or a photo.
   // Aimed a little under the line of flight, which puts the bird about two thirds down the
   // screen with the horizon well clear of the instrument bar.
-  var tx = bird.x + bird.F[0] * 20;
-  var ty = bird.y + bird.F[1] * 20 - (state.hovering ? 0.5 : 2.6);
-  var tz = bird.z + bird.F[2] * 20;
+  var ahead = 20 - 14 * Math.min(1, Math.abs(Math.sin(sw)) * 1.3);
+  var tx = bird.x + bird.F[0] * ahead;
+  var ty = bird.y + bird.F[1] * ahead - (state.hovering ? 0.5 : 0.7 + 0.095 * ahead);
+  var tz = bird.z + bird.F[2] * ahead;
   var look = postcardLook(now);
   if (!look) {
     look = photoLook();
@@ -440,21 +509,34 @@ function stepCamera(dt, now) {
 
 /* ---------------- light: an afternoon that turns to sunset down the coast ---------------- */
 
-// Three moods by sun elevation (degrees): afternoon, golden hour, sunset.
+// Moods by sun elevation (degrees): afternoon, late afternoon, golden hour, sunset. zen, mid and
+// fogA/fogB are the sky overhead, half way down and at the horizon (away from the sun and toward
+// it); wsky is the sky the waves mirror; deep is the water with no bottom in it.
 var MOODS = [
-  { el: 36, sun: [0.92, 0.88, 0.80], sky: [0.40, 0.47, 0.58], gnd: [0.27, 0.25, 0.21],
-    zen: [0.24, 0.47, 0.80], fogA: [0.71, 0.80, 0.89], fogB: [0.94, 0.90, 0.80],
-    glow: [1.0, 0.86, 0.62], deep: [0.04, 0.19, 0.29], wsky: [0.58, 0.71, 0.84] },
-  { el: 14, sun: [1.00, 0.80, 0.58], sky: [0.38, 0.42, 0.55], gnd: [0.29, 0.23, 0.17],
-    zen: [0.23, 0.40, 0.72], fogA: [0.67, 0.72, 0.82], fogB: [1.0, 0.80, 0.56],
-    glow: [1.0, 0.70, 0.40], deep: [0.05, 0.16, 0.26], wsky: [0.62, 0.66, 0.76] },
-  { el: 3, sun: [1.00, 0.56, 0.32], sky: [0.34, 0.32, 0.46], gnd: [0.24, 0.17, 0.14],
-    zen: [0.19, 0.26, 0.52], fogA: [0.56, 0.52, 0.62], fogB: [1.0, 0.60, 0.34],
-    glow: [1.0, 0.48, 0.22], deep: [0.06, 0.11, 0.21], wsky: [0.66, 0.52, 0.56] }
+  { el: 36, sun: [0.94, 0.90, 0.81], sky: [0.38, 0.46, 0.58], gnd: [0.26, 0.25, 0.21],
+    zen: [0.13, 0.33, 0.68], mid: [0.38, 0.60, 0.86], fogA: [0.72, 0.83, 0.92], fogB: [0.95, 0.93, 0.86],
+    glow: [1.0, 0.90, 0.70], deep: [0.012, 0.118, 0.200], wsky: [0.26, 0.46, 0.72], hi: [0.98, 0.98, 0.98] },
+  { el: 20, sun: [0.98, 0.86, 0.68], sky: [0.37, 0.43, 0.56], gnd: [0.28, 0.24, 0.19],
+    zen: [0.13, 0.30, 0.63], mid: [0.42, 0.58, 0.80], fogA: [0.75, 0.80, 0.86], fogB: [1.0, 0.87, 0.66],
+    glow: [1.0, 0.80, 0.50], deep: [0.016, 0.104, 0.186], wsky: [0.30, 0.44, 0.68], hi: [1.0, 0.95, 0.88] },
+  { el: 10, sun: [1.00, 0.74, 0.48], sky: [0.36, 0.38, 0.52], gnd: [0.27, 0.21, 0.16],
+    zen: [0.13, 0.25, 0.55], mid: [0.46, 0.51, 0.70], fogA: [0.76, 0.70, 0.74], fogB: [1.0, 0.74, 0.44],
+    glow: [1.0, 0.62, 0.30], deep: [0.026, 0.092, 0.182], wsky: [0.36, 0.40, 0.60], hi: [1.0, 0.82, 0.66] },
+  { el: 3, sun: [1.00, 0.54, 0.29], sky: [0.36, 0.32, 0.46], gnd: [0.23, 0.17, 0.15],
+    zen: [0.09, 0.16, 0.40], mid: [0.40, 0.34, 0.56], fogA: [0.72, 0.47, 0.56], fogB: [1.0, 0.64, 0.24],
+    glow: [1.0, 0.45, 0.17], deep: [0.056, 0.076, 0.170], wsky: [0.42, 0.34, 0.54], hi: [0.98, 0.52, 0.48] }
 ];
 var light = { sun: [0, 0, 0], sunCol: [0, 0, 0], sky: [0, 0, 0], gnd: [0, 0, 0], zen: [0, 0, 0],
-  fogA: [0, 0, 0], fogB: [0, 0, 0], glowC: [0, 0, 0], deep: [0, 0, 0], wsky: [0, 0, 0],
-  fog: [0, 0, 1], glow: 0, el: 30, rough: 1 };
+  mid: [0, 0, 0], midS: [0, 0, 0], fogA: [0, 0, 0], fogB: [0, 0, 0], glowC: [0, 0, 0], deep: [0, 0, 0], wsky: [0, 0, 0],
+  fog: [0, 0, 1], glow: 0, el: 30, storm: 0,
+  // Cloud shadow, for the land and the sea: uv = (position from the camera).xz * shade[2] + shade.xy,
+  // direct sun *= mix(1, texture(R3.tex.cloudShade, uv).r, shade[3]).
+  shade: [0, 0, 1 / 5200, 0.7],
+  // For skysea.js: the sun's glint, the bed under shallow water, foam, wet sand, high cloud, the
+  // banks on the horizon, the fog's top and the clouds (each lit part and sky part), wind and caps.
+  mirror: 1, glint: [0, 0, 0], bed: [0, 0, 0], foam: [0, 0, 0], wet: [0, 0, 0], hi: [0, 0, 0], hiA: [0, 0, 0], hiB: [0, 0, 0],
+  bankL: [0, 0, 0], bankS: [0, 0, 0], deckL: [0, 0, 0], deckA: [0, 0, 0], cloudL: [0, 0, 0], cloudA: [0, 0, 0],
+  low: 0, wind: 1, caps: 0.5, high3: [0, 0, 0], banks: 0.8 };
 var GREY = [0.44, 0.48, 0.54];
 
 /*
@@ -467,13 +549,13 @@ var GREY = [0.44, 0.48, 0.54];
 var fogView = { amount: 0, depth: -1000, top: 0, density: 0, n: [0, 0, 0],
   up: [0.9, 0.92, 0.94], dn: [0.6, 0.66, 0.72] };
 var FOG_UP = [0.90, 0.92, 0.94];
-var FOG_DN = [0.50, 0.57, 0.64];
+var FOG_DN = [0.47, 0.55, 0.63];
 var CLOUD_UP = [0.95, 0.96, 0.97];
 var CLOUD_DN = [0.74, 0.77, 0.81];
-// Per metre. In the thick of the layer about 540 m to lose a thing (350 m in a thick patch, 1.4 km
-// in a thin one); just under the top a little under half as dense. A cloud is thicker: ~150 m.
-var FOG_DENSITY = 0.0085;
-var CLOUD_DENSITY = 0.03;
+// Per metre. In the layer shapes fade over about a kilometre and a half: near things clear, the next
+// headland a shadow, the one after a hint. A cloud is thicker.
+var FOG_DENSITY = 0.0030;
+var CLOUD_DENSITY = 0.014;
 var TWO_PI = Math.PI * 2;
 
 function mix3(out, a, b, t) {
@@ -485,28 +567,25 @@ function mix3(out, a, b, t) {
 function stepLight() {
   var el = sunAt(state.along, light.sun);
   light.el = el;
-  var a;
-  var b;
-  var t;
-  if (el >= MOODS[1].el) {
-    a = MOODS[0];
-    b = MOODS[1];
-    t = (MOODS[0].el - el) / (MOODS[0].el - MOODS[1].el);
-  } else {
-    a = MOODS[1];
-    b = MOODS[2];
-    t = (MOODS[1].el - el) / (MOODS[1].el - MOODS[2].el);
+  var i = 0;
+  while (i < MOODS.length - 2 && el < MOODS[i + 1].el) {
+    i++;
   }
-  t = clamp(t, 0, 1);
+  var a = MOODS[i];
+  var b = MOODS[i + 1];
+  var t = clamp((a.el - el) / (a.el - b.el), 0, 1);
   mix3(light.sunCol, a.sun, b.sun, t);
   mix3(light.sky, a.sky, b.sky, t);
   mix3(light.gnd, a.gnd, b.gnd, t);
   mix3(light.zen, a.zen, b.zen, t);
+  mix3(light.mid, a.mid, b.mid, t);
   mix3(light.fogA, a.fogA, b.fogA, t);
   mix3(light.fogB, a.fogB, b.fogB, t);
   mix3(light.glowC, a.glow, b.glow, t);
   mix3(light.deep, a.deep, b.deep, t);
   mix3(light.wsky, a.wsky, b.wsky, t);
+  mix3(light.hi, a.hi, b.hi, t);
+  light.low = smooth01((25 - el) / 17);
   light.glow = smooth01((16 - el) / 13);
   var fogStart = FOG_START;
   var fogEnd = FOG_END;
@@ -516,8 +595,11 @@ function stepLight() {
     mix3(light.fogA, light.fogA, GREY, storm * 0.85);
     mix3(light.fogB, light.fogB, GREY, storm * 0.9);
     mix3(light.zen, light.zen, GREY, storm * 0.8);
+    mix3(light.mid, light.mid, GREY, storm * 0.8);
+    mix3(light.hi, light.hi, GREY, storm * 0.8);
     mix3(light.wsky, light.wsky, GREY, storm * 0.7);
     mix3(light.glowC, light.glowC, GREY, storm);
+    mix3(light.deep, light.deep, STORM_SEA, storm * 0.75);
     light.sunCol[0] *= 1 - 0.75 * storm;
     light.sunCol[1] *= 1 - 0.75 * storm;
     light.sunCol[2] *= 1 - 0.72 * storm;
@@ -525,20 +607,63 @@ function stepLight() {
     fogEnd = lerp(fogEnd, 3600, storm);
     light.glow = Math.max(light.glow, storm * 0.7);
   }
-  light.rough = 1 + 1.6 * storm;
+  light.storm = storm;
+  seaLight(storm);
   stepFogView(el, storm);
   light.fog[0] = fogStart;
   light.fog[1] = 1 / Math.max(1, fogEnd - fogStart);
   light.fog[2] = 1;
 }
 
+/** Everything skysea.js lights its water and cloud with, from the mood of the moment. */
+function seaLight(storm) {
+  var S = light.sunCol;
+  var K = light.sky;
+  // A low sun glances off the water instead of lighting it from inside.
+  var into = 0.30 + 0.70 * smooth01(light.sun[1] / 0.5);
+  for (var i = 0; i < 3; i++) {
+    light.deep[i] *= 0.45 + 0.55 * into;
+    light.glint[i] = S[i] * (0.62 + 0.78 * light.low) * (1 - storm);
+    light.bed[i] = SAND_BED[i] * (S[i] * 0.55 + K[i] * 0.62) * into;
+    light.foam[i] = Math.min(1, S[i] * 0.50 + K[i] * 0.92);
+    light.wet[i] = SAND_BED[i] * 0.34 * (S[i] * 0.6 + K[i] * 0.8);
+    light.cloudL[i] = S[i] * (0.78 + 0.10 * light.low);
+    light.cloudA[i] = K[i] * 0.42 + light.mid[i] * 0.34 + 0.02;
+    light.deckL[i] = S[i] * 0.60;
+    light.deckA[i] = K[i] * 0.62 + light.mid[i] * 0.22 + 0.09;
+    // Half-way up the sky toward a low sun: rose over gold.
+    light.midS[i] = lerp(light.mid[i], light.fogB[i] * ROSE[i], 0.72 * light.low);
+    light.hiA[i] = light.hi[i] * 0.94;
+    light.hiB[i] = Math.min(1, light.hi[i] * 0.45 + light.fogB[i] * (0.75 + 0.15 * light.low));
+    light.bankL[i] = S[i] * 0.62 + K[i] * 0.62;
+    light.bankS[i] = K[i] * 0.72 + light.mid[i] * 0.20;
+  }
+  light.mirror = 1 + 0.75 * light.low;
+  light.wind = 1 + 0.7 * storm;
+  light.caps = 0.68 - 0.33 * storm;
+  light.shade[3] = 0.72 * (1 - storm);
+  // Three high skies along the coast, one melting into the next over a dozen kilometres, with clear
+  // stretches between: mares' tails, a mackerel sky, a thin veil, then the tails and flakes together.
+  var hp = state.along / 26000 + 0.35;
+  var leg = Math.floor(hp);
+  var turn = smooth01((hp - leg - 0.52) / 0.48);
+  for (var c = 0; c < 3; c++) {
+    light.high3[c] = lerp(HIGH_SKIES[leg % HIGH_SKIES.length][c], HIGH_SKIES[(leg + 1) % HIGH_SKIES.length][c], turn) * (1 - storm);
+  }
+  light.banks = 0.85 * (1 - 0.8 * storm);
+}
+var HIGH_SKIES = [[0.62, 0, 0], [0.16, 0.10, 0], [0, 0.72, 0.10], [0.10, 0, 0.55], [0, 0.12, 0.14], [0.42, 0.40, 0]];
+var ROSE = [0.98, 0.72, 1.55];
+var STORM_SEA = [0.085, 0.125, 0.135];
+var SAND_BED = [0.92, 0.86, 0.64];
+
 function stepFogView(el, storm) {
   var F = fogView;
   var deck = deckAt(cam.x, cam.z);
   var depth = deck - cam.y;
   F.depth = depth;
-  // From 20 m above the deck's surface to 20 m into it: the top of a layer is not a sheet.
-  var vis = deck > -39 ? smooth01((depth + 20) / 40) : 0;
+  // From 26 m above the deck's surface to 14 m into it: the top of a layer is not a sheet.
+  var vis = deck > -39 ? smooth01((depth + 26) / 40) * SkySea.coverAt(cam.x, cam.z) : 0;
   var cloud = state.cloud;
   var dim = 0.72 + 0.28 * smooth01(el / 22);
   if (cloud > vis && cloud > 0.001) {
@@ -550,7 +675,7 @@ function stepFogView(el, storm) {
   } else {
     F.amount = vis;
     F.top = depth;
-    F.density = FOG_DENSITY * (0.45 + 0.55 * smooth01(depth / 70));
+    F.density = FOG_DENSITY * (0.75 + 0.25 * smooth01(depth / 70));
     mix3(F.up, FOG_UP, light.fogB, 0.18);
     mix3(F.dn, FOG_DN, light.wsky, 0.3);
     if (storm > 0.001) {
@@ -581,7 +706,6 @@ function stepFogView(el, storm) {
 /* ---------------- drawing ---------------- */
 
 var frameStats = { draws: 0, tris: 0, chunks: 0, actors: 0, fx: 0 };
-var tPhase = { water: [0, 0, 0], surf: 0, uv: [0, 0] };
 var seconds = 0;
 
 function setFog(pr) {
@@ -631,23 +755,12 @@ function chunkVisible(b, oz) {
 
 var lodBias = 1;
 /*
- * Detail by distance (3.32). Under NEAR_LOD a chunk draws its near list: the fine terrain, every
- * tree and the small things on the beach. Beyond it, half the trees (the "A" half) in tenths by
- * distance - which matches the old 10/6/3/2 tenths of all of them - and past MID_LOD a terrain of
- * half the rows. lodBias (adaptQuality) pulls them all in.
+ * Detail by distance: the land draws its fine skin under NEAR_LOD, every other row past it, and a coarse
+ * one past MID_LOD; trees, houses and beach life drop out by their own distances (land.js). lodBias
+ * (adaptQuality) pulls them all in.
  */
 var NEAR_LOD = 1200;
 var MID_LOD = 3000;
-var TREE_TENTHS = [[2400, 10], [3600, 6], [4800, 4]];
-
-function treeTenths(dist) {
-  for (var i = 0; i < TREE_TENTHS.length; i++) {
-    if (dist < TREE_TENTHS[i][0] * lodBias) {
-      return TREE_TENTHS[i][1];
-    }
-  }
-  return 2;
-}
 
 /**
  * Do all four edges of the view point forward along the route? Then nothing at or behind the
@@ -683,38 +796,36 @@ function lostInFog(b, dist) {
   return dist * F.density * 0.39 * under > 4.6;
 }
 
+var skyEnv = { cam: cam, light: light, chunks: chunkList, byZ: [], stats: frameStats, setFog: setFog, deckY: -40,
+  murk: 0, t: 0, effort: 0, speed: 0, bx: 0, by: 0 };
+function byZ0(p, q) {
+  return p.z0 - q.z0;
+}
+
 function render() {
-  var w = canvas.width;
-  var h = canvas.height;
   frameStats.draws = 0;
   frameStats.tris = 0;
   frameStats.chunks = 0;
-  gl.viewport(0, 0, w, h);
+  Picture.beginWorld();
   gl.clearColor(light.fogA[0], light.fogA[1], light.fogA[2], 1);
   gl.depthMask(true);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-  // ---- sky ----
-  gl.disable(gl.DEPTH_TEST);
-  gl.depthMask(false);
-  gl.disable(gl.CULL_FACE);
-  gl.disable(gl.BLEND);
-  var pr = R3.use(R3.progs.sky);
-  gl.uniformMatrix4fv(pr.u.uVP, false, cam.vp);
-  gl.uniform3fv(pr.u.uZen, light.zen);
-  gl.uniform3fv(pr.u.uGlowC, light.glowC);
-  setFog(pr);
-  gl.bindBuffer(gl.ARRAY_BUFFER, R3.sky.vbo);
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, R3.sky.ibo);
-  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
-  gl.drawElements(gl.TRIANGLES, R3.sky.count, gl.UNSIGNED_SHORT, 0);
-  frameStats.draws++;
-
-  // ---- the coast, nearest first ----
+  // ---- the coast, nearest first: which kilometres can be seen, then the land (land.js) ----
   gl.enable(gl.DEPTH_TEST);
-  gl.depthMask(true);
+  gl.disable(gl.BLEND);
   gl.enable(gl.CULL_FACE);
-  pr = R3.use(R3.progs.lit);
+  for (var i = 0; i < chunkList.length; i++) {
+    var ch = chunkList[i];
+    ch.oz = ch.z0 - cam.z;
+    ch.dist = Math.max(0, ch.oz, -(ch.oz + CHUNK));
+    ch.visible = chunkVisible(ch.box, ch.oz) && !lostInFog(ch.box, ch.dist);
+    frameStats.chunks += ch.visible ? 1 : 0;
+  }
+  landDraw(gl, chunkList, cam, light, setFog, frustumForward(), frameStats, NEAR_LOD * lodBias, Math.max(2000, MID_LOD * lodBias), lodBias);
+
+  // ---- what moves: lit, both faces ----
+  var pr = R3.use(R3.progs.lit);
   gl.uniformMatrix4fv(pr.u.uVP, false, cam.vp);
   gl.uniform3fv(pr.u.uSunCol, light.sunCol);
   gl.uniform3fv(pr.u.uSky, light.sky);
@@ -723,47 +834,6 @@ function render() {
   gl.uniform1f(pr.u.uAlpha, 1);
   gl.uniform3fv(pr.u.uZen, light.zen);
   setFog(pr);
-  var trim = frustumForward();
-  var nearD = NEAR_LOD * lodBias;
-  var midD = Math.max(2000, MID_LOD * lodBias);
-  for (var i = 0; i < chunkList.length; i++) {
-    var ch = chunkList[i];
-    var oz = ch.z0 - cam.z;
-    var b = ch.box;
-    var dist = Math.max(0, oz, -(oz + CHUNK));
-    if (!chunkVisible(b, oz) || lostInFog(b, dist)) {
-      ch.visible = false;
-      continue;
-    }
-    ch.visible = true;
-    var lod = ch.lod;
-    var list;
-    var start = 0;
-    var count;
-    if (dist < nearD) {
-      list = lod.near;
-      if (trim && oz < 0) {
-        // The camera's own kilometre: start at the band before the one it is over.
-        start = lod.bands[clamp(Math.floor(-oz / RSTEP) - 1, 0, ROWS)];
-      }
-      count = list.count - start;
-    } else if (dist < midD) {
-      list = lod.mid;
-      count = lod.fineLen + lod.sharedLen + lod.cutA[treeTenths(dist)];
-    } else {
-      list = lod.far;
-      count = lod.coarseLen + lod.sharedLen + lod.cutA[treeTenths(dist)];
-    }
-    gl.uniform3f(pr.u.uOff, -cam.x, -cam.y, oz);
-    gl.bindBuffer(gl.ARRAY_BUFFER, ch.mesh.vbo);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, list.ibo);
-    R3.bindLit();
-    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, start * 2);
-    frameStats.draws++;
-    frameStats.chunks++;
-    frameStats.tris += count / 3;
-  }
-
   // ---- birds, boats, cars and whales: one buffer, both faces ----
   if (actorBuf.mb.nv > 0) {
     gl.disable(gl.CULL_FACE);
@@ -774,54 +844,25 @@ function render() {
     frameStats.draws++;
     frameStats.tris += actorBuf.mb.nv / 3;
   }
+  drawFarBirds();
 
-  // ---- the sea: one translucent disc over the baked sea bed ----
-  gl.disable(gl.CULL_FACE);
-  gl.enable(gl.BLEND);
-  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-  gl.depthMask(false);
-  pr = R3.use(R3.progs.water);
-  gl.uniformMatrix4fv(pr.u.uVP, false, cam.vp);
-  gl.uniform3f(pr.u.uOff, 0, -cam.y, 0);
-  gl.uniform3fv(pr.u.uPh, tPhase.water);
-  gl.uniform2fv(pr.u.uUV, tPhase.uv);
-  gl.uniform1f(pr.u.uRough, light.rough);
-  gl.uniform3fv(pr.u.uSky, light.wsky);
-  gl.uniform3fv(pr.u.uDeep, light.deep);
-  gl.uniform3fv(pr.u.uSunCol, light.sunCol);
-  gl.uniform1i(pr.u.uTex, 0);
-  setFog(pr);
-  gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D, R3.tex.sparkle);
-  gl.bindBuffer(gl.ARRAY_BUFFER, R3.sea.vbo);
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, R3.sea.ibo);
-  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
-  gl.drawElements(gl.TRIANGLES, R3.sea.count, gl.UNSIGNED_SHORT, 0);
-  frameStats.draws++;
-  frameStats.tris += R3.sea.tris;
-
-  // ---- surf ----
-  pr = R3.use(R3.progs.surf);
-  gl.uniformMatrix4fv(pr.u.uVP, false, cam.vp);
-  gl.uniform1f(pr.u.uT, tPhase.surf);
-  setFog(pr);
-  for (var s = 0; s < chunkList.length; s++) {
-    var c2 = chunkList[s];
-    if (!c2.visible || !c2.surf) {
-      continue;
-    }
-    var dz = c2.z0 - cam.z;
-    if (dz > 6500) {
-      continue;   // surf is a near-field detail; the fog has it by here
-    }
-    gl.uniform3f(pr.u.uOff, -cam.x, -cam.y, dz);
-    gl.bindBuffer(gl.ARRAY_BUFFER, c2.surf.vbo);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, c2.surf.ibo);
-    R3.bindSurf();
-    gl.drawElements(gl.TRIANGLES, c2.surf.count, gl.UNSIGNED_SHORT, 0);
-    frameStats.draws++;
-    frameStats.tris += c2.surf.count / 3;
+  // ---- sea, surf, fog deck, sky and clouds: skysea.js ----
+  skyEnv.deckY = deckAt(cam.x, cam.z);
+  skyEnv.murk = fogView.amount;
+  skyEnv.t = seconds;
+  // What the rower is putting in: the drive of the moment, by how hard it is for them.
+  skyEnv.effort = state.hovering ? 0 : state.driveShown * clamp((state.smoothWatts / Math.max(40, state.typicalWatts) - 0.55) * 1.6, 0, 1.3);
+  skyEnv.speed = state.hovering ? 0 : clamp((state.airspeed - 25) / 40, 0, 1);
+  skyEnv.bx = bird.x;
+  skyEnv.by = bird.y;
+  skyEnv.byZ.length = 0;
+  for (var k = 0; k < chunkList.length; k++) {
+    skyEnv.byZ.push(chunkList[k]);
   }
+  skyEnv.byZ.sort(byZ0);
+  cam.forward = frustumForward();
+  SkySea.drawOpaque(skyEnv);
+  SkySea.drawBlended(skyEnv);
 
   // ---- spray, wakes, glows, beams, rain ----
   if (fxBuf.mb.nv > 0) {
@@ -829,6 +870,7 @@ function render() {
     gl.uniformMatrix4fv(pr.u.uVP, false, cam.vp);
     gl.uniform1i(pr.u.uTex, 0);
     setFog(pr);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, R3.tex.atlas);
     fxBuf.flush();
     R3.bindFx();
@@ -838,6 +880,8 @@ function render() {
   }
   gl.disable(gl.BLEND);
   gl.depthMask(true);
+  Picture.endWorld();
+  drawNearBirds();
 }
 
 /* ---------------- actors: written into one buffer each frame, relative to the camera ---------------- */
@@ -873,11 +917,7 @@ var LOOK_SIN = Math.sin(0.5);
 function drawActors(t) {
   var mb = actorBuf.mb;
   mb.reset();
-  // The hero.
-  drawBird(mb, bird.x - cam.x, bird.y - cam.y, bird.z - cam.z, bird.F, bird.U, bird.S, HERO_SCALE,
-    bird.flap, bird.bend, bird.fold, BIRD_PAL.gull, 0, 255);
   // The flock, in the hero's heading frame with part of its bank.
-  var beat = state.hovering ? 0 : state.driveShown;
   for (var i = 0; i < flock.birds.length; i++) {
     var b = flock.birds[i];
     var p = flockPos[i];
@@ -887,16 +927,12 @@ function drawActors(t) {
     }
     var k = ease(b.pres);
     var slot = FLOCK_SLOTS[i];
-    var sx = FLOCK_ENTRY[0] * (1 - k) + slot[0] * (k * 0.8 + 0.2);
+    var sx = FLOCK_ENTRY[0] * (1 - k) + slot[0] * (k * 0.8 + 0.2) + Math.sin(t * 0.7 + i * 2.6) * 0.5;
     var sy = FLOCK_ENTRY[1] + (slot[1] - FLOCK_ENTRY[1]) * k + Math.sin(t * 1.4 + i * 1.7) * 0.35;
-    var sz = FLOCK_ENTRY[2] + (slot[2] - FLOCK_ENTRY[2]) * k;
+    var sz = FLOCK_ENTRY[2] + (slot[2] - FLOCK_ENTRY[2]) * k + Math.sin(t * 0.5 + i * 1.9) * 0.6;
     p.x = bird.x + bird.S[0] * sx + bird.U[0] * sy + bird.F[0] * sz;
     p.y = bird.y + bird.S[1] * sx + bird.U[1] * sy + bird.F[1] * sz;
     p.z = bird.z + bird.S[2] * sx + bird.U[2] * sy + bird.F[2] * sz;
-    var s = Math.sin(b.phase);
-    var flap = s * (0.3 + 0.18 * beat) * (0.25 + 0.75 * beat) + (1 - beat) * 0.1;
-    drawBird(mb, p.x - cam.x, p.y - cam.y, p.z - cam.z, bird.F, bird.U, bird.S, 1.0,
-      flap, -0.25 * s * beat, Math.max(0, Math.cos(b.phase)) * 0.5 * beat, BIRD_PAL.flock, 1, 255);
   }
   // The ghost of the last flight, and the migration leader.
   ghostPos.on = false;
@@ -906,11 +942,6 @@ function drawActors(t) {
     ghostPos.y = state.ground + race.agl + Math.sin(t * 2.4) * 1.5;
     ghostPos.z = gz;
     ghostPos.on = near(ghostPos.x, ghostPos.y, ghostPos.z, 6);
-    if (ghostPos.on) {
-      basisFromHeading(pathSlope(gz), 1);
-      drawBird(mb, ghostPos.x - cam.x, ghostPos.y - cam.y, ghostPos.z - cam.z, aF, aU, aS, 1.1,
-        Math.sin(t * 9) * 0.4, -0.2 * Math.sin(t * 9), 0, BIRD_PAL.ghost, 1, 120);
-    }
   }
   leaderPos.on = false;
   if (mig.visible) {
@@ -919,15 +950,119 @@ function drawActors(t) {
     leaderPos.y = state.ground + mig.agl + Math.sin(t * 1.9) * 1.8;
     leaderPos.z = lz;
     leaderPos.on = near(leaderPos.x, leaderPos.y, leaderPos.z, 6);
-    if (leaderPos.on) {
-      basisFromHeading(pathSlope(lz), 1);
-      var ls = Math.sin(t * 13);
-      drawBird(mb, leaderPos.x - cam.x, leaderPos.y - cam.y, leaderPos.z - cam.z, aF, aU, aS, 1.25,
-        ls * 0.45, -0.25 * ls, Math.max(0, Math.cos(t * 13)) * 0.5, BIRD_PAL.leader, 1, 255);
-    }
   }
+  circlers.n = 0;
   drawLife(mb, t);
   frameStats.actors = mb.nv / 3;
+}
+
+/* The birds that are more than a speck are the real gull (bird.js), each a draw of its own. */
+
+var GHOST_LOOK = { tint: [1, 1.05, 1.2, 0], ghost: [0.80, 0.90, 1.0, 0.62], alpha: 0.55 };
+var LEADER_LOOK = { tint: [0.86, 0.58, 0.32, 0.12], ghost: [1.0, 0.80, 0.42, 0.10], alpha: 1 };
+// A flock is never six copies: greyer and paler adults, and one bird still in its brown first year.
+var FLOCK_LOOKS = [
+  { tint: [0.98, 0.98, 1.0, 0], ghost: [0, 0, 0, 0], alpha: 1 },
+  { tint: [0.84, 0.86, 0.92, 0], ghost: [0, 0, 0, 0], alpha: 1 },
+  { tint: [0.50, 0.40, 0.31, 0.5], ghost: [0, 0, 0, 0], alpha: 1 },
+  { tint: [1.0, 0.98, 0.95, 0], ghost: [0, 0, 0, 0], alpha: 1 },
+  { tint: [0.90, 0.92, 0.98, 0], ghost: [0, 0, 0, 0], alpha: 1 },
+  { tint: [0.76, 0.70, 0.64, 0.22], ghost: [0, 0, 0, 0], alpha: 1 }
+];
+var CIRCLERS_MAX = 5;
+var CIRCLER_RANGE = 230;
+var circlers = { n: 0, at: [] };
+
+function poseOther(phase, beat, amp, bank, seed) {
+  var p = birdPose;
+  p.phase = beatPhase(phase);
+  p.beat = beat;
+  p.amp = amp;
+  p.bank = bank;
+  p.roll = 0;
+  p.fast = 0.4;
+  p.climb = 0;
+  p.hover = 0;
+  p.look = Math.sin(seconds * 0.37 + seed * 2.1) * 0.25;
+  p.nod = -0.1;
+  p.t = seconds;
+  p.seed = seed + 1;
+  Bird.pose(p);
+}
+
+function countBird(tris) {
+  frameStats.draws++;
+  frameStats.tris += tris;
+}
+
+/** Part of the world: circling gulls, the ghost and the leader, behind whatever hides them. */
+function drawFarBirds() {
+  if (!circlers.n && !ghostPos.on && !leaderPos.on) {
+    return;
+  }
+  Bird.begin(cam.vp, setFog);
+  for (var i = 0; i < circlers.n; i++) {
+    var c = circlers.at[i];
+    // Soaring gulls mostly hold their wings still and flap in bursts.
+    var burst = smooth01((Math.sin(seconds * 0.55 + c.seed * 2.4) - 0.35) / 0.25);
+    poseOther(seconds * 13 + c.seed * 1.9, burst, 0.55, c.bank, c.seed);
+    aF[0] = c.F[0]; aF[1] = c.F[1]; aF[2] = c.F[2];
+    tiltBasis(c.bank);
+    countBird(Bird.draw(c.x - cam.x, c.y - cam.y, c.z - cam.z, aF, aU, aS, 1.25, 1, null));
+  }
+  if (leaderPos.on) {
+    basisFromHeading(pathSlope(leaderPos.z), 1);
+    var lb = smooth01((Math.sin(seconds * 0.9) + 0.5) / 0.4);
+    poseOther(seconds * 11, lb, 0.6, 0, 9);
+    countBird(Bird.draw(leaderPos.x - cam.x, leaderPos.y - cam.y, leaderPos.z - cam.z, aF, aU, aS, 2.3, 0, LEADER_LOOK));
+  }
+  if (ghostPos.on) {
+    basisFromHeading(pathSlope(ghostPos.z), 1);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    poseOther(seconds * 12, smooth01((Math.sin(seconds * 1.7) + 0.3) / 0.4), 0.6, 0, 5);
+    countBird(Bird.draw(ghostPos.x - cam.x, ghostPos.y - cam.y, ghostPos.z - cam.z, aF, aU, aS, 1.9, 0, GHOST_LOOK));
+    gl.disable(gl.BLEND);
+  }
+}
+
+/** Bank the level basis in aF / aU / aS: right side down for positive. */
+function tiltBasis(bank) {
+  var fx = aF[0];
+  var fz = aF[2];
+  var cb = Math.cos(bank);
+  var sb = Math.sin(bank);
+  aU[0] = -fz * sb; aU[1] = cb; aU[2] = fx * sb;
+  aS[0] = -fz * cb; aS[1] = -sb; aS[2] = fx * cb;
+}
+
+var heroPts = new Float32Array(17 * 3);
+
+function drawHeroPatch(vp) {
+  Bird.begin(vp, setFog);
+  countBird(Bird.draw(bird.x - cam.x, bird.y - cam.y, bird.z - cam.z, bird.F, bird.U, bird.S, HERO_SCALE, 0, null));
+}
+
+/** On the sharp canvas: the flock, then the hero over everything. */
+function drawNearBirds() {
+  var begun = false;
+  for (var i = 0; i < flock.birds.length; i++) {
+    var p = flockPos[i];
+    if (!p.on || !near(p.x, p.y, p.z, 4)) {
+      continue;
+    }
+    if (!begun) {
+      Bird.begin(cam.vp, setFog);
+      begun = true;
+    }
+    var beat = state.hovering ? 0 : state.driveShown;
+    poseOther(flock.birds[i].phase - Math.PI / 2, beat * 0.95, 0.56, state.bank, i + 1);
+    var d2 = (p.x - cam.x) * (p.x - cam.x) + (p.y - cam.y) * (p.y - cam.y) + (p.z - cam.z) * (p.z - cam.z);
+    countBird(Bird.draw(p.x - cam.x, p.y - cam.y, p.z - cam.z, bird.F, bird.U, bird.S, 1.62, d2 < 20 * 20 ? 0 : 1, FLOCK_LOOKS[i % FLOCK_LOOKS.length]));
+  }
+  poseHero();
+  var n = Bird.bounds(heroPts, bird.x - cam.x, bird.y - cam.y, bird.z - cam.z, bird.F, bird.U, bird.S, HERO_SCALE);
+  Picture.closeUp(cam.vp, heroPts, n, drawHeroPatch);
 }
 
 /**
@@ -958,12 +1093,24 @@ function drawLife(mb, t) {
         var dir = G.speed > 0 ? 1 : -1;
         basisFromHeading(-Math.sin(a) * dir, Math.cos(a) * dir);
         var d2 = (gx - cam.x) * (gx - cam.x) + (gy - cam.y) * (gy - cam.y) + (gz - cam.z) * (gz - cam.z);
-        var flap = Math.sin(t * 6.5 + n * 1.9 + g) * 0.45;
+        if (d2 < CIRCLER_RANGE * CIRCLER_RANGE && circlers.n < CIRCLERS_MAX) {
+          var ci = circlers.at[circlers.n] || (circlers.at[circlers.n] = { x: 0, y: 0, z: 0, F: [0, 0, 1], bank: 0, seed: 0 });
+          circlers.n++;
+          ci.x = gx;
+          ci.y = gy;
+          ci.z = gz;
+          ci.F[0] = aF[0];
+          ci.F[1] = 0;
+          ci.F[2] = aF[2];
+          ci.bank = dir * 0.38;
+          ci.seed = n + g * 3;
+          gullsDrawn++;
+          continue;
+        }
         // Never smaller than ~12 px across at the lowest resolution: real-size gulls a few hundred
         // metres off were two-pixel streaks.
-        var gsc = Math.max(0.75, Math.sqrt(d2) / 140);
-        drawBird(mb, gx - cam.x, gy - cam.y, gz - cam.z, aF, aU, aS, gsc, flap, -0.3 * flap, 0,
-          d2 < 160 * 160 ? BIRD_PAL.gull : BIRD_PAL.far, d2 < 160 * 160 ? 1 : 2, 255);
+        drawFarGull(mb, gx - cam.x, gy - cam.y, gz - cam.z, aF, aU, aS, Math.max(0.9, Math.sqrt(d2) / 150),
+          Math.sin(t * 6.5 + n * 1.9 + g) * smooth01((Math.sin(t * 0.55 + n * 2.4 + g) + 0.1) / 0.4));
         gullsDrawn++;
       }
     }
@@ -1462,17 +1609,10 @@ function stepFx(dt, t) {
   if (leaderPos.on) {
     fxQuad(leaderPos.x - cam.x, leaderPos.y - cam.y, leaderPos.z - cam.z, 8, 0, 255, 190, 80, 0.4);
   }
-  // Rain in a front, and speed lines in clear air: streaks rushing past from the vanishing point.
+  // Rain in a front: soft and thin, or a drop near the lens reads as a flying shard of glass.
   var storm = fronts.strength * (1 - 0.35 * fronts.push);
-  var rush = state.hovering ? 0 : clamp((state.airspeed - 30) / 55, 0, 1) * (1 - white);
-  var nRain = Math.round(70 * storm);
-  var nRush = storm > 0.2 ? 0 : Math.round(16 * rush);
-  // Thin: at 2.2 m across, rain a few metres from the lens read as flying shards of glass.
-  streaks(t, Math.round(nRain * 1.4), 0.42, 205, 214, 228, 26, 0.45);
-  streaks(t + 37.1, nRush, 0.16 * rush, 255, 255, 255, 34, 0.4);
-  // Inside the murk: a few faint threads of mist streaming past, so the fog moves.
-  if (white > 0.2 && !state.hovering) {
-    streaks(t + 71.3, Math.round(14 * white), 0.12 * white, 236, 240, 246, 40, 0.9);
+  if (storm > 0.12) {
+    streaks(t, Math.round(98 * storm), 0.30 * smooth01((storm - 0.12) * 3), 205, 214, 228, 34, 0.17);
   }
   // Rising air: warm threads climbing the cliffs off the left wing.
   var liftShow = Math.max(lifting.strength, !state.hovering && lifting.nextIn < 900 ? 0.3 * (1 - lifting.nextIn / 900) : 0);
@@ -1485,7 +1625,7 @@ function stepFx(dt, t) {
       var wz = bird.z - bird.Sh[2] * ax + bird.Fh[2] * az;
       var wy = bird.y - 60 + fr * 120;
       strip(wx - cam.x, wy - cam.y, wz - cam.z, 0, 22, 0, 0.6, 0.6, 1, 255, 226, 160,
-        liftShow * Math.sin(Math.PI * fr) * 0.75, false);
+        liftShow * Math.sin(Math.PI * fr) * 0.30, false);
     }
   }
   frameStats.fx = mb.nv / 3;
@@ -1518,7 +1658,7 @@ function streaks(t, n, alpha, r, g, b, radius, width) {
   }
   var F = bird.F;
   var S = bird.Sh;
-  var len = Math.max(6, state.airspeed * 0.09);
+  var len = Math.max(4, state.airspeed * 0.06);
   var depth = 170;
   for (var i = 0; i < n; i++) {
     var h1 = hash2(i, 11);
@@ -1531,8 +1671,8 @@ function streaks(t, n, alpha, r, g, b, radius, width) {
     var x = cam.x + F[0] * along + S[0] * ox;
     var y = cam.y + F[1] * along + oy;
     var z = cam.z + F[2] * along + S[2] * ox;
-    var fade = clamp((depth - 12 - along) / 40, 0, 1) * clamp((along + 4) / 18, 0, 1);
-    strip(x - cam.x, y - cam.y, z - cam.z, -F[0] * len, -F[1] * len - 2, -F[2] * len, width * 0.5, width,
+    var fade = clamp((depth - 12 - along) / 40, 0, 1) * clamp((along - 16) / 30, 0, 1);
+    strip(x - cam.x, y - cam.y, z - cam.z, -F[0] * len, -F[1] * len - 3.5, -F[2] * len, width * 0.5, width,
       1, r, g, b, alpha * fade, false);
   }
 }
@@ -1711,46 +1851,16 @@ function updateHud(fresh) {
 
 /* ---------------- keeping it smooth: resolution follows the measured frame time ---------------- */
 
-var quality = { scale: 0.62, min: 0.42, max: 0.88, ceil: 0.88, avg: 16.7, checkAt: 0, lastDrop: 0 };
 var perf = { hist: new Uint32Array(101), frames: 0, jank: 0, workHist: new Uint32Array(41), since: 0,
   reportAt: 0, firstReport: true };
 
 function sizeCanvas() {
-  var cw = Math.max(1, window.innerWidth);
-  var chh = Math.max(1, window.innerHeight);
   // Device pixels are ignored on purpose (the cap is 1): the tablet is the bottleneck, not the eye.
-  var w = Math.max(64, Math.round(cw * quality.scale));
-  var h = Math.max(64, Math.round(chh * quality.scale));
+  var w = Math.max(64, Math.round(Math.max(1, window.innerWidth) * quality.out));
+  var h = Math.max(64, Math.round(Math.max(1, window.innerHeight) * quality.out));
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
-  }
-}
-
-function adaptQuality(dtMs, now) {
-  if (splashShown || dtMs > 250) {
-    quality.checkAt = now + 3000;   // boot-time building is not the frame rate
-    return;
-  }
-  quality.avg += (dtMs - quality.avg) * 0.04;
-  if (now < quality.checkAt) {
-    return;
-  }
-  quality.checkAt = now + 2500;
-  if (quality.avg > 21 && quality.scale > quality.min + 0.001) {
-    quality.ceil = Math.max(quality.min, quality.scale - 0.02);
-    quality.scale = Math.max(quality.min, quality.scale - 0.06);
-    quality.lastDrop = now;
-    sizeCanvas();
-  } else if (quality.avg > 23 && quality.scale <= quality.min + 0.001 && lodBias > 0.5) {
-    lodBias = Math.max(0.5, lodBias - 0.25);   // already as soft as it goes: thin the far trees
-  } else if (quality.avg < 17.6 && now - quality.lastDrop > 12000 && quality.scale < quality.ceil - 0.001) {
-    quality.scale = Math.min(quality.ceil, quality.scale + 0.04);
-    sizeCanvas();
-  }
-  // A ceiling learned from a drop is forgotten after a minute: the scene changes along the coast.
-  if (now - quality.lastDrop > 60000) {
-    quality.ceil = quality.max;
   }
 }
 
@@ -1788,7 +1898,7 @@ function perfLine() {
   return 'frames=' + perf.frames + ' p50=' + pctOf(perf.hist, n, 0.5) + 'ms p90=' + pctOf(perf.hist, n, 0.9)
     + 'ms jank=' + Math.round((perf.jank / n) * 100) + '% js50=' + pctOf(perf.workHist, n, 0.5)
     + 'ms js90=' + pctOf(perf.workHist, n, 0.9) + 'ms scale=' + quality.scale.toFixed(2)
-    + ' lod=' + lodBias + ' draws=' + frameStats.draws + ' tris=' + Math.round(frameStats.tris)
+    + ' level=' + quality.level + ' lod=' + lodBias + ' draws=' + frameStats.draws + ' tris=' + Math.round(frameStats.tris)
     + ' chunks=' + frameStats.chunks + ' built=' + buildStats.built + ' buildms='
     + Math.round(buildStats.ms / Math.max(1, buildStats.built)) + ' at=' + Math.round(state.along / 1000) + 'km';
 }
@@ -1859,13 +1969,7 @@ function step(now) {
   stepClouds(dt);
   stepLight();
 
-  // Wave and surf phases in doubles, wrapped, so the shaders never see a large clock.
-  tPhase.water[0] = (cam.x * 0.0061 + cam.z * 0.0042 + seconds * 0.9) % TWO_PI;
-  tPhase.water[1] = (cam.x * -0.0038 + cam.z * 0.0097 + seconds * 1.3) % TWO_PI;
-  tPhase.water[2] = (cam.x * 0.021 + cam.z * -0.013 + seconds * 2.1) % TWO_PI;
-  tPhase.uv[0] = (cam.x * 0.035 + seconds * 0.021) % 1;
-  tPhase.uv[1] = (cam.z * 0.035 + seconds * 0.013) % 1;
-  tPhase.surf = (seconds * 0.085) % 1;
+  SkySea.step(cam, light, seconds);
 
   var ready = nearReady(bird.z, 3000);
   var budget = (!ready || splashShown) ? BOOT_BUILD_MS : BUILD_MS;
@@ -1995,10 +2099,11 @@ window.wakeDebug = {
       maxStepMs: Math.round(buildStats.maxStep * 10) / 10 };
   },
   quality: function (s) {
+    quality.fixed = true;
     quality.scale = s;
-    quality.min = s;
-    quality.max = s;
-    quality.ceil = s;
+    quality.smooth = true;
+    quality.out = Math.min(1, Math.max(0.8, s));
+    lodBias = 1;
     sizeCanvas();
   },
   state: state
@@ -2019,6 +2124,8 @@ function boot() {
       gl = R3.gl;
       actorBuf = new R3.DynBuffer(12000);
       fxBuf = new R3.DynBuffer(9000);
+      Picture.init(canvas);
+      Bird.init();
       chunks = {};
       chunkList.length = 0;
       building = null;
@@ -2033,11 +2140,12 @@ function boot() {
   gl = R3.gl;
   actorBuf = new R3.DynBuffer(12000);
   fxBuf = new R3.DynBuffer(9000);
-  sizeCanvas();
+  Picture.init(canvas);
+  Bird.init();
+  loadLevel();
   window.addEventListener('resize', sizeCanvas);
   initGame();
   initLabels();
-  quality.checkAt = performance.now() + 4000;
   perf.reportAt = performance.now() + 60000;
   // Bird and camera start in place, so the first frame is already the right view.
   state.ground = Math.max(0, heightAt(pathX(state.along), state.along));

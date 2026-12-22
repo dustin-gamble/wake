@@ -82,6 +82,8 @@ final class StarshipWormhole extends StarshipScene {
     private Bitmap clawBmp;
     private Bitmap fireBmp;
     private Bitmap shipLit;
+    /* what is drawn; shipBmp only holds its size until the bake lands, for the hit test */
+    private Bitmap shipPic;
     private Bitmap shipBmp;
     private final Bitmap[] junkBmp = new Bitmap[3];
     private Bitmap slabBmp;
@@ -203,7 +205,7 @@ final class StarshipWormhole extends StarshipScene {
         ready = false;
         // The hull's size is its hit box, so the simulation needs it now; the picture follows.
         int sw = Math.round(520f * u);
-        shipBmp = Bitmap.createBitmap(sw, Math.round(sw * StarshipArt.REAR_ASPECT), Bitmap.Config.ARGB_8888);
+        shipBmp = Bitmap.createBitmap(sw, Math.round(sw * StarshipArt.REAR_ASPECT), Bitmap.Config.ALPHA_8);
         final float scale = u;
         baker.start(id -> bake(id, scale));
         if (blackTint == null) {
@@ -214,7 +216,7 @@ final class StarshipWormhole extends StarshipScene {
         }
     }
 
-    /** Everything the bake makes, handed over whole. */
+    /** What the bake makes, handed over a few at a time; the rest are null. */
     private static final class Kit {
         final Bitmap[] wall = new Bitmap[3];
         final Bitmap[] rock = new Bitmap[2];
@@ -232,21 +234,48 @@ final class StarshipWormhole extends StarshipScene {
 
     /**
      * Paints the sprites, on the baker's thread: lit per pixel, they would hold up the rower's screen for
-     * seconds on this tablet. Between chapters it is done long before the blast doors open.
+     * seconds on this tablet. Between chapters it is done long before the blast doors open. When the game
+     * opens straight into this chapter they arrive in the order they matter: our ship (small and quick,
+     * then sharp), the throat, then what flies down it.
      */
     private Object bake(int id, float u) {
         Kit k = new Kit();
-        buildWall(k.wall);
-        k.mouth = buildMouth();
+        k.ship = StarshipArt.heroRear(Math.round(260f * u), throatLight());
         k.core = buildCore();
-        k.ribbon = buildRibbons();
-        k.shock = buildShock();
-        if (!baker.live(id)) {
+        if (!baker.post(id, k)) {
             return null;
         }
+        k = new Kit();
         k.ship = StarshipArt.heroRear(Math.round(520f * u), throatLight());
-        float bw = k.ship.getWidth();
-        float bh = k.ship.getHeight();
+        Bitmap ship = k.ship;
+        if (!baker.post(id, k)) {
+            return null;
+        }
+        k = new Kit();
+        k.mouth = buildMouth();
+        k.ribbon = buildRibbons();
+        k.shock = buildShock();
+        buildWall(k.wall);
+        if (!baker.post(id, k)) {
+            return null;
+        }
+        k = new Kit();
+        // Warm rock against a violet wall, or it vanishes into it.
+        float[] tan = {1.10f, 0.78f, 0.52f};
+        float[] rim = {1.15f, 0.86f, 1.10f};
+        float[] ore = {1.00f, 0.55f, 0.16f};
+        k.rock[0] = StarshipArt.rockLit(Math.round(280f * u), 2, tan, rim, ore);
+        k.rock[1] = StarshipArt.rockLit(Math.round(280f * u), 4, tan, rim, ore);
+        k.fire = StarshipArt.fireball(128, FIRE_CELLS, 17);
+        if (!baker.post(id, k)) {
+            return null;
+        }
+        k = new Kit();
+        k.crust = buildCrust();
+        k.claw = buildClaw(Math.round(200f * u));
+        k.slab = buildSlab(Math.round(520f * u));
+        float bw = ship.getWidth();
+        float bh = ship.getHeight();
         float[] pools = new float[12];
         for (int i = 0; i < 3; i++) {
             pools[i * 3] = bw * StarshipArt.REAR_ENGINES[i * 2];
@@ -256,48 +285,35 @@ final class StarshipWormhole extends StarshipScene {
         pools[9] = bw * 0.5f;
         pools[10] = bh * 0.54f;
         pools[11] = bw * 0.46f;
-        k.lit = StarshipArt.lightMask(k.ship, pools, 0xA8C294FF);
-        if (!baker.live(id)) {
-            return null;
-        }
-        // Warm rock against a violet wall, or it vanishes into it.
-        float[] tan = {1.10f, 0.78f, 0.52f};
-        float[] rim = {1.15f, 0.86f, 1.10f};
-        float[] ore = {1.00f, 0.55f, 0.16f};
-        k.rock[0] = StarshipArt.rockLit(Math.round(280f * u), 2, tan, rim, ore);
-        k.rock[1] = StarshipArt.rockLit(Math.round(280f * u), 4, tan, rim, ore);
-        if (!baker.live(id)) {
-            return null;
-        }
-        k.crust = buildCrust();
-        k.claw = buildClaw(Math.round(200f * u));
-        k.fire = StarshipArt.fireball(128, FIRE_CELLS, 17);
-        k.slab = buildSlab(Math.round(520f * u));
+        k.lit = StarshipArt.lightMask(ship, pools, 0xA8C294FF);
         return k;
     }
 
-    /** Takes the finished bake, on the screen's own thread. */
-    private boolean adopt() {
-        Kit k = (Kit) baker.take();
-        if (k == null) {
-            return false;
+    /** Takes whatever the baker has finished, on the screen's own thread. */
+    private void adopt() {
+        for (Kit k = (Kit) baker.take(); k != null; k = (Kit) baker.take()) {
+            shipPic = k.ship != null ? k.ship : shipPic;
+            coreBmp = k.core != null ? k.core : coreBmp;
+            fireBmp = k.fire != null ? k.fire : fireBmp;
+            if (k.rock[0] != null) {
+                junkBmp[0] = k.rock[0];
+                junkBmp[1] = k.rock[1];
+            }
+            if (k.wall[0] != null) {
+                System.arraycopy(k.wall, 0, wall, 0, wall.length);
+                mouthBmp = k.mouth;
+                ribbonBmp = k.ribbon;
+                shockBmp = k.shock;
+                ready = true;
+                readyAt = g.now();
+            }
+            if (k.lit != null) {
+                crustBmp = k.crust;
+                clawBmp = k.claw;
+                slabBmp = k.slab;
+                shipLit = k.lit;
+            }
         }
-        System.arraycopy(k.wall, 0, wall, 0, wall.length);
-        junkBmp[0] = k.rock[0];
-        junkBmp[1] = k.rock[1];
-        ribbonBmp = k.ribbon;
-        shockBmp = k.shock;
-        crustBmp = k.crust;
-        mouthBmp = k.mouth;
-        coreBmp = k.core;
-        clawBmp = k.claw;
-        fireBmp = k.fire;
-        shipBmp = k.ship;
-        shipLit = k.lit;
-        slabBmp = k.slab;
-        ready = true;
-        readyAt = g.now();
-        return true;
     }
 
     /** Repaints by brightness alone, so the same plasma can be gold or blue. */
@@ -324,6 +340,7 @@ final class StarshipWormhole extends StarshipScene {
         clawBmp = null;
         fireBmp = null;
         shipLit = null;
+        shipPic = null;
         shipBmp = null;
         junkBmp[0] = null;
         junkBmp[1] = null;
@@ -912,8 +929,9 @@ final class StarshipWormhole extends StarshipScene {
         boolean gold = piece == 1 && now - pieceAt < 30;
         float ck = clamp01((60f - gap) / 50f);
         thrust = Math.min(1.2f, 0.35f + 0.65f * push * Math.min(1.3f, Math.max(0.5f, g.powerK)) + 0.8f * boost);
-        if (!ready && !adopt()) {
-            // Only when the game opens straight into this chapter: the far light, until the bake lands.
+        adopt();
+        if (!ready) {
+            // Only when the game opens straight into this chapter: the far light and our ship, until the wall lands.
             c.drawColor(0xFF07040F);
             Fx.glow(c, cx(ZMAX), cy(ZMAX), (430 + 60 * push) * u, 0x505A3AA0);
             Fx.glow(c, cx(ZMAX), cy(ZMAX), (150 + 40 * push) * u, 0xE0D8C0FF);
@@ -922,19 +940,27 @@ final class StarshipWormhole extends StarshipScene {
             lines.flush(c);
             drawRocks(c, now, gold, 0f, ZMAX + 1f);
             drawMarks(c, now);
+            drawBolts(c);
+            drawShip(c, now, gold);
             return;
         }
         c.save();
         c.translate(g.shake.dx, g.shake.dy);
         drawWall(c, now, gold, ck);
+        boolean forking = g.decisionActive() || (piece != 0 && now - pieceAt < 4);
         // The far end, where the light is, swings with the bend.
         float ex = cx(ZMAX);
         float ey = cy(ZMAX);
-        drawMouth(c, ex, ey, (235f + 45f * push + 40f * boost) * u, gold ? goldTint : null, 1f);
+        drawMouth(c, ex, ey, (forking ? 165f : 215f + 40f * push + 40f * boost) * u, gold ? goldTint : null, 1f);
         Fx.glow(c, ex, ey, (120 + 40 * push) * u, gold ? 0xE0FFE8B0 : 0xE0FFF0FF);
         drawRibbons(c, gold, ck);
         drawShocks(c, gold);
-        if (g.decisionActive() || (piece != 0 && now - pieceAt < 4)) {
+        float dark = 1f - (float) (now - readyAt) / 0.5f;
+        if (dark > 0f) {
+            // The throat comes up out of the dark, behind a ship that is already there.
+            c.drawColor(((int) (255 * Math.min(1f, dark)) << 24) | 0x07040F);
+        }
+        if (forking) {
             drawFork(c, ex, ey, now);
         }
         drawStreaks(c, gold);
@@ -967,10 +993,6 @@ final class StarshipWormhole extends StarshipScene {
             drawCollapse(c, now, ck);
         }
         c.restore();
-        float fade = 1f - (float) (now - readyAt) / 0.5f;
-        if (fade > 0f) {
-            c.drawColor(((int) (255 * Math.min(1f, fade)) << 24) | 0x07040F);
-        }
     }
 
     /** One length of wall is a 16-unit mesh; three or four of them reach from the lens to the mouth. */
@@ -1142,6 +1164,9 @@ final class StarshipWormhole extends StarshipScene {
     /** A ring as a strip of texture bent round the pipe: across the strip is from inside to outside. */
     private void ringMesh(Canvas c, Bitmap tex, float x, float y, float r0, float r1, float turn, int in, int out,
                           float rough, int seed) {
+        if (tex == null) {
+            return;
+        }
         int v = 0;
         int q = 0;
         float ct = (float) Math.cos(turn);
@@ -1165,6 +1190,9 @@ final class StarshipWormhole extends StarshipScene {
     /** Torn wall round a hole: solid near the hole, melting into the wall behind it at the outside. */
     private void crustMesh(Canvas c, float x, float y, float r0, float r1, float r2, float turn, int in, int mid,
                            float rough, int seed) {
+        if (crustBmp == null) {
+            return;
+        }
         int v = 0;
         int q = 0;
         float ct = (float) Math.cos(turn);
@@ -1193,11 +1221,11 @@ final class StarshipWormhole extends StarshipScene {
         for (int n = SHOCKS - 1; n >= 0; n--) {
             int id = (int) ((base + n) % 9973);
             float z = (n + 1 - (float) (run - base) + 0.7f * (hash(id * 3) - 0.5f)) * SHOCK_GAP;
-            if (z < 3.2f || z > ZMAX) {
+            if (z < 5f || z > ZMAX || ((thActive || g.decisionActive()) && z < 9f)) {
                 continue;
             }
             float rr = R * focal / z;
-            float a = clamp01((ZMAX - z) / 12f) * clamp01((z - 3.2f) / 2.2f) * (0.35f + 0.45f * hash(id * 5)) * (0.8f + 0.35f * push);
+            float a = clamp01((ZMAX - z) / 12f) * clamp01((z - 5f) / 3f) * (0.35f + 0.45f * hash(id * 5)) * (0.8f + 0.35f * push);
             int rgb = gold ? 0xFFD78A : hash(id * 9) < 0.5f ? 0x74E8F0 : 0xC79AFF;
             int col = ((int) (255 * Math.min(1f, a)) << 24) | rgb;
             ringMesh(c, shockBmp, cx(z), cy(z), rr * 0.66f, rr * 1.06f, hash(id) * 6.28f + spin, col, col, 0f, id);
@@ -1242,9 +1270,14 @@ final class StarshipWormhole extends StarshipScene {
         boolean blink = (now % 0.4) < 0.25;
         int col = !live ? (thOk ? 0xFFBFF6FF : 0xFFFF7040) : blink ? 0xFFFF6A34 : 0xFFFFB458;
         float outer = Math.max(rr * 1.35f, R * 1.06f * focal / z);
-        float fade = clamp01((z - 1.0f) / 1.6f);
+        float fade = clamp01((z - 1.5f) / 1.7f);
+        if (fade <= 0f || crustBmp == null) {
+            return;
+        }
+        // Close to, the torn wall is past the edge of the eye: only its rim is worth painting.
+        float reach = lerp(1.05f, 0.74f, clamp01((5f - z) / 3f));
         int al = (int) (255 * fade) << 24;
-        crustMesh(c, x, y, rr * 0.93f, lerp(rr, outer, 0.62f), outer * 1.05f, spin * 2f, al | (col & 0xFFFFFF), al | 0x9C8CB8,
+        crustMesh(c, x, y, rr * 0.93f, lerp(rr, outer * reach, 0.62f), outer * reach, spin * 2f, al | (col & 0xFFFFFF), al | 0x9C8CB8,
                 0.06f, 3);
         // Heat along the rim, so the size of the hole can be read from across the room.
         ringMesh(c, shockBmp, x, y, rr * 0.80f, rr * 1.12f, spin * 2f + 1f, al | (col & 0xFFFFFF), al | (col & 0xFFFFFF),
@@ -1254,7 +1287,7 @@ final class StarshipWormhole extends StarshipScene {
             float th = j * 1.5708f + 0.785f + spin * 2f;
             float px = x + (float) Math.cos(th) * rr;
             float py = y + (float) Math.sin(th) * rr * OVAL;
-            Fx.glow(c, px, py, Math.max(22f * u, 0.75f * focal / z), ((int) (200 * fade) << 24) | (col & 0xFFFFFF));
+            Fx.glow(c, px, py, Math.max(22f * u, 0.5f * focal / z), ((int) (200 * fade) << 24) | (col & 0xFFFFFF));
             c.save();
             c.rotate((float) Math.toDegrees(Math.atan2(y - py, x - px)), px, py);
             rf.set(px - s * 0.78f, py - s * 0.31f, px + s * 0.22f, py + s * 0.31f);
@@ -1279,8 +1312,8 @@ final class StarshipWormhole extends StarshipScene {
                 boolean threat = jAimed[i] && !jPassed[i];
                 // A hot halo on anything on a collision course; a faint cool one on the strays.
                 int glow = threat ? 0xFF5A30 : gold ? 0xFFD070 : 0x9A80FF;
-                Fx.glow(c, x, y, rr * (slab ? 2.3f : 1.8f), ((int) ((threat ? 190 : 90) * fade) << 24) | glow);
-                if (!ready) {
+                Fx.glow(c, x, y, rr * (slab ? 1.9f : 1.5f), ((int) ((threat ? 190 : 90) * fade) << 24) | glow);
+                if (slab ? slabBmp == null : junkBmp[0] == null) {
                     Fx.glow(c, x, y, rr, ((int) (230 * fade) << 24) | 0xC89A6A);
                     continue;
                 }
@@ -1412,6 +1445,9 @@ final class StarshipWormhole extends StarshipScene {
     }
 
     private void drawBursts(Canvas c, double now) {
+        if (fireBmp == null) {
+            return;
+        }
         int cell = fireBmp.getHeight();
         for (int i = 0; i < BURSTS; i++) {
             float age = (float) (now - buAt[i]) / 0.75f;
@@ -1440,11 +1476,11 @@ final class StarshipWormhole extends StarshipScene {
         for (int s = -1; s <= 1; s += 2) {
             float x = ex + s * off;
             float r = s < 0 ? hr : hr * 0.82f;
-            Fx.glow(c, x, ey, r * 2.1f, s < 0 ? 0xB07A80FF : 0xC0FFA030);
+            Fx.glow(c, x, ey, r * 1.7f, s < 0 ? 0xB07A80FF : 0xC0FFA030);
             crustMesh(c, x, ey, r * 0.72f, r * 1.15f, r * 1.75f, s + spin, s < 0 ? 0xFFB8C8FF : 0xFFFFC060, 0xFF806AA0,
                     0.16f, 7 + s);
             drawMouth(c, x, ey, r * 0.86f, s < 0 ? blueTint : goldTint, 1f);
-            Fx.glow(c, x, ey, r * 0.6f, s < 0 ? 0xE0E8ECFF : 0xF0FFF4D0);
+            Fx.glow(c, x, ey, r * 0.5f, s < 0 ? 0xE0E8ECFF : 0xF0FFF4D0);
         }
     }
 
@@ -1459,18 +1495,26 @@ final class StarshipWormhole extends StarshipScene {
         c.rotate(bank, sx, sy);
         int hue = gold ? 0xFFC860 : boost > 0.25f ? 0x8FD8FF : 0xB884FF;
         // One wide bloom behind the hull; the bells get their own light in front of it.
-        Fx.glow(c, sx, sy + bh * 0.05f, bw * (0.40f + 0.16f * thrust), ((int) (90 + 100 * thrust) << 24) | hue);
+        Fx.glow(c, sx, sy + bh * 0.05f, bw * (0.36f + 0.12f * thrust), ((int) (90 + 100 * thrust) << 24) | hue);
         rf.set(sx - bw / 2f, sy - bh / 2f, sx + bw / 2f, sy + bh / 2f);
         bp.setColorFilter(now - hitAt < 0.14 ? hitTint : null);
-        c.drawBitmap(shipBmp, null, rf, bp);
+        if (shipPic != null) {
+            c.drawBitmap(shipPic, null, rf, bp);
+        }
         bp.setColorFilter(null);
         // The stern lit by its own engines: a painted-light copy that comes up with the drive.
-        bp.setAlpha((int) (255 * Math.min(1f, 0.12f + 0.80f * thrust)));
-        // Only the middle of it: the rest of that copy is clear.
-        src.set(shipLit.getWidth() / 6, shipLit.getHeight() / 8, shipLit.getWidth() * 5 / 6, shipLit.getHeight());
-        rf.set(sx - bw / 3f, sy - bh * 0.375f, sx + bw / 3f, sy + bh / 2f);
-        c.drawBitmap(shipLit, src, rf, bp);
-        bp.setAlpha(255);
+        if (shipLit != null) {
+            bp.setAlpha((int) (255 * Math.min(1f, 0.12f + 0.80f * thrust)));
+            // Only the middle of it: the rest of that copy is clear.
+            src.set(shipLit.getWidth() / 6, shipLit.getHeight() / 8, shipLit.getWidth() * 5 / 6, shipLit.getHeight());
+            rf.set(sx - bw / 3f, sy - bh * 0.375f, sx + bw / 3f, sy + bh / 2f);
+            c.drawBitmap(shipLit, src, rf, bp);
+            bp.setAlpha(255);
+        }
+        if (coreBmp == null) {
+            c.restore();
+            return;
+        }
         float er = bw * StarshipArt.REAR_ENGINE_R;
         for (int i = 0; i < 3; i++) {
             float ex = sx - bw / 2f + bw * StarshipArt.REAR_ENGINES[i * 2];
@@ -1547,6 +1591,9 @@ final class StarshipWormhole extends StarshipScene {
      * shrinks, and flinches back a little with every drive.
      */
     private void drawCollapse(Canvas c, double now, float ck) {
+        if (crustBmp == null) {
+            return;
+        }
         float k = smooth(ck) - 0.06f * push;
         float ax = w * (0.72f - 0.28f * k);
         float ay = h * (0.80f - 0.32f * k);

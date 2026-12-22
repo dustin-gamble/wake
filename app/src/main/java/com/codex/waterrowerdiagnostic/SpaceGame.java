@@ -225,6 +225,11 @@ class SpaceGame extends GameView {
         }
     };
 
+    @Override
+    protected boolean coveredByPage() {
+        return pageReady;
+    }
+
     /** Keeps this covered view's frame loop alive: it steps the coast and pushes the feed. */
     private final Runnable tick = new Runnable() {
         @Override
@@ -232,7 +237,7 @@ class SpaceGame extends GameView {
             if (!ticking) {
                 return;
             }
-            postInvalidateOnAnimation();
+            nextFrame();
             ui.postDelayed(this, TICK_MS);
         }
     };
