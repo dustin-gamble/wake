@@ -28,8 +28,8 @@ function rockShaders(FOG) {
     + '  vec3 n = normalize(aNor.xyz);\n  float h = aPos.y;\n'
     + '  vUV = vec4(aU.x * ' + (1 / WALL_W).toFixed(6) + ', -aU.y * ' + (1 / WALL_W).toFixed(6) + ', aU.x * ' + (1 / NEAR_W).toFixed(6) + ', -aU.y * ' + (1 / NEAR_W).toFixed(6) + ');\n'
     + '  vG = vec4((aPos.xz + uAt.xy) * 0.25, (aPos.xz + uAt.xy) * 0.0104166667);\n'
-    // On the ground: where across it is, how high over the water, and where the roads' middles are.
-    + '  vR = vec4(aU.x, h, aNor.w * ' + LANE_W.toFixed(1) + ', aMat.w * ' + LANE_W.toFixed(1) + ');\n'
+    // On the ground: where across it is, how far from the water's edge, and where the roads' middles are.
+    + '  vR = vec4(aU.x, aU.y, aNor.w * ' + LANE_W.toFixed(1) + ', aMat.w * ' + LANE_W.toFixed(1) + ');\n'
     + '  float lam = max((dot(n, uLit) + 0.10) / 1.10, 0.0);\n'
     // Shade in a canyon is not grey: blue from the sky above, and red off the lit wall across the way.
     + '  vec2 sh = uLit.xz / max(length(uLit.xz), 0.01);\n  float away = max(-dot(n.xz, sh), 0.0);\n'
@@ -38,7 +38,7 @@ function rockShaders(FOG) {
     + '  for (int i = 0; i < 3; i++) {\n    vec3 q = uPt[i].xyz - p;\n    float d2 = dot(q, q);\n    float e = d2 * uPt[i].w;\n    float il = inversesqrt(d2 + 0.6);\n'
     + '    float sp = mix(1.0, smoothstep(0.80, 0.97, -dot(q, uPd[i].xyz) * il), uPd[i].w);\n'
     + '    a += uPc[i] * (sp * (0.42 + 0.58 * max(dot(n, q) * il, 0.0)) / (1.0 + e + e * e));\n  }\n'
-    + '  vAmb = vec4(a, lam);\n  vMat = vec4(aMat.x, aNor.w, aMat.z, aMat.w);\n'
+    + '  vAmb = vec4(a, lam);\n  vMat = vec4(aMat.x, aNor.w, aMat.z, aMat.z < 0.3 ? uAt.z : aMat.w);\n'
     + '  vec3 v = p / max(length(p), 0.01);\n  vFog = vec4(fogCol(v), fogAmt(p));\n}\n';
   // aMat: x how much sun gets here, y how open to the sky, z 0 ground (0.12 with a middle road) .. 0.5 flat rock .. 1 face.
   // w: on rock how dark with varnish; aNor.w: on rock its tone. On the ground the two are the roads' offsets.
@@ -71,15 +71,15 @@ function rockShaders(FOG) {
     + '    float w = texture2D(uNear, vec2(clamp(t, 0.0, 3.9) * 0.0625 + 0.5, 0.0) * vec2(2.0, 0.0) + vec2(-0.5, vR.y * 0.0 + vG.y * 0.5), -0.3).g;\n'
     + '    r = mix(r, w, way);\n    e *= 1.0 - 0.20 * (1.0 - smoothstep(3.0, 6.5, t));\n    c = mix(e, mix(uSoil, uSand, 0.92) * (0.48 + 1.34 * w), way);\n'
     + '    c *= 0.86 + 0.28 * m.a;\n'
-    // Near the water it is dark and wet, and under it, too far off to be drawn as water, it is only the sky in it.
-    + '    wet = smoothstep(0.42, 0.05, vR.y + (d.a - 0.5) * 0.25);\n    c *= 1.0 - 0.52 * wet;\n'
+    // A damp band along the water, dark and ragged, and under it, too far off to be drawn as water, it is only the sky in it.
+    + '    wet = smoothstep(1.5, 0.0, vR.y + (m.b - 0.5) * 1.5 + (d.a - 0.5) * 0.7);\n    c *= 1.0 - 0.52 * wet;\n'
     + '  }\n'
     + '  float s = smoothstep(0.30, 0.70, vMat.x + (r - 0.5) * 0.35) * vAmb.a;\n'
     + '  vec3 l = vAmb.rgb + uSunF * s;\n'
     + '  c *= l;\n  c += uPool * (wet * wet * 0.10);\n'
     // What the sun strikes full on rolls off instead of clipping, all three colours together, so red rock stays red.
     + '  c /= 1.0 + max(max(c.r, c.g) - 0.52, 0.0) * 0.78;\n'
-    + '  if (vMat.z < 0.30) { c = mix(c, uPool, smoothstep(0.0, -0.10, vR.y) * 0.85); }\n'
+    + '  if (vMat.z < 0.30) { c = mix(c, uPool, smoothstep(-0.2, -1.1, vR.y) * 0.85 * vMat.w); }\n'
     + '  gl_FragColor = vec4(mix(c, vFog.rgb, vFog.a), 1.0);\n}\n';
   // (The road picture runs down the canyon: v is metres / 8, which is vG.y / 2.)
   fs = fs.replace("vec2(clamp(t, 0.0, 3.9) * 0.0625 + 0.5, 0.0) * vec2(2.0, 0.0) + vec2(-0.5, vR.y * 0.0 + vG.y * 0.5)", 'vec2(0.5 + clamp(t, 0.0, 3.9) * 0.125, vG.y * 0.5)');
@@ -243,6 +243,9 @@ function buildSlice(C, until) {
     C.state = 1;
     lightFor(C.z0 / STRETCH - 6, sunDir);
     C.sun = sunDir.slice();
+    // Its last row is the next one's first, and must be lit by the same sun: at the edge of a shadow a hair decides.
+    lightFor((C.z0 + CHUNK) / STRETCH - 6, sunDir);
+    C.sunE = sunDir.slice();
     C.vstep = -1;
   }
   while (C.state !== 9) {
@@ -309,7 +312,7 @@ function lightRow(C, r) {
   var i = C.i0 + r;
   var z = i * DZ;
   var m = z / STRETCH;
-  var d = C.sun;
+  var d = r === CH_ROWS ? C.sunE : C.sun;
   var nc = C.nc;
   var fin = rowPN[q];
   var f = forkAt(m);
@@ -371,7 +374,7 @@ function lightRow(C, r) {
     }
     var lam = nx * d[0] + ny * d[1] + nz * d[2];
     var sun = lam <= 0 ? 0.35 : sunAt(x + nx * 0.5, y + ny * 0.5 + 0.15, z + nz * 0.5, d);
-    vertex(at, x - C.x0, y, r * DZ, u, up, nx, ny, nz, tone, sun, sky, kind, w);
+    vertex(at, x - C.x0, y, r * DZ, u, part === 1 ? shoreNow(q, s) : up, nx, ny, nz, tone, sun, sky, kind, w);
   }
   C.nv = (r + 1) * nc;
 }
@@ -531,7 +534,7 @@ var RIV_V = 20;
 var rvBuf = new ArrayBuffer((CH_ROWS / 2 + 1) * 6 * RIV_V);
 var rvF = new Float32Array(rvBuf);
 var rvB = new Uint8Array(rvBuf);
-var RIV_C = [-1, -0.62, -0.22, 0.22, 0.62, 1];
+var RIV_E = [0.25, -0.9, -99, -99, -0.9, 0.25];   // the sheet's columns, from the water's edge; -99 the middle
 
 function riverMesh(C) {
   var nv = 0;
@@ -543,18 +546,20 @@ function riverMesh(C) {
     var az = pathSlope(i * DZ, 20) - (streamAt(i * DZ + 4) - streamAt(i * DZ - 4)) / 8;
     var ax = 1 / Math.sqrt(1 + az * az);
     az *= ax;
-    var half = rowSH[q] + 2.4;
+    var deep = -bedOf(rowSH[q]);
     for (var c = 0; c < 6; c++) {
-      var s = clamp(rowSW[q] + half * RIV_C[c], -HARD - 0.3, HARD + 0.3);
+      var edge = rowSE[c < 3 ? 0 : 1][q];
+      var d = Math.max(0, RIV_E[c] < -9 ? (edge - 0.9) * 0.35 : edge + RIV_E[c]);
+      var s = clamp(rowSW[q] + (c < 3 ? -d : d), -HARD - 0.3, HARD + 0.3);
       rvF[nv * 5] = px - s - C.x0;
-      rvF[nv * 5 + 1] = Math.max(0, -groundNow(q, s));
+      rvF[nv * 5 + 1] = deep * smoothstep(0, 1.9, -shoreNow(q, s));
       rvF[nv * 5 + 2] = r * DZ;
-      rvF[nv * 5 + 3] = s - rowSW[q];
-      rvB[nv * RIV_V + 16] = sunAt(px - s, 0.2, i * DZ, C.sun) * 255;
+      rvF[nv * 5 + 3] = shoreNow(q, s);
+      rvB[nv * RIV_V + 16] = sunAt(px - s, 0.2, i * DZ, r === CH_ROWS ? C.sunE : C.sun) * 255;
       rvB[nv * RIV_V + 17] = lerp(0.62, 0.05, rowOut[q]) * 255;
       rvB[nv * RIV_V + 18] = (ax + 1) * 127.5;
       rvB[nv * RIV_V + 19] = (az + 1) * 127.5;
-      if (r < CH_ROWS && c < 5 && (rowSH[q] > 0.35 || rowSH[row(i + 2)] > 0.35)) { idx.push(nv, nv + 6, nv + 1, nv + 1, nv + 6, nv + 7); }
+      if (r < CH_ROWS && c < 5 && (Math.max(rowSE[0][q], rowSE[1][q]) > 0 || Math.max(rowSE[0][row(i + 2)], rowSE[1][row(i + 2)]) > 0)) { idx.push(nv, nv + 6, nv + 1, nv + 1, nv + 6, nv + 7); }
       nv++;
     }
   }
@@ -812,6 +817,7 @@ function landDraw(cam) {
   gl.bindTexture(gl.TEXTURE_2D, landTex.near);
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, landTex.wall);
+  var wet = 0;
   for (var i = 0; i < chunks.length; i++) {
     var C = chunks[i];
     C.seen = false;
@@ -822,7 +828,7 @@ function landDraw(cam) {
     if (cam.fwd[0] * x + cam.fwd[2] * (z + CHUNK / 2) + Math.abs(cam.fwd[0]) * 130 + Math.abs(cam.fwd[2]) * CHUNK / 2 < 0) { continue; }
     C.seen = true;
     gl.uniform3f(u.uOff, x, -cam.y, z);
-    gl.uniform4f(u.uAt, ((C.x0 % 960) + 960) % 960, C.z0 % 960, 0, 0);
+    gl.uniform4f(u.uAt, ((C.x0 % 960) + 960) % 960, C.z0 % 960, C.live && ++wet <= WET_MAX ? 0 : 1, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, C.vbo);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, C.ibo);
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, LAND_V, 0);

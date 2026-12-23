@@ -191,12 +191,14 @@ function lookShaders() {
   S.cardF = FS + 'uniform sampler2D uTex;\nuniform float fLow;\nvarying HP vec2 vUV;\nvarying vec4 vLit;\nvarying vec3 vAmb;\nvarying vec4 vFog;\nvarying vec4 vRim;\nvoid main() {\n'
     + '  vec4 t = texture2D(uTex, vUV);\n  vec3 c = vLit.rgb * (0.08 + 0.92 * mix(t.r, t.g, fLow)) + vAmb * t.b;\n  c += vRim.rgb * (0.10 + 0.25 * (1.0 - t.a));\n'
     + '  c = mix(c, vFog.rgb, vFog.a);\n  float a = t.a * vLit.a;\n  gl_FragColor = vec4(c * a, a * vRim.a);\n}\n';
-  // The river: aPos.y is its depth, aS is sun and width; the mirror sees wall or sky by how high it looks across.
+  // The river: aPos.y is its depth, aV how far to its edge, aS is sun and width; the mirror sees wall or sky by how high it looks across.
   S.rivV = VS + 'attribute vec3 aPos;\nattribute float aV;\nattribute vec4 aS;\nuniform mat4 uVP;\nuniform vec3 uOff;\nuniform vec4 uFlow;\n' + R3.FOG_GLSL
     + 'varying HP vec4 vUV;\nvarying HP vec3 vP;\nvarying vec4 vD;\nvarying vec4 vFog;\nvarying vec2 vAx;\nvoid main() {\n'
     + '  vAx = aS.zw * 2.0 - 1.0;\n  vec3 p = vec3(aPos.x, 0.0, aPos.z) + uOff;\n  gl_Position = uVP * vec4(p, 1.0);\n'
+    // It is laid over the ground, not cut by it: the ground is too coarse a knife. Its own fade is the edge.
+    + '  vec4 q = uVP * vec4(p * 0.93, 1.0);\n  gl_Position.z = q.z / q.w * gl_Position.w;\n'
     + '  vUV = vec4(p.x * 0.115 + uFlow.x, p.z * 0.080 + uFlow.y, (p.x + p.z * 0.4) * 0.031 + uFlow.z, (p.z - p.x * 0.4) * 0.023 + uFlow.w);\n'
-    + '  vP = p * 0.001;\n  vD = vec4(aPos.y, aS.x, aV * 0.05, aS.y);\n  vec3 v = p / max(length(p), 0.01);\n  vFog = vec4(fogCol(v), fogAmt(p));\n}\n';
+    + '  vP = p * 0.001;\n  vD = vec4(aPos.y, aS.x, aV, aS.y);\n  vec3 v = p / max(length(p), 0.01);\n  vFog = vec4(fogCol(v), fogAmt(p));\n}\n';
   S.rivF = FS + 'uniform sampler2D uTex;\nuniform vec3 fSun;\nuniform vec3 fSunCol;\nuniform vec3 fHor;\nuniform vec3 fHorS;\nuniform vec3 fZen;\nuniform vec3 fWall;\nuniform vec3 fWallS;\nuniform vec3 fBody;\nuniform vec3 fBed;\nuniform float fGlit;\n'
     + 'varying HP vec4 vUV;\nvarying HP vec3 vP;\nvarying vec4 vD;\nvarying vec4 vFog;\nvarying vec2 vAx;\nvoid main() {\n'
     + '  vec3 a = texture2D(uTex, vUV.xy).rgb - 0.5;\n  vec3 b = texture2D(uTex, vUV.zw).rgb - 0.5;\n'
@@ -224,7 +226,9 @@ function lookShaders() {
     // Riffles where it runs thin.
     + '  float w = clamp((0.50 - dep) * 1.3 + (a.z + b.z) * 2.6 - 0.42, 0.0, 1.0) * 0.6;\n'
     + '  col = mix(col, mix(fHor, fHorS, 0.3) * (0.55 + 0.45 * sun), w);\n'
-    + '  gl_FragColor = vec4(mix(col, vFog.rgb, vFog.a), 1.0);\n}\n';
+    // Thin over the sand it lets the sand through, and it ends where the ripples say.
+    + '  float al = smoothstep(0.12, -0.75, vD.z + (a.z + b.z) * 0.8);\n'
+    + '  gl_FragColor = vec4(mix(col, vFog.rgb, vFog.a) * al, al);\n}\n';
   S.starV = VS + 'attribute vec4 aD;\nuniform mat4 uVP;\nuniform vec2 uK;\nvarying float vA;\nvoid main() {\n  gl_Position = (uVP * vec4(aD.xyz * 50.0, 1.0)).xyww;\n'
     + '  float b = fract(aD.w * 7.0);\n  gl_PointSize = 1.0 + step(0.75, b) + step(0.95, b);\n  vA = uK.x * (0.35 + 0.65 * b) * (0.72 + 0.28 * sin(uK.y * (2.0 + 3.0 * b) + aD.w * 40.0)) * smoothstep(0.03, 0.3, aD.y);\n}\n';
   S.starF = 'precision mediump float;\nvarying float vA;\nvoid main() { gl_FragColor = vec4(vec3(0.92, 0.94, 1.0) * vA, 0.0); }\n';
@@ -371,6 +375,8 @@ function riverDraw(cam, t) {
     n++;
     if (!pr) {
       pr = R3.use(riverProg);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       u = pr.u;
       gl.uniformMatrix4fv(u.uVP, false, cam.vp);
       setFog(pr);
@@ -404,6 +410,7 @@ function riverDraw(cam, t) {
     frameStats.draws++;
     frameStats.tris += C.live.count / 3;
   }
+  if (pr) { gl.disable(gl.BLEND); }
 }
 
 /* ---- clouds, glows and mist: cards that face the camera, all in one draw ---- */

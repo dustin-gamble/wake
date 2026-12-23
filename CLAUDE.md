@@ -233,6 +233,11 @@ rules unchanged. All art is generated (`tools/scene/canyon/`, `tools/scene/river
 - **The bench rows ZOMBIE, RACE, PACK and DRIVE too**, and controls `new Random()` as well as `Math.random()`: before that ZOMBIE RUN
   differed from itself. Drawing-only fields are in `tools/scene/same/GAME.txt`. `--call setRaceMeters=500` presses a chip.
 - A steady demo row (110-165 W) is caught early in DRIVE (140-270 m), as it was before: the speed swing inside a stroke steers into walls.
+- **3.40.1:** the water's edge is computed per ground row and fades out, not stepped by ground columns; the SLOT sign clears the mirror;
+  the rival is drawn beside you, never through you. The water is now blended over the ground: if fords stutter on the tablet, `WET_MAX`
+  4 -> 2 in `look.js`.
+- **Never chain a publish behind a check you have not looked at**, and wait for the page's `ready` event rather than a fixed sleep: on a
+  busy Mac (load 74) DRIVE took 5-10 s to load and the pictures showed only the splash.
 - **To ship one game while others are half-built:** copy the repo, put the unfinished files back to HEAD there, build, test and publish
   from the copy, then bring back the two APKs, `docs/index.html` and last `version.json`.
 
@@ -374,7 +379,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.40.0-debug
+3.40.1-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)

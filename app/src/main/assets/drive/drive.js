@@ -22,7 +22,7 @@ var fday = new Follow(0.5, 0.4);
 var cam = { x: 0, y: 3, z: 0, fwd: [0, 0, 1], vp: new Float32Array(16), planes: new Float32Array(24) };
 var view = { fresh: true, orb: 0, dist: 7, up: 2.3, fov: FOV, s: 0, y: 0, yaw: 0, hor: 0.38, shake: 0, kick: 0, look: 0, both: 0 };
 var me = { x: 0, y: 0, z: 0, s: 0, drive: 0, surge: 0, boost: 0, sun: 1, run: 0, slip: 0 };
-var them = { on: false, x: 0, y: 0, z: 0, s: 0, sun: 1, away: 0, dist: 1e9 };
+var them = { on: false, x: 0, y: 0, z: 0, s: 0, sun: 1, away: 0, dist: 1e9, wing: 0, clear: 0, lead: 1, push: 0 };
 var it = { z: -60, s: 0, near: 0, came: 0 };
 var hero = null, rival = null, truck = null;
 var heroCar = null, rivalCar = null, truckCar = null;
@@ -224,11 +224,23 @@ function chunkReady(z) {
 }
 
 /** Her sister weaves about the line, takes the other road at a fork, and gives you room when you are alongside. */
+/** How much room there is beside you at z for her to run in, on that side: 3 m from middle to middle, down to 2.5, or none. */
+function besideMe(side, z) {
+  var f = forkAt(z / STRETCH);
+  var left = f && !f.slot ? SQUEEZE * rampAt(f, z / STRETCH) : 0;
+  for (var g = 3; g > 2.4; g -= 0.1) {
+    var s = me.s + g * side;
+    if (s < 12.4 && s > left - 12.4 && !inRock(s, z, 1.0)) { return g; }
+  }
+  return 0;
+}
+
 function rivalStep(dt, x) {
   if (!them.on) { return; }
   var run = rx.step(dt);
   var z = run * STRETCH + (game.s === 3 ? me.slip : 0);
   var s = Math.sin(run / 33) * 4.2;
+  var other = 0;                  // which side of you the road is that she takes and you do not
   for (var i = 0; i < rule.forks.length; i++) {
     var f = rule.forks[i];
     var p = parted(f, run);
@@ -236,16 +248,39 @@ function rivalStep(dt, x) {
       // The other road from yours; and if she is in there before you, the other from the one you are lined up with. She keeps it.
       if (f.hers < 0) { f.hers = (f.road >= 0 ? f.road === 1 : me.s > 0) ? 0 : 1; }
       s = lerp(s, laneOf(f, f.hers) * 0.98, p);
+      if (f.hers !== (f.slot && Math.abs(me.s) < 6.5 ? 2 : me.s > 0 ? 1 : 0)) { other = laneOf(f, f.hers) < me.s ? -1 : 1; }
     }
   }
   // Wing to wing she would be inside you: she moves over, to whichever side she is on.
   var dz = z - me.z;
-  var by = smoothstep(8.5, 4.4, Math.abs(dz));
-  var ds = s - me.s;
-  if (Math.abs(ds) < 3.0) { s += by * ((ds < 0 || me.s > 9.5 ? -3.0 : 3.0) - ds); }
+  var by = smoothstep(11, 6.5, Math.abs(dz));
+  var gap = 0;
+  if (by <= 0) {
+    them.wing = 0;
+    them.lead = dz < 0 ? -1 : 1;
+  } else {
+    if (other) { them.wing = other; }
+    gap = them.wing ? besideMe(them.wing, z) : 0;
+    if (!gap && !other) {
+      var a = (view.fresh ? s : them.s) < me.s ? -1 : 1;
+      gap = besideMe(a, z);
+      them.wing = gap || !besideMe(-a, z) ? a : -a;
+      gap = gap || besideMe(-a, z);
+    }
+    if ((s - me.s) * them.wing < gap) { s += by * (me.s + gap * them.wing - s); }
+  }
   s = clamp(s, -12.4, 12.4);
   var was = them.s;
   them.s = view.fresh ? s : toward(them.s, s, dt, 0.22);
+  // Once clear of you she stays clear, however fast you come over.
+  if (gap && them.clear === them.wing && Math.abs(dz) < 5.4) { them.s = them.wing > 0 ? Math.max(them.s, me.s + 2.5) : Math.min(them.s, me.s - 2.5); }
+  them.clear = (them.s - me.s) * them.wing > 2.49 ? them.wing : 0;
+  // And where the road is too narrow for that, or while she is still moving over, she keeps a length ahead or behind.
+  var len = 5.2 * (1 - smoothstep(1.9, 2.5, Math.abs(them.s - me.s)));
+  if (Math.abs(dz) > 3) { them.lead = dz < 0 ? -1 : 1; }
+  var push = Math.max(0, len - dz * them.lead) * them.lead;
+  them.push = view.fresh ? push : toward(them.push, push, dt, 0.18);
+  z += them.push;
   var side = view.fresh ? 0 : clamp((them.s - was) / Math.max(dt, 0.004), -8, 8);
   them.side = view.fresh ? 0 : toward(them.side, side, dt, 0.15);
   var rf = Math.max(8, rx.rate * STRETCH);

@@ -125,6 +125,7 @@ var rowPH = [new Float32Array(RING * NP), new Float32Array(RING * NP)];
 var rowPN = new Uint8Array(RING);             // fins in this row
 var rowSW = new Float32Array(RING);           // the stream's middle
 var rowSH = new Float32Array(RING);           // and half width
+var rowSE = [new Float32Array(RING), new Float32Array(RING)];   // from its middle to the water's edge, left and right; under 0 where it is dry
 var rowBK = [new Float32Array(RING), new Float32Array(RING)];   // how much of a bench there is, each side
 var rowBD = [new Float32Array(RING), new Float32Array(RING)];
 var rowOut = new Float32Array(RING);          // 0 in the canyon .. 1 out in the open past its end
@@ -136,18 +137,29 @@ var UP1 = [0.13, 0.27, 0.42, 0.57, 0.72, 0.86, 1];
 var UP2 = [0.16, 0.36, 0.58, 0.80, 1];
 
 /** Where the ground lies at s, before the walls have their say. */
-function groundRaw(s, z, sw, sh, half) {
+/** The ground with no stream in it. */
+function bankRaw(s, z, half) {
   var bank = 0.34 + 1.9 * Math.pow(vnoise(z / 88, 21.5), 2) + 0.35 * vnoise(z / 23, 27.5);
   bank *= 1 - 0.55 * nearFork(z / STRETCH, 10);
   var g = bank + 0.30 * (vnoise(z / 9, s / 6 + 31) - 0.5) + 0.07 * Math.sin(z * 0.55 + s * 0.1) * vnoise(z / 40, 35.5);
   // Up against the walls lies what has come off them.
-  g += 0.75 * smoothstep(half - 3.6, half, Math.abs(s)) * (0.4 + vnoise(z / 14, s > 0 ? 41.5 : 44.5));
-  if (sh > 0.05) {
-    var d = Math.abs(s - sw);
-    var bed = -0.42 * smoothstep(0.1, 1.6, sh);
-    g = lerp(bed, g, smoothstep(sh * 0.72, sh + 3.0, d));
-  }
-  return g;
+  return g + 0.75 * smoothstep(half - 3.6, half, Math.abs(s)) * (0.4 + vnoise(z / 14, s > 0 ? 41.5 : 44.5));
+}
+function bedOf(sh) { return -0.42 * smoothstep(0.1, 1.6, sh); }
+function groundRaw(s, z, sw, sh, half) {
+  var g = bankRaw(s, z, half);
+  return sh > 0.05 ? lerp(bedOf(sh), g, smoothstep(sh * 0.72, sh + 3.0, Math.abs(s - sw))) : g;
+}
+/**
+ * How far from the stream's middle the ground comes up through the water, on one side. The ground's own columns are 1.7 m
+ * apart, and a stream crossing them on the slant would have an edge like a saw: distance to this one is a straight line
+ * between any two columns, so what is painted by it is smooth however coarse the ground.
+ */
+function shoreOf(side, z, sw, sh, half) {
+  var g = Math.max(0.05, bankRaw(clamp(sw + side * (sh * 0.85 + 1.4), -half, half), z, half));
+  var bed = bedOf(sh);
+  var x = 0.5 - Math.sin(Math.asin(1 - 2 * bed / (bed - g)) / 3);
+  return sh * 0.72 + x * (sh * 0.28 + 3.0) - 2.2 * (1 - smoothstep(0.1, 1.3, sh));
 }
 
 /** One wall at a row: its places out and up, foot to rim. side 0 left, 1 right. */
@@ -272,6 +284,8 @@ function row(i) {
     rowFX[q * NF + c] = s;
     rowFH[q * NF + c] = groundRaw(s, z, sw, sh, FS[c] < 0 ? left : HARD);
   }
+  rowSE[0][q] = shoreOf(-1, z, sw, sh, left);
+  rowSE[1][q] = shoreOf(1, z, sw, sh, HARD);
   wallRow(q, 0, z, m);
   wallRow(q, 1, z, m);
   rowPN[q] = 0;
@@ -286,6 +300,11 @@ function row(i) {
   return q;
 }
 
+/** How far s is from the water's edge in a row that is made: over 0 on the sand, under 0 in the stream. */
+function shoreNow(q, s) {
+  var d = s - rowSW[q];
+  return d < 0 ? -d - rowSE[0][q] : d - rowSE[1][q];
+}
 /** The ground at s in a row that is made. */
 function groundNow(q, s) {
   var o = q * NF;

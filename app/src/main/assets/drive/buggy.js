@@ -218,7 +218,10 @@ function buildForkSign(slot, nose) {
     if (slot) {
       trestle(k, -13.7, Y + 1.0, 0.5); trestle(k, 13.7, Y + 1.0, 0.5);
       timber(k, [-14, Y + 0.95, 0], [14, Y + 0.95, 0], 0.17); timber(k, [-14, Y - 0.85, 0.05], [14, Y - 0.85, 0.05], 0.13);
-      k.board('SHORTCUT', -9.9, Y, -0.16, 3.5, 0.66); k.board('SLOT', 0, Y, -0.16, 3.5, 0.66); k.board('WIDE', 9.9, Y, -0.16, 3.5, 0.66);
+      k.board('SHORTCUT', -9.9, Y, -0.16, 3.5, 0.66); k.board('WIDE', 9.9, Y, -0.16, 3.5, 0.66);
+      // The middle one is bigger and hangs under the beams: up between the others the driving mirror hid it.
+      k.board('SLOT', 0, Y - 2.0, -0.16, 4.9, 0.92);
+      timber(k, [-4.2, Y - 1.2, 0.02], [-4.2, Y + 0.95, 0.02], 0.09); timber(k, [4.2, Y - 1.2, 0.02], [4.2, Y + 0.95, 0.02], 0.09);
       [-6.2, 6.2].forEach(function (x) { lantern(k, x, Y + 1.5, 0); });
     } else {
       trestle(k, -12.6, Y + 1.1, 0.5); trestle(k, 13.7, Y + 1.1, 0.5);
