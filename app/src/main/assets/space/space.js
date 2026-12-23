@@ -65,7 +65,19 @@ var quality = { scale: 0.7, min: 0.5, max: 1.0, locked: false, checkAt: 0, lastD
 var win = { hist: new Uint16Array(101), n: 0 };
 var perf = { hist: new Uint32Array(101), work: new Uint32Array(41), frames: 0, jank: 0, jank50: 0, reportAt: 0 };
 
+var canvasDue = false;
+
 function sizeCanvas() {
+  // Resizing a canvas wipes it. Done after the picture was drawn, that put a black frame on the glass at every
+  // change of quality (until 3.41), so the size only changes just before drawing: see fitCanvas.
+  canvasDue = true;
+}
+
+function fitCanvas() {
+  if (!canvasDue) {
+    return;
+  }
+  canvasDue = false;
   cssW = Math.max(1, window.innerWidth);
   cssH = Math.max(1, window.innerHeight);
   // Device pixels are ignored on purpose (the cap is 1): the tablet's GPU is the limit, not the eye.
@@ -2888,6 +2900,7 @@ function step(now) {
   stepLights(dt);
   stepParticles(dt);
   stepChunks(dt);
+  fitCanvas();
   render(dt);
   stepHud(dt);
   frames++;
@@ -3002,6 +3015,7 @@ function boot() {
   buildChunkShapes();
   initHud();
   sizeCanvas();
+  fitCanvas();
   window.addEventListener('resize', sizeCanvas);
   var t0 = performance.now();
   initGL();

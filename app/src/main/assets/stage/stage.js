@@ -139,7 +139,19 @@ var splashShown = true;                  // true until the scene has been drawn
 var lodBias = 1;                         // 0.5..1, the quality level's say in how far detail reaches
 var frameStats = { draws: 0, tris: 0 };  // the game's render() adds to these
 
+var canvasDue = false;
+
 function sizeCanvas() {
+  // Resizing a canvas wipes it. Done after the picture was drawn, that put a black frame on the glass at every
+  // change of quality (until 3.41), so the size only changes just before drawing: see fitCanvas.
+  canvasDue = true;
+}
+
+function fitCanvas() {
+  if (!canvasDue) {
+    return;
+  }
+  canvasDue = false;
   // Device pixels are ignored on purpose: the tablet is the bottleneck, not the eye.
   var w = Math.max(64, Math.round(Math.max(1, window.innerWidth) * quality.out));
   var h = Math.max(64, Math.round(Math.max(1, window.innerHeight) * quality.out));
@@ -246,6 +258,7 @@ var Stage = (function () {
     var work = performance.now() - t0;
     frameStats.draws = 0;
     frameStats.tris = 0;
+    fitCanvas();
     game.render();
     if (splashShown && ++drawn >= 2) {
       splashShown = false;
@@ -315,6 +328,7 @@ var Stage = (function () {
       }, false);
       glUp();
       loadLevel();
+      fitCanvas();
       window.addEventListener('resize', sizeCanvas);
       perf.at = performance.now() + 60000;
       report('engine', 'chrome=' + (window.__WAKE_CHROME__ || '?') + ' gl=' + R3.info.renderer + ' depth=' + R3.info.depthBits

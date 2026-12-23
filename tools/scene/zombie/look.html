@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+  <!-- The cast on its own, close, turning and moving: node tools/scene/play.mjs $PWD/tools/scene/zombie/look.html feed.json out.png "20,21" -->
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+    <title>WAKE - the cast</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #0a0f18; }
+      #gl { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: block; }
+    </style>
+  </head>
+  <body>
+    <canvas id="gl"></canvas>
+    <script src="../../../app/src/main/assets/coastflight/gl.js"></script>
+    <script src="../../../app/src/main/assets/stage/stage.js"></script>
+    <script src="../../../app/src/main/assets/coastflight/picture.js"></script>
+    <script src="../../../app/src/main/assets/zombie/texbody.js"></script>
+    <script src="../../../app/src/main/assets/zombie/texfolk.js"></script>
+    <script src="../../../app/src/main/assets/zombie/base.js"></script>
+    <script src="../../../app/src/main/assets/zombie/folk.js"></script>
+    <script>
+      'use strict';
+      /* ?who=runner,clerk  &mode=turn|run|stand|face|act  &v=3.8  &light=night|studio  &gap=0.9 */
+      var ask = {};
+      (window.LOOK || location.search.slice(1)).split('&').forEach(function (p) { var q = p.split('='); ask[q[0]] = q[1]; });
+      var who = (ask.who || 'runner').split(',').filter(function (n) { return FOLK_MESH[n]; });
+      var KIND = { runner: 'you', survivor: 'survivor', dasher: 'dasher', brute: 'brute' };
+      var cast = [];
+      var T = 0;
+      Stage.run({
+        level: 'zlook.level',
+        init: function () {
+          Folk.init();
+          if (!cast.length) {
+            who.forEach(function (n, i) {
+              var f = new Figure(n, KIND[n] || 'walker', 7 + i * 3);
+              if (n === 'brute') { f.scale = 1.75; }
+              if (n === 'survivor') { f.tint = [0.55, 0.72, 1.6, 0]; }
+              cast.push(f);
+            });
+          }
+          if (ask.light !== 'night') {
+            night.key = [0.45, 0.62, 0.64]; night.keyCol = [1.5, 1.42, 1.3]; night.sky = [0.42, 0.46, 0.54]; night.gnd = [0.20, 0.18, 0.17];
+            night.fog = [0.09, 0.11, 0.14]; night.fogMoon = [0.09, 0.11, 0.14]; night.air = [0.0, 1, 0];
+          }
+        },
+        feed: function () {},
+        step: function (dt) {
+          T += dt;
+          var v = ask.v ? +ask.v : ask.mode === 'run' ? 3.8 : 0;
+          cast.forEach(function (f, i) {
+            f.v = v;
+            f.s = v * T;
+            f.lat = 0;
+            var c = (T / 2.4) % 1;
+            if (f.kind === 'you') { f.push = c < 0.38 ? Math.min(1, c / 0.08) : Math.exp(-(c - 0.38) * 5); }
+            f.reach = ask.reach ? +ask.reach : v > 0 ? 1 : 0.15;
+            if (ask.mode === 'act') {
+              f.wind = f.kind === 'brute' ? smooth01((T % 5) / 1.5) * (T % 5 < 2.4 ? 1 : 0) : 0;
+              f.charge = f.kind === 'brute' && T % 5 > 2.4 || f.kind === 'dasher' ? 1 : 0;
+              f.wave = f.kind === 'survivor' ? 1 : 0;
+              f.beat = f.kind === 'walker' && i % 2 ? 1 : 0;
+              f.fall = f.kind === 'walker' && !(i % 2) ? 1 : 0;
+              f.back = f.kind === 'you' ? 1 : 0;
+            }
+            f.walk(dt);
+          });
+        },
+        ready: function () { return picsLeft === 0; },
+        render: function () {
+          var W = window.innerWidth, H = window.innerHeight;
+          var face = ask.mode === 'face';
+          var gap = +(ask.gap || (face ? 0.42 : 1.15));
+          var n = cast.length;
+          var span = gap * n;
+          var high = face ? 0.50 : +(ask.high || 2.1);
+          var need = Math.max(high, span * H / W);
+          var D = need * 4;
+          var tanV = need / 2 / D;
+          Picture.beginWorld();
+          gl.clearColor(0.13, 0.16, 0.20, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+          gl.enable(gl.DEPTH_TEST);
+          var fwd = [0, 0, 1];
+          R3.viewProj(cam.vp, Math.atan(tanV) * 2, W / H, 0.5, 80, fwd, [0, 1, 0]);
+          cam.ground = 0; cam.y = high / 2;
+          Folk.begin(cam.vp);
+          cast.forEach(function (f, i) {
+            var a = ask.turn !== undefined ? +ask.turn : (T * 0.5) % (Math.PI * 2);
+            f.yaw = a - roadTurn(f.s);
+            f.pose(roadX(f.s) + f.lat, 0, 0);
+            var x = -((i + 0.5) * gap - span / 2);
+            var y = roadY(f.s) + (face ? f.mesh.face[1] * f.scale : high * 0.48);
+            for (var k = 0; k < 14; k++) {
+              f.bones[k * 12 + 3] += x;
+              f.bones[k * 12 + 7] -= y;
+              f.bones[k * 12 + 11] += f.s + D;
+            }
+            Folk.draw(f);
+          });
+          Picture.endWorld();
+        }
+      });
+    </script>
+  </body>
+</html>

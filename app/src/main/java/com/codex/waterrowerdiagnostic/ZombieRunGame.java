@@ -667,6 +667,7 @@ final class ZombieRunGame extends GameView {
             batY[i] = 0.12f + r.nextFloat() * 0.3f;
             batSpeed[i] = 0.03f + r.nextFloat() * 0.05f;
         }
+        startView();
     }
 
     private void pickSurvivor() {
@@ -909,6 +910,9 @@ final class ZombieRunGame extends GameView {
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
+        if (e.getAction() == MotionEvent.ACTION_DOWN && page.covers()) {
+            page.hudNow();
+        }
         if (e.getAction() == MotionEvent.ACTION_DOWN) {
             float x = e.getX();
             float y = e.getY();
@@ -997,6 +1001,24 @@ final class ZombieRunGame extends GameView {
             s *= 0.55;
         }
         return Math.max(0.35, s);
+    }
+
+    /** Seconds between surges before the wave shortens them, and between strikes of lightning in one. */
+    private double surgeWait() {
+        return 45 + Math.random() * 30;
+    }
+
+    private double strikeWait() {
+        return 2.5 + Math.random() * 3;
+    }
+
+    /** A survivor calls out once you are close enough to see them. In metres since 3.40: it was in screen pixels. */
+    private void cryForHelp() {
+        double ahead = survivorAt - runMeters();
+        if (phase == Phase.RUNNING && ahead > 1.3 && ahead < 32
+                && bubbleUntil < sessionSeconds && sessionSeconds >= nextBubbleAt - 1.5) {
+            say(LINES_HELP, WHO_WAITING);
+        }
     }
 
     /** Your speed as the chase sees it: the wound costs you ground against the horde's own pace. */
@@ -1361,6 +1383,24 @@ final class ZombieRunGame extends GameView {
         if (w == 0 || h == 0) {
             return;
         }
+        stepRules(dt);
+        if (page.covers()) {
+            stepView(dt);
+            page.hudEvery(hudPace());
+            page.step();
+            if (page.feedDue()) {
+                page.feed(state());
+            }
+            return;
+        }
+        drawFlat(c, dt, w, h);
+    }
+
+    /**
+     * One frame of the chase itself: the first half of what {@code render} was before 3.40, in the
+     * same order. It draws nothing, so the run is the same whichever picture is up.
+     */
+    private void stepRules(float dt) {
         float speed = boat.value();
 
         // Wounded, you run slower against the horde than the boat says. This is the speed the chase
@@ -1375,7 +1415,7 @@ final class ZombieRunGame extends GameView {
             creep = (sessionSeconds - runStartSeconds) / 60.0 * 0.005;
             if (!surging() && !safe() && sessionSeconds >= nextSurgeAt) {
                 surgeUntil = sessionSeconds + 10;
-                nextSurgeAt = sessionSeconds + (45 + Math.random() * 30) * spawnScale();
+                nextSurgeAt = sessionSeconds + surgeWait() * spawnScale();
             }
             if (!finalChase && runMeters() >= nextSafeHouse) {
                 reachSafeHouse();
@@ -1474,20 +1514,6 @@ final class ZombieRunGame extends GameView {
                 grabbedSeconds = 0;
             }
         }
-        // A district falling gets its own moment: confetti off the top of the screen for a second
-        // and a half, over the map that has just lit another node.
-        double sinceClear = sessionSeconds - clearedAt;
-        if ((sinceClear >= 0 && sinceClear < 1.5) || sessionSeconds - waveFxAt < 0.6) {
-            // Rate-limited rather than per-frame: the pool holds 240 and the flare needs its share.
-            confettiAccum += dt * 40f;
-            while (confettiAccum >= 1f) {
-                confettiAccum -= 1f;
-                int k = (int) (Math.random() * 3);
-                confetti.spawn((float) Math.random() * w, -dp(10f), (float) (Math.random() - 0.5) * dp(60f),
-                        dp(60f) + (float) Math.random() * dp(90f), 1.6f, dp(3f),
-                        k == 0 ? 0xFF35D0BA : k == 1 ? 0xFFFFD27A : 0xFF8FB4FF, true);
-            }
-        }
         if (mapShown && mapAutoHideAt > 0 && sessionSeconds > mapAutoHideAt) {
             mapShown = false;
             mapAutoHideAt = 0;
@@ -1497,7 +1523,7 @@ final class ZombieRunGame extends GameView {
         chatter(threat);
         if (surgeStarting || (surging() && sessionSeconds > nextLightning)) {
             lightningAt = sessionSeconds;
-            nextLightning = sessionSeconds + 2.5 + Math.random() * 3;
+            nextLightning = sessionSeconds + strikeWait();
             shake.kick(dp(6f));
         }
         if (phase == Phase.RUNNING) {
@@ -1515,6 +1541,34 @@ final class ZombieRunGame extends GameView {
             shake.kick(dp(1.5f));
         }
         shake.step(dt);
+        boolean closing = phase == Phase.RUNNING
+                && (threat < 28 || bruteState == 1 || bruteState == 2 || runnerDashing());
+        lookBack += ((closing ? 1f : 0f) - lookBack) * Math.min(1f, dt * 3f);
+        cryForHelp();
+    }
+
+    /**
+     * The flat picture of 3.19-3.39, for when the page cannot draw: an old WebView, a lost context, a
+     * tablet too slow for it. Everything on it follows the same numbers as the page does.
+     */
+    private void drawFlat(Canvas c, float dt, float w, float h) {
+        float speed = boat.value();
+        double threat = threat();
+        float danger = (float) Math.max(0, 1 - threat / 30.0);
+        // A district falling gets its own moment: confetti off the top of the screen for a second
+        // and a half, over the map that has just lit another node.
+        double sinceClear = sessionSeconds - clearedAt;
+        if ((sinceClear >= 0 && sinceClear < 1.5) || sessionSeconds - waveFxAt < 0.6) {
+            // Rate-limited rather than per-frame: the pool holds 240 and the flare needs its share.
+            confettiAccum += dt * 40f;
+            while (confettiAccum >= 1f) {
+                confettiAccum -= 1f;
+                int k = (int) (Math.random() * 3);
+                confetti.spawn((float) Math.random() * w, -dp(10f), (float) (Math.random() - 0.5) * dp(60f),
+                        dp(60f) + (float) Math.random() * dp(90f), 1.6f, dp(3f),
+                        k == 0 ? 0xFF35D0BA : k == 1 ? 0xFFFFD27A : 0xFF8FB4FF, true);
+            }
+        }
         // 3.26.0 hit-stop: on the big hits the picture holds for a few frames. The chase above has
         // already been settled on the real dt, so this freezes only what is drawn, never the game.
         float vdt = Math.min(dt, 0.05f);
@@ -1525,9 +1579,6 @@ final class ZombieRunGame extends GameView {
         dust.step(vdt, dp(60f));
         sparks.step(vdt, dp(90f));
         confetti.step(dt, dp(90f));
-        boolean closing = phase == Phase.RUNNING
-                && (threat < 28 || bruteState == 1 || bruteState == 2 || runnerDashing());
-        lookBack += ((closing ? 1f : 0f) - lookBack) * Math.min(1f, dt * 3f);
 
         // Sky reddens as they close in. Quantised so the gradient is rebuilt a handful of times, not every frame.
         float dq = Math.round(danger * 12f) / 12f;
@@ -2874,9 +2925,6 @@ final class ZombieRunGame extends GameView {
         boolean clear = threat >= RESCUE_CLEAR;
         label(c, NAMES[survivorName] + (clear ? " - COMING!" : " - TOO CLOSE, HIDING?"), sx,
                 roof - 50f * FIGURE_SCALE * 0.9f * dp(1f), 10f, clear ? 0xFF8FB4FF : WARN, Paint.Align.CENTER);
-        if (bubbleUntil < sessionSeconds && sessionSeconds >= nextBubbleAt - 1.5) {
-            say(LINES_HELP, WHO_WAITING);
-        }
         if (bubbleWho == WHO_WAITING) {
             spkX = sx;
             spkY = roof - 58f * FIGURE_SCALE * 0.9f * dp(1f);
@@ -3933,17 +3981,7 @@ final class ZombieRunGame extends GameView {
         }
         dispGap += (g - dispGap) * (1f - (float) Math.exp(-7f * vdt));
         float th = (float) threat;
-        if (dt > 0f) {
-            if (haveLastThreat) {
-                float r = Math.max(-6f, Math.min(6f, (th - lastThreat) / dt));
-                threatRate += (r - threatRate) * (1f - (float) Math.exp(-dt / 0.6f));
-            }
-            lastThreat = th;
-            haveLastThreat = true;
-        }
-        if (phase != Phase.RUNNING) {
-            threatRate *= 0.9f;
-        }
+        stepTrend(dt, th);
         float close = clamp01(1f - th / 45f);
         close = close * close * (3f - 2f * close);
         float zt = 1.16f + 0.30f * close;
@@ -3969,6 +4007,21 @@ final class ZombieRunGame extends GameView {
         rollV += (-140f * roll - 15f * rollV) * vdt;
         roll += rollV * vdt;
         roll = Math.max(-4f, Math.min(4f, roll));
+    }
+
+    /** Which way the gap is going, smoothed: the arrow beside the figure and the chevrons read it. */
+    private void stepTrend(float dt, float th) {
+        if (dt > 0f) {
+            if (haveLastThreat) {
+                float r = Math.max(-6f, Math.min(6f, (th - lastThreat) / dt));
+                threatRate += (r - threatRate) * (1f - (float) Math.exp(-dt / 0.6f));
+            }
+            lastThreat = th;
+            haveLastThreat = true;
+        }
+        if (phase != Phase.RUNNING) {
+            threatRate *= 0.9f;
+        }
     }
 
     /** Watches the brute's state for the moments the animation needs: wind-up start, launch, impact. */
@@ -5003,5 +5056,970 @@ final class ZombieRunGame extends GameView {
     private void stat(Canvas c, float x, float y, String value, String caption) {
         bold(c, value, x, y - dp(12f), 16f, TEXT, Paint.Align.CENTER);
         label(c, caption, x, y + dp(2f), 8.5f, FAINT, Paint.Align.CENTER);
+    }
+
+    /* ---------- 3.40: the street in real 3D, a page under the panels ---------- */
+
+    /**
+     * The picture. The page draws the street, you, the horde and everything on the road from what
+     * {@link #state} and the events say; every rule, tap, record and panel stays here, and
+     * {@link #drawFlat} takes over whenever the page cannot draw.
+     */
+    private final ScenePage page = new ScenePage(getContext(), "zombie", "ZOMBIE RUN", "zombie/zombie.html", this,
+            this::drawPanels);
+    private final StringBuilder feed = new StringBuilder(900);
+    /** Runs since the game was made: a new number tells the page to start over. */
+    private int runNo;
+    /** Where the run ended: rowing on after being caught moves the boat, not the runner. */
+    private double heldMeters;
+    /** How fast the gap is changing, m/s, so the page can carry the horde smoothly between messages. */
+    private float gapRate;
+    private double lastGap;
+
+    /*
+     * The lens. It lives here because the speech bubbles do: the page draws with these same numbers
+     * and the same few lines of geometry (zombie.js, lens()), so a bubble sits over the head it
+     * belongs to. In front of you looking back down the road, or (swing 1) over your shoulder.
+     */
+    private float swing;
+    private float swingRate;
+    private float lensPull;
+    private float lensD = 7.4f;
+    private float lensH = 1.4f;
+    private float lensR = 0.56f;
+    private float lensA = -0.3f;
+    private float lensX = -0.4f;
+    private float lensLook = 40f;
+    /** Back and tilted up, for somebody on the roof of a car: 0..1. */
+    private float lensUp;
+    private double swungAt = -10;
+    /** Looking ahead, or on the way round to it. */
+    private boolean turned;
+    /* What lens() works out: the eye, the way it looks, and half the picture's width and height at 1 m. */
+    private double eyeAX;
+    private double eyeAY;
+    private double eyeAZ;
+    private double lookYaw;
+    private double lookPitch;
+    private double tanH;
+    private double tanV;
+    private float seenX;
+    private float seenY;
+    /* Where each of them runs: metres to the right of the crown of the road, and back from the front of the
+       pack. The same figures as folk.js, PACK_LAT and PACK_BACK. The first six are the ones who talk. */
+    private static final float[] LAT = {-0.5f, 1.35f, -2.2f, 2.9f, -3.5f, 0.5f};
+    private static final float[] BACK = {0f, 0.5f, 0.7f, 1.3f, 1.6f, 1.9f};
+    private static final float[] GROUP_LAT = {0.75f, 1.65f, -0.7f, 1.35f};
+    /* Seen from behind they run beside you instead, out of the lens's way. */
+    private static final float[] GROUP_ABREAST = {0.7f, -0.5f, 0.2f, 1.1f};
+    private static final float[] GROUP_WIDE = {-1.3f, 1.5f, -2.3f, 2.5f};
+
+    static double roadX(double s) {
+        return 5.5 * Math.sin(s / 71 + 0.6) + 1.3 * Math.sin(s / 31 + 2.1);
+    }
+
+    static double roadY(double s) {
+        return 0.8 * Math.sin(s / 43 + 0.9);
+    }
+
+    /** Your own line down the road, right of the crown and never quite straight. */
+    private static double yourLat(double s) {
+        return 0.55 + 0.4 * Math.sin(s / 23);
+    }
+
+    private double shownMeters() {
+        return phase == Phase.CAUGHT ? heldMeters : runMeters();
+    }
+
+    /** One frame of the lens, and the moments the page has to hear about. Only while the page is up. */
+    private void stepView(float dt) {
+        float speed = boat.value();
+        double threat = threat();
+        stepDrive(dt, speed);
+        stepTrend(dt, (float) threat);
+        trackBrute();
+        tellPage();
+        if (phase != Phase.CAUGHT) {
+            heldMeters = runMeters();
+        }
+        if (dt > 0f) {
+            float r = (float) ((gap - lastGap) / dt);
+            gapRate += (Math.max(-20f, Math.min(20f, r)) - gapRate) * ease(dt, 0.12f);
+        }
+        lastGap = gap;
+
+        // Round to whatever is ahead, but only with the threat well back, and never flicking to and fro.
+        double run = runMeters();
+        double ahead = lookAhead(run);
+        boolean now = turned;
+        double clear = now ? 15 : 22;
+        if (bruteState == 1 || bruteState == 2 || runnerDashing()) {
+            clear += 14;
+        }
+        boolean want = ahead > 0 && phase == Phase.RUNNING && threat > clear && grabbedSeconds <= 0;
+        if (want != now && sessionSeconds - swungAt < 2.2) {
+            want = now && threat > 9;
+        }
+        if (want != now) {
+            swungAt = sessionSeconds;
+            turned = want;
+        }
+        swingRate = want ? (swing < 1f ? 1 / 1.9f : 0f) : swing > 0f ? -1 / 1.7f : 0f;
+        swing = clamp01(swing + swingRate * dt);
+        if (ahead > 0) {
+            lensLook += ((float) Math.max(9, ahead) - lensLook) * ease(dt, swing < 0.05f ? 0.02f : 0.9f);
+        }
+
+        double roof = survivorAt - run;
+        lensUp += ((turned && roof > 0 && roof < 21 ? 1f : 0f) - lensUp) * ease(dt, 0.8f);
+
+        // A dolly zoom. You stay the size you are; the further back they are, the further off and longer the
+        // lens, so that they stand large behind you. As they close it comes in low and opens out.
+        float near = clamp01((45f - (float) threat) / 41f);
+        near = near * near * (3f - 2f * near);
+        float away = Math.max(0f, Math.min(130f, (float) threat));
+        float d = 21f - 15.5f * (float) Math.exp(-away / 36f) + Math.max(0f, away - 60f) * 0.13f;
+        float hi = 1.95f - 0.85f * near;
+        float size = 0.51f + 0.09f * near;
+        float a = -0.27f - 0.05f * (float) Math.sin(sessionSeconds * 0.13);
+        float x = -0.46f;
+        if (phase == Phase.READY) {
+            d = 7.4f;
+            hi = 1.45f;
+            size = 0.55f;
+            a = -0.34f - 0.09f * (float) Math.sin(sessionSeconds * 0.16);
+        } else if (phase == Phase.CAUGHT) {
+            d = 6.6f;
+            hi = 2.3f;
+            size = 0.42f;
+            x = -0.12f;
+            a = -0.2f - 0.35f * (float) Math.sin((sessionSeconds - caughtAt) * 0.12);
+        } else if (wallHolding && gap > 24) {
+            // A longer lens from further off: they come up large at the wall while you stay the size you were.
+            d = (float) Math.max(d, Math.min(21, gap * 0.36));
+            hi = 2.3f;
+        } else if (safe() && !havenIsEvac && run - havenWorld > 6) {
+            d = (float) Math.max(8.6, Math.min(17, (run - havenWorld) * 0.42));
+            hi = 2.1f;
+        } else if (grabbedSeconds > 0) {
+            d = 6.6f;
+            hi = 1.0f;
+            size = 0.60f;
+        }
+        // The pull: you surge at the lens and they do not. It gives a little so that they stay the size they were.
+        size *= 1f - 0.035f * drive;
+        float pull = phase == Phase.RUNNING ? (float) smoothK(drive) : 0f;
+        lensPull += (pull - lensPull) * ease(dt, pull > lensPull ? 0.12f : 0.42f);
+        lensD += (d - lensD) * ease(dt, 1.1f);
+        lensH += (hi - lensH) * ease(dt, 1.0f);
+        lensR += (size - lensR) * ease(dt, 0.16f);
+        lensA += (a - lensA) * ease(dt, 0.9f);
+        lensX += (x - lensX) * ease(dt, 0.9f);
+    }
+
+    private static float ease(float dt, float tau) {
+        return 1f - (float) Math.exp(-dt / tau);
+    }
+
+    /** Metres to the next thing worth turning round for, or 0. */
+    private double lookAhead(double run) {
+        if (dropActive && dropAt - run > 1.5) {
+            return dropAt - run;
+        }
+        if (finalChase && evacAt - run > 1 && evacAt - run < 80) {
+            return evacAt - run;
+        }
+        if (!finalChase && nextSafeHouse - run > 1.5 && nextSafeHouse - run < 42 && !safe()) {
+            return nextSafeHouse - run;
+        }
+        if (survivorAt - run > 1 && survivorAt - run < 27) {
+            return survivorAt - run;
+        }
+        return 0;
+    }
+
+    /* The edges the page is told about. */
+    private double toldFlare = -10;
+    private double toldStrike = -10;
+    private double toldPlank = -10;
+    private double toldHard = -10;
+    private double toldHit = -10;
+    private double toldWound = -10;
+    private double toldClear = -10;
+    private double toldMiss = -10;
+    private int toldGroup;
+    private int toldWaves;
+    private boolean toldDrop;
+    private boolean toldWall;
+    private boolean toldCaught;
+    /** Where the last survivor stood, and when they jumped down: their first words go with them. */
+    private double carAt;
+    private double joinedAt = -10;
+
+    /** Things that happen, as they happen. State the page can see for itself is in {@link #state}. */
+    private void tellPage() {
+        if (catchPending) {
+            catchPending = false;
+            page.event("push");
+        }
+        if (flareFiredAt != toldFlare) {
+            toldFlare = flareFiredAt;
+            if (flareFiredAt > 0) {
+                page.event("flare");
+            }
+        }
+        if (lightningAt != toldStrike) {
+            toldStrike = lightningAt;
+            if (lightningAt > 0) {
+                page.event("strike", (lightningAt * 37) % 1.0);
+            }
+        }
+        if (hammerAt != toldPlank) {
+            toldPlank = hammerAt;
+            if (hammerAt > 0) {
+                page.event("plank", barricadePlanks);
+            }
+        }
+        if (hardStrokeAt != toldHard) {
+            toldHard = hardStrokeAt;
+            if (hardStrokeAt > 0) {
+                page.event("hard");
+            }
+        }
+        if (barricadeHitAt != toldHit) {
+            toldHit = barricadeHitAt;
+            if (barricadeHitAt > 0) {
+                page.event("thump");
+            }
+        }
+        if (woundedAt != toldWound) {
+            toldWound = woundedAt;
+            if (woundedAt > 0) {
+                page.event("bite");
+            }
+        }
+        if (clearedAt != toldClear) {
+            toldClear = clearedAt;
+            if (clearedAt > 0) {
+                page.event("clear");
+            }
+        }
+        if (survivorAt > 0 && Math.abs(survivorAt - shownMeters()) < 40) {
+            carAt = survivorAt;
+        }
+        if (groupCount > toldGroup) {
+            joinedAt = sessionSeconds;
+            page.event("join", groupCount - 1);
+        } else if (groupCount < toldGroup) {
+            page.event(lostFxPending ? "lost" : "home", toldGroup - 1);
+        }
+        toldGroup = groupCount;
+        if (wavesCleared > toldWaves) {
+            page.event("wave", wavesCleared);
+        }
+        toldWaves = wavesCleared;
+        if (toldDrop && !dropActive) {
+            boolean missed = dropGoneAt != toldMiss && dropGoneAt > 0;
+            page.event(missed ? "miss" : "got", dropAt, dropLoot);
+        }
+        toldMiss = dropGoneAt;
+        toldDrop = dropActive;
+        if (toldWall && !wallHolding && barricadeHp <= 0) {
+            page.event("down", barricadeWorld);
+        }
+        toldWall = wallHolding;
+        if (phase == Phase.CAUGHT && !toldCaught) {
+            caughtAt = sessionSeconds;
+            page.event("caught");
+        }
+        toldCaught = phase == Phase.CAUGHT;
+        // The flat picture's own sparks for the same moments: not to go off late if it takes over.
+        lostFxPending = false;
+        woundFxPending = false;
+        flareAimPending = false;
+        bruteLaunchPending = false;
+        bruteImpactPending = false;
+        prevHardAt = hardStrokeAt;
+        prevGroup = groupCount;
+        prevWaves = wavesCleared;
+        prevDropActive = dropActive;
+        prevWallHolding = wallHolding;
+    }
+
+    private void put(double v, int decimals) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            feed.append('0');
+            return;
+        }
+        long unit = 1;
+        for (int i = 0; i < decimals; i++) {
+            unit *= 10;
+        }
+        long n = Math.round(Math.abs(v) * unit);
+        if (v < 0 && n != 0) {
+            feed.append('-');
+        }
+        feed.append(n / unit);
+        if (decimals > 0 && n % unit != 0) {
+            feed.append('.');
+            long rest = n % unit;
+            for (long u = unit / 10; u > rest; u /= 10) {
+                feed.append('0');
+            }
+            feed.append(rest);
+        }
+    }
+
+    private void put(String name, double v, int decimals) {
+        feed.append(feed.length() > 1 ? ",\"" : "\"").append(name).append("\":");
+        put(v, decimals);
+    }
+
+    private void item(double v, int decimals) {
+        char last = feed.charAt(feed.length() - 1);
+        if (last != '[') {
+            feed.append(',');
+        }
+        put(v, decimals);
+    }
+
+    private int shirtIndex(int colour) {
+        for (int i = 0; i < SHIRTS.length; i++) {
+            if (SHIRTS[i] == colour) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    /** What the page needs, about 20 times a second. Distances are metres of this run. */
+    private CharSequence state() {
+        boolean running = phase == Phase.RUNNING;
+        feed.setLength(0);
+        feed.append('{');
+        put("n", runNo, 0);
+        put("s", phase == Phase.READY ? 0 : running ? 1 : 2, 0);
+        put("x", shownMeters(), 3);
+        put("v", running ? boat.value() : 0f, 3);
+        put("g", gap, 3);
+        put("gv", running ? gapRate : 0f, 2);
+        put("h", phase == Phase.CAUGHT ? 0f : hordeSpeed(), 2);
+        put("t", threat(), 2);
+        put("dc", districtsCleared, 0);
+        put("ds", districtStart, 2);
+        put("nh", finalChase ? -1 : nextSafeHouse, 1);
+        put("hv", havenWorld, 1);
+        put("ev", finalChase ? evacAt : havenIsEvac && safe() ? havenWorld : -1, 1);
+        put("sf", Math.max(0, safeUntil - sessionSeconds), 1);
+        put("pl", safe() ? barricadePlanks : 0, 0);
+        put("bw", barricadeHp > 0 ? barricadeWorld : -1, 1);
+        put("hp", barricadeHp, 2);
+        put("wh", wallHolding ? 1 : 0, 0);
+        put("lm", limp, 2);
+        put("gb", grabbedSeconds, 1);
+        put("nt", night ? 1 : 0, 0);
+        put("lb", lookBack, 2);
+        put("su", surging() && running ? 1 : 0, 0);
+        put("st", stunned() && running ? 1 : 0, 0);
+        put("p", strokePhase(), 3);
+        put("k", drive, 3);
+        put("fl", flares, 0);
+        feed.append(",\"b\":[");
+        item(bruteState, 0);
+        item(bruteLead, 2);
+        item(windK(), 2);
+        feed.append("],\"r\":[");
+        for (int i = 0; i < RUNNER_SLOTS; i++) {
+            item(runState[i], 0);
+            item(runState[i] == 0 ? 0 : runLead[i], 2);
+        }
+        feed.append("],\"sv\":[");
+        item(survivorAt, 1);
+        item(shirtIndex(survivorShirt), 0);
+        item(survivorName, 0);
+        feed.append("],\"gr\":[");
+        for (int i = 0; i < groupCount; i++) {
+            item(shirtIndex(groupShirt[i]) * 10 + groupName[i], 0);
+        }
+        feed.append("],\"dr\":[");
+        item(dropActive ? 1 : 0, 0);
+        item(dropAt, 2);
+        item(Math.max(0, dropDeadline - sessionSeconds), 2);
+        item(dropLoot, 0);
+        feed.append("],\"q\":[");
+        item(swing, 4);
+        item(swingRate, 3);
+        item(lensD, 3);
+        item(lensH, 3);
+        item(lensR, 4);
+        item(lensA, 4);
+        item(lensX, 3);
+        item(lensLook, 2);
+        item(lensUp, 3);
+        feed.append("]}");
+        return feed;
+    }
+
+    /* ---------- the lens, and where things fall on the screen ---------- */
+
+    /** A new run: the lens back in front, nothing left to tell the page from the last one. */
+    private void startView() {
+        runNo++;
+        heldMeters = 0;
+        gapRate = 0f;
+        lastGap = gap;
+        swing = 0f;
+        swingRate = 0f;
+        swungAt = -10;
+        turned = false;
+        toldFlare = toldStrike = toldPlank = toldHard = toldHit = toldWound = toldClear = toldMiss = -10;
+        toldGroup = toldWaves = 0;
+        joinedAt = -10;
+        toldDrop = toldWall = toldCaught = false;
+        openPage();
+    }
+
+    private static double smoothK(double t) {
+        double v = Math.max(0, Math.min(1, t));
+        return v * v * (3 - 2 * v);
+    }
+
+    /** Sets the eye from the numbers above. The same lines, in the same order, as lens() in zombie.js. */
+    private void lens(double w, double h) {
+        double s = shownMeters();
+        double lat = yourLat(s);
+        double rx = roadX(s) + lat;
+        double ry = roadY(s);
+        double gb = Math.max(4, Math.min(60, gap));
+        double hf = Math.atan2(rx - roadX(s - gb), gb);
+        double ht = Math.atan2(roadX(s + lensLook) - rx, lensLook);
+        double e = smoothK(swing);
+        double a = lensA * Math.min(1, 9.6 / lensD);
+        double bump = Math.sin(Math.PI * e);
+        double th = hf + a + (ht - Math.PI - 0.17 - hf - a) * e;
+        double lift = e * lensUp;
+        double d = (lensD + (6.0 + 1.5 * lift - lensD) * e) * (1 - 0.34 * bump);
+        double push = (0.10 + 0.07 * smoothK((lensD - 9) / 7)) * d * lensPull * (1.7 * e - 1);
+        d += push;
+        double hi = lensH + (2.2 - lensH) * e + 0.7 * bump;
+        double rs = (lensR + (0.50 - 0.12 * lift - lensR) * e) * (1 - 0.24 * bump);
+        double xr = lensX + (-0.40 - lensX) * e;
+        eyeAX = rx + d * Math.sin(th);
+        eyeAY = ry + hi;
+        eyeAZ = -s - d * Math.cos(th);
+        // Over the road and nowhere else: clear of the cars on the left and the wreck on the right.
+        double off = eyeAX - roadX(-eyeAZ);
+        eyeAX += past(-3.0 - off) - past(off - 1.9);
+        d = Math.hypot(eyeAX - rx, eyeAZ + s);
+        th = Math.atan2(eyeAX - rx, -eyeAZ - s);
+        tanV = 0.9 / (rs * (d - push));
+        tanH = tanV * w / h;
+        lookYaw = th + Math.PI - Math.atan(xr * tanH);
+        lookPitch = Math.atan2(0.92 - hi, d) + Math.atan((0.30 + 0.12 * lift) * tanV)
+                + 0.5 * (roadY(s - gb) - ry) / (d + gb) * (1 - e);
+    }
+
+    /** How far v is past nothing, rounded off over half a metre each way. */
+    private static double past(double v) {
+        return v <= -0.5 ? 0 : v >= 0.5 ? v : (v + 0.5) * (v + 0.5) / 2;
+    }
+
+    /** Where a point on the road falls on the screen; false if it is behind the lens. Sets seenX, seenY. */
+    private boolean see(double s, double lat, double up, float w, float h) {
+        double dx = roadX(s) + lat - eyeAX;
+        double dy = roadY(s) + up - eyeAY;
+        double dz = -s - eyeAZ;
+        double sy = Math.sin(lookYaw);
+        double cy = Math.cos(lookYaw);
+        double sp = Math.sin(lookPitch);
+        double cp = Math.cos(lookPitch);
+        double flat = dx * sy - dz * cy;
+        double depth = flat * cp + dy * sp;
+        if (depth < 0.5) {
+            return false;
+        }
+        seenX = (float) (w * (0.5 + 0.5 * (dx * cy + dz * sy) / (depth * tanH)));
+        seenY = (float) (h * (0.5 - 0.5 * (dy * cp - flat * sp) / (depth * tanV)));
+        return true;
+    }
+
+    /** How far the pack closes round you as it reaches you: the page draws them so, see folk.js. */
+    private double closeIn(double lat, double you, double back) {
+        double k = smoothK((3.2 - (gap + back)) / 2.6);
+        return lat + (you + (lat < you ? -0.75 : 0.75) - lat) * k * 0.6;
+    }
+
+    /** Finds the head of whoever is speaking. False when they are behind the lens. */
+    private boolean findSpeaker(float w, float h) {
+        double s = shownMeters();
+        double you = yourLat(s);
+        int who = bubbleWho;
+        // "Supplies! GO!" belongs to whoever runs with you: with nobody there, it is yours.
+        if (who == WHO_YOU || (who == WHO_GROUP && groupCount == 0 && dropActive)) {
+            return see(s, you, 1.95, w, h);
+        }
+        if (who == WHO_WAITING) {
+            return see(survivorAt, 3.5, 3.35, w, h);
+        }
+        if (who >= WHO_GROUP) {
+            int i = Math.min(MAX_GROUP - 1, who - WHO_GROUP);
+            double e = smoothK(swing);
+            double at = s - (i + 1) * SURV_SPACING * (1 - e) - GROUP_ABREAST[i] * e;
+            double lat = you + GROUP_LAT[i] + (GROUP_WIDE[i] - GROUP_LAT[i]) * e;
+            double k = i == groupCount - 1 ? smoothK((sessionSeconds - joinedAt) / 1.1) : 1;
+            return see(carAt + (at - carAt) * k, 3.5 + (lat - 3.5) * k, 1.9 + 1.4 * (1 - k), w, h);
+        }
+        if (who >= WHO_RUNNER) {
+            int i = Math.min(RUNNER_SLOTS - 1, who - WHO_RUNNER);
+            double back = Math.max(0, gap - runLead[i]);
+            double k = smoothK((14 - back) / 13);
+            return see(s - back, (i == 0 ? -1.5 : 2.3) * (1 - k) + (you + (i == 0 ? -0.8 : 0.8)) * k, 1.95, w, h);
+        }
+        if (who == WHO_BRUTE) {
+            double back = Math.max(0, gap - bruteLead) + 2.4 * (1 - Math.min(1, bruteLead / 2.4));
+            double k = smoothK((14 - back) / 13);
+            return see(s - back, -1.1 * (1 - k) + (you - 1.6) * k, 3.45 - 0.95 * k, w, h);
+        }
+        int i = Math.max(0, Math.min(LAT.length - 1, who));
+        return see(s - gap - BACK[i], closeIn(LAT[i], you, BACK[i]), 1.98, w, h);
+    }
+
+    /* ---------- the panels over the page ---------- */
+
+    /** The least size anything on the page's panels is written in. */
+    private static final float SMALL = 14f;
+    private static final float[] SHUFFLE_SPOTS = {322f, 10f, 372f, 270f};
+
+    /** False until the 3D street is finished: the game then draws itself exactly as it always has. */
+    private static final boolean PAGE_FINISHED = true;
+
+    private void openPage() {
+        if (PAGE_FINISHED) {
+            page.open();
+        }
+    }
+
+    @Override
+    android.view.View pageView() {
+        return PAGE_FINISHED ? page : null;
+    }
+
+    @Override
+    protected boolean coveredByPage() {
+        return page.covers();
+    }
+
+    @Override
+    protected void onResume() {
+        openPage();
+    }
+
+    @Override
+    protected void onStop() {
+        page.close();
+    }
+
+    /** Either side of the panel along the top. */
+    @Override
+    float[] shuffleSpots() {
+        return page.covers() ? SHUFFLE_SPOTS : null;
+    }
+
+    private void plate(Canvas c, float l, float t, float r, float b) {
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xE60D131D);
+        c.drawRoundRect(l, t, r, b, dp(9f), dp(9f), paint);
+    }
+
+    private float textWide(String text, float size) {
+        textPaint.setTextSize(dp(textDp(size)));
+        return textPaint.measureText(text);
+    }
+
+    /**
+     * How often the panels need drawing. Every time is one more composite of the page beneath, so the
+     * quick rate is only for the moments something on them is really moving.
+     */
+    private long hudPace() {
+        if (phase == Phase.CAUGHT) {
+            return sessionSeconds - caughtAt < 0.7 ? 40 : 500;
+        }
+        if (sessionSeconds < popupUntil || (bubbleUntil > sessionSeconds && !bubble.isEmpty())
+                || sessionSeconds - hardStrokeAt < 0.5) {
+            return 50;
+        }
+        if (mapShown || grabbedSeconds > 0) {
+            return 80;
+        }
+        return threat() < 15 ? 100 : 200;
+    }
+
+    private void drawPanels(Canvas c, float dt) {
+        float w = getWidth();
+        float h = getHeight();
+        if (w == 0 || h == 0) {
+            return;
+        }
+        ensureScene(w, h);
+        double threat = threat();
+        // What they say, first: a panel may cover a bubble, never the other way round.
+        if (bubbleUntil > sessionSeconds && !bubble.isEmpty() && phase != Phase.CAUGHT) {
+            lens(w, h);
+            if (findSpeaker(w, h)) {
+                boolean under = sessionSeconds < popupUntil         // room for the words popped up in the middle
+                        && Math.abs(seenX - w / 2f) < (textWide(popup, 22f) + textWide(bubble, 15f)) / 2f + dp(44f);
+                drawBubble(c, Math.max(dp(60f), Math.min(w - dp(60f), seenX)),
+                        Math.max(dp(under ? 306f : 250f), Math.min(h * 0.80f, seenY)), w);
+            } else if (bubbleWho != WHO_WAITING) {
+                // They are behind the lens: it comes from off the bottom of the picture.
+                drawBubble(c, w * 0.70f, h - dp(26f), w);
+            }
+        }
+        drawGapPanel(c, w, threat);
+        drawFootPanel(c, h);
+        drawNightKey(c);
+        drawMapKey(c);
+        drawFlareKey(c, w, h);
+        if (sessionSeconds < popupUntil) {
+            float age = (float) (2.0 - (popupUntil - sessionSeconds));
+            float k = Math.max(0f, 1f - age / 0.22f);
+            float pop = 1f + 0.45f * k * k;
+            float half = textWide(popup, 22f) / 2f + dp(20f);
+            float y = dp(222f);
+            c.save();
+            c.scale(pop, pop, w / 2f, y - dp(9f));
+            plate(c, w / 2f - half, y - dp(34f), w / 2f + half, y + dp(14f));
+            bold(c, popup, w / 2f, y, 22f, popupColour, Paint.Align.CENTER);
+            c.restore();
+        }
+        if (mapShown) {
+            drawDistrictPanel(c, w, h);
+        }
+    }
+
+    /** The gap, large, with everything that explains it: who is closing, and what the road holds next. */
+    private void drawGapPanel(Canvas c, float w, double threat) {
+        float half = dp(330f);
+        float l = w / 2f - half;
+        float r = w / 2f + half;
+        boolean run = phase == Phase.RUNNING;
+        boolean hurt = limp > 0 && run;
+        plate(c, l, dp(6f), r, dp(run ? hurt ? 184f : 160f : 116f));
+        if (!run) {
+            boolean dead = phase == Phase.CAUGHT;
+            bold(c, dead ? "EATEN" : "THEY'RE " + Math.round(START_GAP) + " M BACK", w / 2f, dp(56f), 34f,
+                    dead ? BAD : TEXT, Paint.Align.CENTER);
+            bold(c, dead ? "survived " + Math.round(heldMeters) + " m  \u00b7  " + wavesCleared + " waves  \u00b7  saved " + savedThisRun
+                            : "the horde runs " + PersonalBests.formatPace(hordePaceSec) + " /500", w / 2f, dp(82f), SMALL,
+                    0xFFC3CEDD, Paint.Align.CENTER);
+            bold(c, dead ? "tap to run again" : "take a stroke", w / 2f, dp(105f), SMALL, ACCENT, Paint.Align.CENTER);
+            return;
+        }
+        boolean held = grabbedSeconds > 0;
+        int col = held ? BAD : threat > 30 ? ACCENT : threat > 12 ? WARN : BAD;
+        String big = held ? limp > LIMP_FATAL ? "LAST CHANCE!" : "GRABBED!" : Math.round(threat) + " m";
+        float beat = 1f;
+        if (threat < 15) {
+            float b = (float) Math.sin(sessionSeconds * (3 + 6 * Math.max(0, 1 - threat / 15.0)));
+            beat = 1f + 0.06f * b * b * b * b;
+        }
+        c.save();
+        c.scale(beat, beat, w / 2f, dp(44f));
+        bold(c, big, w / 2f, dp(65f), held ? 46f : 58f, col, Paint.Align.CENTER);
+        c.restore();
+        // Which way it is going, beside the figure; their pace on the other side.
+        float mag = clamp01(Math.abs(threatRate) / 0.5f);
+        if (!held && mag > 0.12f) {
+            boolean closingNow = threatRate < 0f;
+            int ac = closingNow ? BAD : ACCENT;
+            float sz = dp(10f + 6f * mag);
+            float ax = w / 2f + dp(128f);
+            float ay = dp(44f);
+            float d = closingNow ? 1f : -1f;
+            path.rewind();
+            path.moveTo(ax - sz, ay - d * sz * 0.6f);
+            path.lineTo(ax + sz, ay - d * sz * 0.6f);
+            path.lineTo(ax, ay + d * sz * 0.8f);
+            path.close();
+            paint.setColor(ac);
+            c.drawPath(path, paint);
+            bold(c, closingNow ? "CLOSING" : "PULLING AWAY", ax + dp(24f), ay + dp(6f), SMALL, ac, Paint.Align.LEFT);
+        }
+        float hs = hordeSpeed();
+        bold(c, hs > 0 ? PersonalBests.formatPace(500f / hs) : "0:00", l + dp(20f), dp(42f), 22f, BAD, Paint.Align.LEFT);
+        label(c, stunned() ? "HORDE STUNNED" : hs > 0 ? "HORDE /500" : "HORDE HELD", l + dp(20f), dp(65f), SMALL - 2f,
+                stunned() ? 0xFFFF9A5A : 0xFFB4C0D2, Paint.Align.LEFT);
+
+        caption(threat);
+        bold(c, capText, w / 2f, dp(94f), 16f, capColour, Paint.Align.CENTER);
+
+        // The leg of the run you are on: to the next safe house, or to the helicopter.
+        float bl = l + dp(20f);
+        float br = r - dp(34f);
+        float by = dp(110f);
+        double from = finalChase ? districtStart + WAVES_PER_DISTRICT * SAFE_EVERY : nextSafeHouse - SAFE_EVERY;
+        double len = finalChase ? FINAL_METRES : SAFE_EVERY;
+        float f = (float) Math.max(0, Math.min(1, (runMeters() - from) / len));
+        int fill = finalChase ? 0xFFFF7A4D : ACCENT;
+        paint.setColor(0xFF2A3546);
+        c.drawRoundRect(bl, by, br, by + dp(9f), dp(4.5f), dp(4.5f), paint);
+        if (f > 0.01f) {
+            paint.setColor(fill);
+            c.drawRoundRect(bl, by, bl + (br - bl) * f, by + dp(9f), dp(4.5f), dp(4.5f), paint);
+        }
+        if (survivorAt > runMeters() && survivorAt < from + len) {
+            float sx = bl + (br - bl) * (float) ((survivorAt - from) / len);
+            paint.setColor(0xFF0D131D);
+            c.drawCircle(sx, by + dp(4.5f), dp(10f), paint);
+            paint.setColor(0xFF8FB4FF);
+            c.drawCircle(sx, by + dp(4.5f), dp(7f), paint);
+        }
+        if (dropActive && dropAt < from + len) {
+            float dx = bl + (br - bl) * (float) ((dropAt - from) / len);
+            paint.setColor(0xFF0D131D);
+            c.drawRect(dx - dp(9f), by - dp(5f), dx + dp(9f), by + dp(14f), paint);
+            paint.setColor(WARN);
+            c.drawRect(dx - dp(6f), by - dp(2f), dx + dp(6f), by + dp(11f), paint);
+        }
+        float ex = br + dp(14f);
+        paint.setColor(finalChase ? 0xFFFF7A4D : 0xFFFFD27A);
+        c.drawRect(ex - dp(7f), by - dp(1f), ex + dp(7f), by + dp(11f), paint);
+        path.rewind();
+        path.moveTo(ex - dp(11f), by);
+        path.lineTo(ex, by - dp(10f));
+        path.lineTo(ex + dp(11f), by);
+        path.close();
+        c.drawPath(path, paint);
+
+        bold(c, districtName(), bl, dp(146f), SMALL, TEXT, Paint.Align.LEFT);
+        float px = bl + textWide(districtName(), SMALL) + dp(22f);
+        for (int i = 0; i < WAVES_PER_DISTRICT; i++) {
+            boolean done = finalChase || i < wave - 1;
+            paint.setColor(done ? ACCENT : i == wave - 1 ? 0xFFFFD27A : 0xFF3A475B);
+            c.drawCircle(px + i * dp(18f), dp(141f), dp(5.5f), paint);
+        }
+        double to = Math.max(0, (finalChase ? evacAt : nextSafeHouse) - runMeters());
+        bold(c, (finalChase ? "HELICOPTER " : "SAFE HOUSE ") + Math.round(to) + " m", r - dp(20f), dp(146f), SMALL,
+                finalChase ? 0xFFFF7A4D : 0xFFFFD27A, Paint.Align.RIGHT);
+        if (hurt) {
+            float mend = (float) (1 - limp);
+            int lc = steadyState == 1 ? ACCENT : BAD;
+            bold(c, "LEG " + Math.round(mend * 100) + "%", bl, dp(173f), SMALL, lc, Paint.Align.LEFT);
+            float ll = bl + dp(96f);
+            float lr = r - dp(150f);
+            paint.setColor(0xFF2A3546);
+            c.drawRoundRect(ll, dp(162f), lr, dp(172f), dp(5f), dp(5f), paint);
+            if (mend > 0.02f) {
+                paint.setColor(lc);
+                c.drawRoundRect(ll, dp(162f), ll + (lr - ll) * mend, dp(172f), dp(5f), dp(5f), paint);
+            }
+            bold(c, Math.round(profile.lowSpeed() * 10) / 10f + "-" + Math.round(profile.highSpeed() * 10) / 10f + " m/s",
+                    r - dp(20f), dp(173f), SMALL, lc, Paint.Align.RIGHT);
+        }
+    }
+
+    private String capText = "";
+    private int capColour = TEXT;
+
+    /** The one thing to know now. The same messages, in the same order of urgency, as the flat picture's. */
+    private void caption(double threat) {
+        double run = runMeters();
+        double toSurvivor = survivorAt - run;
+        capColour = BAD;
+        if (safe()) {
+            capText = "PULL TO NAIL UP PLANKS  \u00b7  " + barricadePlanks + " OF " + MAX_PLANKS + "  \u00b7  "
+                    + Math.round(safeUntil - sessionSeconds) + " s";
+            capColour = ACCENT;
+        } else if (grabbedSeconds > 0) {
+            capText = "PULL HARDER THAN THEY RUN  \u00b7  " + Math.round(GRAB_LIMIT - grabbedSeconds) + " s";
+        } else if (dropActive) {
+            capText = "SUPPLY DROP  \u00b7  " + Math.max(0, Math.round(dropAt - run)) + " m IN "
+                    + tenths(Math.max(0, dropDeadline - sessionSeconds)) + " s  \u00b7  SPRINT";
+            capColour = WARN;
+        } else if (wallHolding) {
+            capText = "THE WALL HOLDS THEM  \u00b7  " + (int) Math.ceil(barricadeHp) + " PLANKS  \u00b7  GO!";
+            capColour = 0xFFE8B878;
+        } else if (limp > 0) {
+            capText = steadyState == 1 ? "STEADY  \u00b7  THE LEG IS COMING BACK"
+                    : steadyState == 2 ? "TOO FAST TO HEAL  \u00b7  SETTLE" : "BITTEN  \u00b7  FIND A STEADY RHYTHM";
+            capColour = steadyState == 1 ? ACCENT : BAD;
+        } else if (bruteState == 1) {
+            capText = "THE BRUTE IS WINDING UP  \u00b7  PULL!";
+        } else if (bruteState == 2) {
+            capText = "THE BRUTE IS CHARGING  \u00b7  " + Math.max(0, Math.round(bruteUntil - sessionSeconds)) + " s";
+        } else if (runnerDashing()) {
+            capText = "A RUNNER HAS BROKEN OUT  \u00b7  HOLD THE GAP";
+            capColour = WARN;
+        } else if (surging()) {
+            capText = "THEY'RE SURGING  \u00b7  " + Math.max(0, Math.round(surgeUntil - sessionSeconds)) + " s";
+        } else if (toSurvivor < 90 && !finalChase) {
+            capText = "SURVIVOR IN " + Math.max(0, Math.round(toSurvivor)) + " m  \u00b7  "
+                    + (threat >= RESCUE_CLEAR ? "BE " + Math.round(RESCUE_CLEAR) + " m CLEAR" : "TOO CLOSE, THEY'LL HIDE");
+            capColour = threat >= RESCUE_CLEAR ? 0xFF9FC0FF : WARN;
+        } else if (finalChase) {
+            capText = "FINAL CHASE  \u00b7  NO MORE SAFE HOUSES";
+            capColour = 0xFFFF7A4D;
+        } else if (sessionSeconds > nextSurgeAt - 3) {
+            capText = "SOMETHING'S STIRRING...";
+            capColour = WARN;
+        } else {
+            capText = "WAVE " + wave + " OF " + WAVES_PER_DISTRICT + "  \u00b7  STAY AHEAD";
+            capColour = 0xFFB4C0D2;
+        }
+    }
+
+    /** What you are carrying and what you have saved: the strip above has your metres and your rate. */
+    private void drawFootPanel(Canvas c, float h) {
+        if (phase != Phase.RUNNING || mapShown) {
+            return;
+        }
+        String key = "zombie." + Math.round(hordePaceSec);
+        String saved = "SAVED " + savedThisRun;
+        String with = groupCount > 0 ? "+" + groupCount + " WITH YOU" : "";
+        String planks = plankStock > 0 ? plankStock + " PLANKS" : "";
+        String best = bests.has(key) ? "BEST " + Math.round(bests.get(key, 0)) + " m" : "";
+        float x = dp(32f);
+        float wide = textWide(saved, SMALL) + dp(32f);
+        for (int i = 0; i < 3; i++) {
+            String t = i == 0 ? with : i == 1 ? planks : best;
+            wide += t.isEmpty() ? 0f : textWide(t, SMALL) + dp(22f);
+        }
+        plate(c, dp(16f), h - dp(54f), dp(16f) + wide, h - dp(14f));
+        float y = h - dp(27f);
+        bold(c, saved, x, y, SMALL, TEXT, Paint.Align.LEFT);
+        x += textWide(saved, SMALL) + dp(22f);
+        for (int i = 0; i < 3; i++) {
+            String t = i == 0 ? with : i == 1 ? planks : best;
+            if (!t.isEmpty()) {
+                bold(c, t, x, y, SMALL, i == 0 ? 0xFF9FC0FF : i == 1 ? 0xFFE8B878 : 0xFFB4C0D2, Paint.Align.LEFT);
+                x += textWide(t, SMALL) + dp(22f);
+            }
+        }
+    }
+
+    private void drawNightKey(Canvas c) {
+        nightL = dp(16f);
+        nightT = dp(8f);
+        nightR = dp(150f);
+        nightB = dp(72f);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(night ? 0xFF2B3E68 : 0xE60D131D);
+        c.drawRoundRect(nightL, nightT, nightR, nightB, dp(9f), dp(9f), paint);
+        float mx = nightL + dp(28f);
+        float my = (nightT + nightB) / 2f;
+        paint.setColor(night ? 0xFFFFE9A8 : 0xFFB4C0D2);
+        c.drawCircle(mx, my, dp(11f), paint);
+        paint.setColor(night ? 0xFF2B3E68 : 0xFF0D131D);
+        c.drawCircle(mx + dp(6f), my - dp(4f), dp(9.5f), paint);
+        bold(c, "NIGHT", nightL + dp(50f), my + dp(6f), 16f, night ? 0xFFFFE9A8 : TEXT, Paint.Align.LEFT);
+    }
+
+    private void drawMapKey(Canvas c) {
+        mapL = nightR + dp(10f);
+        mapT = nightT;
+        mapR = mapL + dp(118f);
+        mapB = nightB;
+        paint.setColor(mapShown ? 0xFF1F5B50 : 0xE60D131D);
+        c.drawRoundRect(mapL, mapT, mapR, mapB, dp(9f), dp(9f), paint);
+        float mx = mapL + dp(28f);
+        float my = (mapT + mapB) / 2f;
+        paint.setColor(mapShown ? 0xFFBFEADD : 0xFFB4C0D2);
+        for (int i = -1; i <= 1; i++) {
+            float up = i == 0 ? dp(3f) : 0f;
+            c.drawRect(mx + i * dp(8f) - dp(3.4f), my - dp(9f) - up, mx + i * dp(8f) + dp(3.4f), my + dp(9f) - up, paint);
+        }
+        bold(c, "MAP", mapL + dp(50f), my + dp(6f), 16f, mapShown ? 0xFFBFEADD : TEXT, Paint.Align.LEFT);
+    }
+
+    private void drawFlareKey(Canvas c, float w, float h) {
+        flareR = w - dp(16f);
+        flareL = flareR - dp(226f);
+        flareB = h - dp(14f);
+        flareT = flareB - dp(112f);
+        boolean ready = flares > 0 && phase == Phase.RUNNING;
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(ready ? 0xF27A2414 : 0xE60D131D);
+        c.drawRoundRect(flareL, flareT, flareR, flareB, dp(11f), dp(11f), paint);
+        if (ready) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(2.5f));
+            paint.setColor(0xFFFF8A55);
+            c.drawRoundRect(flareL, flareT, flareR, flareB, dp(11f), dp(11f), paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
+        bold(c, "FLARE", flareL + dp(16f), flareT + dp(44f), 25f, ready ? 0xFFFFE6CC : 0xFFB4C0D2, Paint.Align.LEFT);
+        for (int i = 0; i < MAX_FLARES; i++) {
+            float sx = flareL + dp(134f) + i * dp(27f);
+            paint.setColor(i < flares ? 0xFFF0502F : 0xFF333F52);
+            c.drawRoundRect(sx, flareT + dp(20f), sx + dp(14f), flareT + dp(50f), dp(4f), dp(4f), paint);
+            if (i < flares) {
+                paint.setColor(0xFFFFE0A0);
+                c.drawCircle(sx + dp(7f), flareT + dp(17f), dp(5f), paint);
+            }
+        }
+        boolean hit = sessionSeconds - hardStrokeAt < 0.9;
+        for (int i = 0; i < PIPS_PER_FLARE; i++) {
+            float pop = hit && i == chargePips - 1 ? 1f + 0.8f * Math.max(0f, 1f - (float) (sessionSeconds - hardStrokeAt) / 0.4f) : 1f;
+            paint.setColor(i < chargePips ? 0xFFFFA763 : 0xFF333F52);
+            c.drawCircle(flareL + dp(25f) + i * dp(24f), flareB - dp(25f), dp(8.5f) * pop, paint);
+        }
+        bold(c, hit ? "HARD!" : "OVER " + Math.round(hardWatts()) + " W", flareR - dp(14f), flareB - dp(19f), SMALL,
+                hit ? 0xFFFFC08A : 0xFFD6DEEA, Paint.Align.RIGHT);
+    }
+
+    /** The district map over the page: the same road and flags, along the foot of the picture so the street shows. */
+    private void drawDistrictPanel(Canvas c, float w, float h) {
+        float l = dp(16f);
+        float r = w * 0.60f;
+        float b = h - dp(14f);
+        float t = b - dp(262f);
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xF20D131D);
+        c.drawRoundRect(l, t, r, b, dp(12f), dp(12f), paint);
+        int current = districtsCleared % DISTRICTS.length;
+        int lap = districtsCleared / DISTRICTS.length;
+        bold(c, "DISTRICT MAP", l + dp(26f), t + dp(40f), 22f, TEXT, Paint.Align.LEFT);
+        bold(c, districtsCleared + " cleared" + (lap > 0 ? "  \u00b7  lap " + (lap + 1) : "") + "  \u00b7  4 waves, then the helicopter",
+                r - dp(26f), t + dp(38f), SMALL, 0xFFB4C0D2, Paint.Align.RIGHT);
+        float x0 = l + dp(82f);
+        float step = (r - l - dp(164f)) / (DISTRICTS.length - 1);
+        float mid = t + dp(136f);
+        paint.setStrokeWidth(dp(5f));
+        for (int i = 0; i < DISTRICTS.length - 1; i++) {
+            paint.setColor(i < current ? ACCENT : 0xFF344156);
+            c.drawLine(x0 + i * step, mid + nodeLift(i), x0 + (i + 1) * step, mid + nodeLift(i + 1), paint);
+        }
+        for (int i = 0; i < DISTRICTS.length; i++) {
+            float nx = x0 + i * step;
+            float ny = mid + nodeLift(i);
+            boolean done = i < current;
+            boolean here = i == current;
+            paint.setColor(done ? ACCENT : here ? 0xFFFFD27A : 0xFF344156);
+            c.drawCircle(nx, ny, dp(here ? 17f : 13f), paint);
+            paint.setColor(0xFF0D131D);
+            c.drawCircle(nx, ny, dp(here ? 10f : 7f), paint);
+            // Two rows of names, so none of them has to be small.
+            bold(c, DISTRICTS[i], nx, i % 2 == 0 ? t + dp(214f) : t + dp(242f), SMALL,
+                    done ? ACCENT : here ? 0xFFFFD27A : 0xFFB4C0D2, Paint.Align.CENTER);
+        }
+        double through = phase != Phase.RUNNING ? 0 : finalChase
+                ? WAVES_PER_DISTRICT * SAFE_EVERY + finalProgress() * FINAL_METRES : runMeters() - districtStart;
+        float k = current + Math.min(0.92f, clamp01((float) (through / (WAVES_PER_DISTRICT * SAFE_EVERY + FINAL_METRES))));
+        float cx = x0 + Math.min(DISTRICTS.length - 1, k) * step;
+        float cy = mid + nodeLift(k) - dp(23f) - (float) Math.abs(Math.sin(sessionSeconds * 4)) * dp(5f);
+        paint.setColor(ACCENT);
+        c.drawCircle(cx, cy - dp(9f), dp(9f), paint);
+        path.rewind();
+        path.moveTo(cx - dp(7f), cy - dp(4f));
+        path.lineTo(cx + dp(7f), cy - dp(4f));
+        path.lineTo(cx, cy + dp(9f));
+        path.close();
+        c.drawPath(path, paint);
+    }
+
+    private float nodeLift(float i) {
+        return (float) Math.sin(i * 1.1) * dp(20f);
     }
 }

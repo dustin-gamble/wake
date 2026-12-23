@@ -1870,7 +1870,19 @@ function updateHud(fresh) {
 var perf = { hist: new Uint32Array(101), frames: 0, jank: 0, workHist: new Uint32Array(41), since: 0,
   reportAt: 0, firstReport: true };
 
+var canvasDue = false;
+
 function sizeCanvas() {
+  // Resizing a canvas wipes it. Done after the picture was drawn, that put a black frame on the glass at every
+  // change of quality (until 3.41), so the size only changes just before drawing: see fitCanvas.
+  canvasDue = true;
+}
+
+function fitCanvas() {
+  if (!canvasDue) {
+    return;
+  }
+  canvasDue = false;
   // Device pixels are ignored on purpose (the cap is 1): the tablet is the bottleneck, not the eye.
   var w = Math.max(64, Math.round(Math.max(1, window.innerWidth) * quality.out));
   var h = Math.max(64, Math.round(Math.max(1, window.innerHeight) * quality.out));
@@ -2000,6 +2012,7 @@ function step(now) {
   drawActors(seconds);
   stepFx(dt, seconds);
   var work = performance.now() - t0;
+  fitCanvas();
   render();
   if (pc.pending) {
     capturePostcard(canvas);
@@ -2159,6 +2172,7 @@ function boot() {
   Picture.init(canvas);
   Bird.init();
   loadLevel();
+  fitCanvas();
   window.addEventListener('resize', sizeCanvas);
   initGame();
   initLabels();

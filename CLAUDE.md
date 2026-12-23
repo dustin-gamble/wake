@@ -241,6 +241,28 @@ rules unchanged. All art is generated (`tools/scene/canyon/`, `tools/scene/river
 - **To ship one game while others are half-built:** copy the repo, put the unfinished files back to HEAD there, build, test and publish
   from the copy, then bring back the two APKs, `docs/index.html` and last `version.json`.
 
+### 3.41: ZOMBIE RUN and RACE's DUEL in 3D, and no more black blink
+
+Built like 3.39's pair; the old flat pictures stay as the fallback. Checked on the emulator, not yet on the tablet.
+
+- **The black blink: never resize a canvas after drawing in the same frame.** Resizing wipes it. All 3D pages changed quality at the end
+  of the frame, so each change put one black frame on the glass (RIVER 19 of 19 changes, COAST FLIGHT 16 of 17, SPACE 4 of 17; now 0).
+  `sizeCanvas()` only marks it due; `fitCanvas()` does it just before the draw. Found in a preview clip. **To test it, change quality inside
+  the page's own frame**: a forced change from a timer lands between frames and shows nothing, even on the broken build.
+- **A page that builds in slices must not swap half of itself.** RACE's ground emptied its draw list, then refilled it over several frames
+  while the old mesh was still on show (`frame-error ... '12' of undefined`). Build the list locally and put it in place with the new mesh.
+  `tools/scene/race/rough.mjs` finds this: several recordings as one visit, 100-400 ms frames, one slice a frame. Works on any page.
+- **ZOMBIE RUN** (`assets/zombie/`, art `tools/scene/zombie/`): a wet street at night seen from ahead of the runner, the horde at its true gap.
+  Emulator: 32 draws, 43k triangles at level 3. The one rule edit: a survivor cries for help by metres (1.3-32), not by where they were on the
+  screen. So `same.sh` needs a baseline with that edit; against plain 3.39 sources it reports a difference.
+  Cut first: the two big backlights, mist puffs `9*lodBias`, the four road `sheen` pieces, `FAR` 175 -> 130, crowd `count` 24 -> 16,
+  `P_MAX` 170 -> 90, street furniture.
+- **RACE, DUEL** (`assets/race/`, art `tools/scene/race/`): a summer-evening regatta. PACK is still the flat picture. Lane keys are at the bottom
+  left and the head start under the standings, so **old and new tap positions differ**: `same.sh` with one `--tap` list compares different
+  lanes. Bench worst: 40 draws (ghost races), 54k triangles.
+  Cut first: mirror 512 -> 384 and its `generateMipmap` (`water.js`), `drawPlants` 720 -> 450 (mirror 300 -> 170), `banks` 800 -> 500, rival detail
+  34 -> 18 (`fleet.js`), `NQ` 44 -> 24, `NL` 64 -> 32, `NA` 700 -> 400, `NC` 150 -> 75, `cameras()` in `race.js`.
+
 ### A covered GameView must not ask for redraws (3.38)
 
 COAST FLIGHT and SPACE put a WebView over a GameView whose frame loop feeds the page. That loop called
@@ -379,7 +401,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.40.1-debug
+3.41.0-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)

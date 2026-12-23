@@ -36,10 +36,6 @@
     "caption": "Mega Pull - one big pull at the fairground"
   },
   {
-    "file": "race-rivals-that-row-to-your-own-average.png",
-    "caption": "Race - rivals that row to your own average"
-  },
-  {
     "file": "crew-boat-eight-in-time-and-the-swing-is-yours-to-hold.png",
     "caption": "Crew Boat - eight in time, and the swing is yours to hold"
   },
@@ -68,10 +64,6 @@
     "caption": "Collector - change lanes by changing pace"
   },
   {
-    "file": "zombie-run-the-horde-is-right-behind-you.png",
-    "caption": "Zombie Run - the horde is right behind you"
-  },
-  {
     "file": "row-runner-rowing-sets-the-pace-the-runner-jumps-itself.png",
     "caption": "Row Runner - rowing sets the pace, the runner jumps itself"
   },
@@ -98,5 +90,13 @@
   {
     "file": "canyon-drive-a-desert-buggy-that-digs-in-on-every-pull.png",
     "caption": "CANYON, DRIVE - a desert buggy that digs in on every pull"
+  },
+  {
+    "file": "zombie-run-the-horde-is-right-behind-you.png",
+    "caption": "Zombie Run - the horde is right behind you"
+  },
+  {
+    "file": "race-rivals-that-row-to-your-own-average.png",
+    "caption": "Race - rivals that row to your own average"
   }
 ]

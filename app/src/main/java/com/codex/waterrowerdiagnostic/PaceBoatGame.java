@@ -99,6 +99,11 @@ class PaceBoatGame extends GameView {
         }
     }
 
+    /** The 3D picture (3.40). Everything it is told goes through {@link #sceneState}. */
+    private final ScenePage page = new ScenePage(getContext(), "race", "RACE", "race/race.html", this, this::drawOverlay);
+    /** Counts races, so the page knows a new one from a jump. */
+    private int raceId;
+
     private final RiverRenderer river;
     protected final PersonalBests bests;
 
@@ -141,6 +146,9 @@ class PaceBoatGame extends GameView {
     private boolean laneHintShown;
     private double laneHintSince = -1;
     private boolean steerArmed = true;
+    /** The lane with the fastest water now, and whether it is worth a tap. */
+    private int bestLane;
+    private boolean bestWorthIt;
 
     // Crews on screen.
     private final float[] crewX = new float[MAX_CREWS];
@@ -680,6 +688,8 @@ class PaceBoatGame extends GameView {
 
     @Override
     protected void onStart() {
+        raceId++;
+        page.open();
         state = State.READY;
         newBest = false;
         youWater = 0;
@@ -784,6 +794,36 @@ class PaceBoatGame extends GameView {
         }
         targetCrewShown = -1;
     }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        page.open();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        page.close();
+    }
+
+    @Override
+    android.view.View pageView() {
+        return page;
+    }
+
+    @Override
+    protected boolean coveredByPage() {
+        return page.covers();
+    }
+
+    /** The card under the place plate; the boss between the course bar and the standings. */
+    @Override
+    float[] shuffleSpots() {
+        return page.covers() ? SHUFFLE_SPOTS : null;
+    }
+
+    private static final float[] SHUFFLE_SPOTS = {12f, 150f, 536f, 290f};
 
     /**
      * Re-derives everything that depends on the size of the head start. Called when the race is set
@@ -1197,7 +1237,11 @@ class PaceBoatGame extends GameView {
                 } else {
                     start();
                 }
+                page.hudNow();
                 return true;
+            }
+            if (page.covers()) {
+                return tapOverPage(event.getX(), event.getY()) || super.onTouchEvent(event);
             }
             // The handicap chip: tap to race level, tap again to put the stagger back.
             if (event.getY() < dp(42f) && Math.abs(event.getX() - getWidth() * 0.42f) < dp(80f)) {
@@ -1228,6 +1272,23 @@ class PaceBoatGame extends GameView {
         if (w == 0 || h == 0) {
             return;
         }
+        stepFrame(w, h, dt);
+        if (page.covers()) {
+            page.step();
+            if (page.feedDue()) {
+                page.feed(sceneState());
+            }
+            return;
+        }
+        drawFlat(c, w, h, dt);
+    }
+
+    /**
+     * Everything the race does in one frame, in the order it has always been done, with nothing drawn:
+     * it runs the same whether the 3D page or the old flat picture is on the screen. The flat picture's
+     * own camera and strokes are stepped here too, so it can take over in any frame.
+     */
+    private void stepFrame(float w, float h, float dt) {
         // The race logic keeps the frame's own dt, exactly as before; only the drawing is clamped.
         float vdt = Math.min(Math.max(dt, 0f), 0.05f);
         int crews = Math.min(MAX_CREWS, crewCount());
@@ -1253,12 +1314,9 @@ class PaceBoatGame extends GameView {
             stepRace(dt, crews, speed);
         }
 
-        float hudH = h * 0.30f;
         layout(h);
         float waterTop = layTop;
         float waterBottom = layBottom;
-        float span = waterBottom - waterTop;
-        float bankTop = waterTop - dp(46f);
         double you = raceDistance();
         int lead = leadingCrew();
         double gap = raceDistance() - crewDistance(lead);
@@ -1274,6 +1332,7 @@ class PaceBoatGame extends GameView {
             callout = resultWon ? "WINNER!" : placeText(finishPlace) + " PLACE";
             calloutColor = resultWon ? WARN : BAD;
             calloutUntil = sessionSeconds + 1.2;
+            page.event("line", finishPlace, resultWon ? 1 : 0);
             if (resultWon) {
                 crowdConfetti(w, waterBottom, 70, youDrawX);
             }
@@ -1288,7 +1347,6 @@ class PaceBoatGame extends GameView {
         float ppm = camPpm * (1f + punch);
         float L = BOAT_M * ppm;
         boatPx = L;
-        double leftM = camCentre - (w * 0.5) / ppm;
         float flowing = state == State.READY ? 0f : speed;
         streamPx = flowing * ppm;
         shake.step(vdt);
@@ -1319,9 +1377,11 @@ class PaceBoatGame extends GameView {
         if (drive && !inDrive && moving > 0.2f) {
             lastCatchAt = sessionSeconds;
             catchSplash(youDrawX, youDrawY, L, 0.7f + 0.6f * Math.min(1f, youDriveFx), 0xEEDDF2FF);
+            page.event("catch", pullRatio());
         }
         if (!drive && inDrive && moving > 0.2f) {
             leavePuddles(you, youLanePos, 1f);
+            page.event("release", pullRatio());
         }
         if (drive && moving > 0.2f && state != State.FINISHED) {
             bladeSpray(youDrawX, youDrawY, L, ph, vdt * 34f * (0.4f + Math.min(1.2f, youDriveFx)));
@@ -1381,6 +1441,7 @@ class PaceBoatGame extends GameView {
             callout = leader > 0 ? "YOU TAKE THE LEAD!" : "YOU'VE BEEN PASSED";
             calloutColor = leader > 0 ? ACCENT : BAD;
             calloutUntil = sessionSeconds + 1.8;
+            page.event("lead", leader);
             if (leader > 0) {
                 fx.burst(youDrawX + L * 0.3f, youDrawY, 34, dp(220f), 0.9f, dp(3.4f), 0xFFF5C518, true);
                 punchV += 1.4f;
@@ -1399,6 +1460,88 @@ class PaceBoatGame extends GameView {
         float cheerTarget = sprinting ? 1f : state == State.RACING ? (gap >= 0 ? 1f : 0.25f)
                 : state == State.FINISHED && resultWon ? 1f : 0.1f;
         cheer += (cheerTarget - cheer) * Math.min(1f, 2f * dt);
+        fx.step(vdt, dp(260f));
+        settleHud(dt);
+    }
+
+    /**
+     * What drawing the panels used to move along the way: the hint about a faster lane, the sprint's
+     * flash, the head start running up or down, the clocks of the two finish pages. The panels are drawn
+     * a few times a second over the 3D page, so none of this can wait for them.
+     */
+    private void settleHud(float dt) {
+        if (state != State.FINISHED) {
+            stepLaneHint();
+            handicapShown += (handicap() - handicapShown) * Math.min(1f, 4f * dt);
+        }
+        if (sprinting && state == State.RACING) {
+            sprintFlash = Math.max(0f, sprintFlash - 0.02f);
+        }
+        boolean moving = sessionSeconds - calloutAt < 0.4 || sessionSeconds < calloutUntil;
+        if (state == State.FINISHED && sessionSeconds >= finishShownAt) {
+            moving = sessionSeconds - finishShownAt < 0.5;
+            if (finishPage == 1) {
+                moving = true;
+                analysisT += dt;
+                double total = Math.max(finishTime, analysisCrew >= 0 ? resultTime[analysisCrew] : finishTime);
+                replayT += dt * 12.0;
+                if (replayT > total + 1.6) {
+                    replayT = 0;
+                }
+            } else if (recruited != null) {
+                moving |= recruitAnim < 1;
+                recruitAnim = Math.min(1.0, recruitAnim + dt * 0.7);
+            }
+        } else if (state != State.FINISHED) {
+            lastLeader = state == State.READY ? 0 : lastLeader;
+        }
+        boolean live = sprinting || pushCrew >= 0 || laneHintSince >= 0;
+        page.hudEvery(moving ? 50 : live ? 110 : 200);
+    }
+
+    /** Faster water than yours for three seconds: say so once a race. */
+    private void stepLaneHint() {
+        bestLane = 0;
+        for (int l = 1; l < LANES; l++) {
+            if (laneBoost(l) > laneBoost(bestLane)) {
+                bestLane = l;
+            }
+        }
+        bestWorthIt = bestLane != youLane && laneBoost(bestLane) - laneBoost(youLane) > 0.02f;
+        if (bestWorthIt) {
+            if (laneHintSince < 0) {
+                laneHintSince = sessionSeconds;
+            }
+            if (!laneHintShown && sessionSeconds - laneHintSince > 3 && sessionSeconds > calloutUntil) {
+                laneHintShown = true;
+                callout = "FASTER WATER IN LANE " + (bestLane + 1) + " - TAP IT";
+                calloutColor = ACCENT;
+                calloutUntil = sessionSeconds + 2.6;
+            }
+        } else {
+            laneHintSince = -1;
+        }
+    }
+
+    /** The picture as it was before the 3D page, and still is if the page cannot run. */
+    private void drawFlat(Canvas c, float w, float h, float dt) {
+        float vdt = Math.min(Math.max(dt, 0f), 0.05f);
+        int crews = Math.min(MAX_CREWS, crewCount());
+        float speed = boat.value();
+        float hudH = h * 0.30f;
+        float waterTop = layTop;
+        float waterBottom = layBottom;
+        float bankTop = waterTop - dp(46f);
+        double you = raceDistance();
+        int lead = leadingCrew();
+        double gap = raceDistance() - crewDistance(lead);
+        float ppm = camPpm * (1f + punch);
+        float L = boatPx;
+        double leftM = camCentre - (w * 0.5) / ppm;
+        float flowing = state == State.READY ? 0f : speed;
+        float ph = lastPhase;
+        float moving = Math.min(1f, flowing / 2f);
+        float laneYou = laneY(youLanePos, waterTop, waterBottom);
         float crowdUp = Math.min(1f, cheer + cheerBoost);
 
         // ---- The world, under one camera ----
@@ -1468,7 +1611,6 @@ class PaceBoatGame extends GameView {
         river.bowSpray(youDrawX + L / 2f, youDrawY, flowing, dt);
         river.drawSpray(c);
         drawNearShore(c, w, h, waterBottom, leftM, ppm, youDrawX, crowdUp);
-        fx.step(vdt, dp(260f));
         fx.draw(c);
         if (target >= 0) {
             drawGapLabel(c, target, you, L, w, waterTop, waterBottom, vdt);
@@ -1587,9 +1729,668 @@ class PaceBoatGame extends GameView {
                 }
                 fx.draw(c);
             }
-        } else if (state != State.FINISHED) {
-            lastLeader = state == State.READY ? 0 : lastLeader;
         }
+    }
+
+    /* ---------- what the 3D page is told (3.40) ---------- */
+
+    private final StringBuilder sb = new StringBuilder(700);
+    private int nameTurn;
+
+    /** A number with at most {@code places} decimals, no garbage. */
+    private StringBuilder num(double v, int places) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            return sb.append('0');
+        }
+        long scale = 1;
+        for (int i = 0; i < places; i++) {
+            scale *= 10;
+        }
+        long n = Math.round(Math.abs(v) * scale);
+        if (n == 0) {
+            return sb.append('0');
+        }
+        if (v < 0) {
+            sb.append('-');
+        }
+        sb.append(n / scale);
+        long part = n % scale;
+        if (part != 0) {
+            sb.append('.');
+            while (scale > 10 && part < scale / 10) {
+                sb.append('0');
+                scale /= 10;
+            }
+            while (part % 10 == 0) {
+                part /= 10;
+            }
+            sb.append(part);
+        }
+        return sb;
+    }
+
+    private StringBuilder num(String key, double v, int places) {
+        sb.append(",\"").append(key).append("\":");
+        return num(v, places);
+    }
+
+    /** A line of speech or a name, safe inside the message. */
+    private StringBuilder quoted(String s) {
+        sb.append('"');
+        for (int i = 0; i < s.length() && i < 60; i++) {
+            char ch = s.charAt(i);
+            if (ch == '"') {
+                sb.append('\'');
+            } else if (ch >= ' ' && ch != '\\') {
+                sb.append(ch);
+            }
+        }
+        return sb.append('"');
+    }
+
+    /**
+     * One message to the page, about twenty a second: where every boat is, how fast it goes and where it is
+     * in its stroke, the water of each lane, and what the race is doing. Names take turns, one a message, so
+     * a page that has just opened knows them all in a few tenths of a second.
+     */
+    private CharSequence sceneState() {
+        int crews = Math.min(MAX_CREWS, crewCount());
+        double you = raceDistance();
+        float flowing = state == State.READY ? 0f : boat.value();
+        sb.setLength(0);
+        sb.append("{\"m\":0");
+        num("id", raceId, 0);
+        num("R", raceMeters, 0);
+        num("st", state == State.READY ? 0 : state == State.RACING ? 1 : 2, 0);
+        num("s", sessionSeconds, 2);
+        sb.append(",\"y\":[");
+        num(you, 2).append(',');
+        num(flowing, 2).append(',');
+        num(youLanePos, 3).append(',');
+        num(lastPhase, 3).append(',').append(pulling() ? 1 : 0).append(',');
+        num(pullRatio(), 2).append(',').append(mates.size()).append(']');
+        for (int i = 0; i < crews; i++) {
+            float cs = crewSpeed(i);
+            sb.append(i == 0 ? ",\"c\":[[" : ",[");
+            num(crewDistance(i), 2).append(',');
+            num(cs, 2).append(',');
+            num(crewLanePos[i], 3).append(',');
+            num(frac(crewStrokeAngle[i] / (2 * Math.PI)), 3).append(',');
+            num(cs > 0.3f ? crewStrokeRate(i) : 0, 1).append(',').append(crewColor(i) & 0xFFFFFF).append(',');
+            sb.append((crewIsRecording(i) ? 1 : 0) + (crewIsRival(i) ? 2 : 0) + (pushCrew == i ? 4 : 0)
+                    + (crewFinish[i] >= 0 ? 8 : 0)).append(']');
+        }
+        sb.append(crews > 0 ? "]" : "").append(",\"w\":[");
+        for (int l = 0; l < LANES; l++) {
+            sb.append(l == 0 ? "" : ",");
+            num(laneCurrent(l) * 1000, 0).append(',');
+            num(laneWind(l) * 1000, 0);
+        }
+        sb.append(']');
+        num("h", Math.min(1f, cheer + cheerBoost), 2);
+        if (sprinting && state == State.RACING) {
+            sb.append(",\"sp\":1");
+        }
+        if (state == State.FINISHED) {
+            num("f", sessionSeconds < finishShownAt ? 0 : finishPage + 1, 0);
+            num("pl", resultWon ? 1 : finishPlace, 0);
+        }
+        if (crews > 0) {
+            nameTurn = (nameTurn + 1) % crews;
+            sb.append(",\"n\":[").append(nameTurn).append(',');
+            quoted(crewLabel(nameTurn)).append(']');
+        }
+        if (bubbleCrew >= 0 && bubbleCrew < crews && sessionSeconds < bubbleUntil && state != State.FINISHED) {
+            sb.append(",\"b\":[").append(bubbleCrew).append(',');
+            quoted(bubble).append(']');
+        }
+        if (!mates.isEmpty() && sessionSeconds < mateBubbleUntil && state != State.FINISHED) {
+            sb.append(",\"o\":");
+            quoted(mateBubble);
+        }
+        return sb.append('}');
+    }
+
+    /* ---------- the panels over the 3D page (3.40) ---------- */
+
+    /*
+     * Few, opaque and along the edges: the middle and the foot of the picture belong to the race. Nothing on
+     * them is set under SMALL, which is 21 px on the tablet's 1896.
+     */
+    private static final float SMALL = 17f;
+    private static final int PLATE = 0xE60D131D;
+    /** The lane keys, bottom left: left, top, width of one, height, step, dp. */
+    private static final float KEY_L = 12f;
+    private static final float KEY_W = 98f;
+    private static final float KEY_H = 92f;
+    private static final float KEY_STEP = 104f;
+    private static final float KEY_FOOT = 12f;
+    /** The head-start key, right, under the standings and above the camera button. */
+    private static final float HCP_R = 1896f - 1826f;
+    private static final float HCP_W = 298f;
+    private static final float HCP_T = 226f;
+    private static final float HCP_H = 62f;
+    private static final float FIELD_W = 356f;
+    private final Paint plate = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private String gapWords = "";
+    private int gapWordsQ = -1;
+    private String gapWordsWho = "";
+    private boolean gapWordsAhead;
+
+    /** A tap while the 3D page is the picture: the same two choices as on the flat one, on bigger keys. */
+    private boolean tapOverPage(float x, float y) {
+        float h = getHeight();
+        if (y > h - dp(KEY_FOOT + KEY_H + 12f) && x < dp(KEY_L + KEY_STEP * LANES + 8f)) {
+            changeLane((int) Math.floor((x - dp(KEY_L - 3f)) / dp(KEY_STEP)));
+            page.hudNow();
+            return true;
+        }
+        float hr = getWidth() - dp(HCP_R);
+        if (x > hr - dp(HCP_W + 8f) && x < hr + dp(8f) && y > dp(HCP_T - 4f) && y < dp(HCP_T + HCP_H + 4f)) {
+            handicapOn = !handicapOn;
+            // A recording's finish is solved from the head start, so it has to be solved again.
+            syncHandicap();
+            page.hudNow();
+            return true;
+        }
+        return false;
+    }
+
+    private void drawOverlay(Canvas c, float dt) {
+        float w = getWidth();
+        float h = getHeight();
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        if (state == State.FINISHED && sessionSeconds >= finishShownAt) {
+            float in = (float) Math.min(1.0, (sessionSeconds - finishShownAt) / 0.35);
+            float s = 0.86f + 0.14f * (1f - (1f - in) * (1f - in) * (1f - in));
+            c.save();
+            if (finishPage == 0 && in < 1f) {
+                c.scale(s, s, dp(400f), h * 0.5f);
+            }
+            if (finishPage == 1) {
+                overSplits(c, h);
+            } else {
+                overResult(c, h);
+            }
+            c.restore();
+            return;
+        }
+        double you = raceDistance();
+        int crews = Math.min(MAX_CREWS, crewCount());
+        overPlace(c, you, crews);
+        overCourse(c, you, crews);
+        overField(c, w, you, crews);
+        if (state != State.FINISHED) {
+            overHeadStart(c, w);
+            overLanes(c, h, crews);
+        }
+        overCalls(c, w);
+    }
+
+    /** The plate everything stands on: one dark, opaque, rounded rectangle with a thin edge. */
+    private void plate(Canvas c, float l, float t, float r, float b, int fill, int edge, float stroke) {
+        prect.set(l, t, r, b);
+        plate.setStyle(Paint.Style.FILL);
+        plate.setColor(fill);
+        c.drawRoundRect(prect, dp(12f), dp(12f), plate);
+        if (edge != 0) {
+            plate.setStyle(Paint.Style.STROKE);
+            plate.setStrokeWidth(dp(stroke));
+            plate.setColor(edge);
+            c.drawRoundRect(prect, dp(12f), dp(12f), plate);
+            plate.setStyle(Paint.Style.FILL);
+        }
+    }
+
+    /** Bold text no wider than {@code max}: shrunk a step at a time, never under SMALL. */
+    private void boldFit(Canvas c, String s, float x, float y, float size, int color, Paint.Align align, float max) {
+        while (true) {
+            bold(c, "", x, y, size, color, align);
+            if (size <= SMALL || textPaint.measureText(s) <= max) {
+                break;
+            }
+            size -= 1f;
+        }
+        bold(c, s, x, y, size, color, align);
+    }
+
+    private void labelFit(Canvas c, String s, float x, float y, float size, int color, Paint.Align align, float max) {
+        while (true) {
+            label(c, "", x, y, size, color, align);
+            if (size <= 14f || dimPaint.measureText(s) <= max) {
+                break;
+            }
+            size -= 1f;
+        }
+        label(c, s, x, y, size, color, align);
+    }
+
+    /** Your place, the gap to the boat that matters, and that gap in boat lengths. */
+    private void overPlace(Canvas c, double you, int crews) {
+        float l = dp(12f);
+        float r = dp(412f);
+        if (state == State.READY) {
+            boolean crew = !mateStrip.isEmpty();
+            plate(c, l, dp(12f), r, dp(crew ? 142f : 114f), PLATE, 0, 0f);
+            bold(c, "TAKE A STROKE", l + dp(18f), dp(60f), 32f, TEXT, Paint.Align.LEFT);
+            label(c, "THE CLOCK STARTS WHEN YOU DO", l + dp(18f), dp(94f), SMALL, DIM, Paint.Align.LEFT);
+            if (crew) {
+                labelFit(c, mateStrip, l + dp(18f), dp(124f), SMALL, ACCENT, Paint.Align.LEFT, dp(364f));
+            }
+            return;
+        }
+        int place = 1;
+        for (int i = 0; i < crews; i++) {
+            if (crewDistance(i) > you) {
+                place++;
+            }
+        }
+        int lead = leadingCrew();
+        double gap = you - crewDistance(lead);
+        int col = gap >= 0 ? ACCENT : BAD;
+        plate(c, l, dp(12f), r, dp(138f), PLATE, 0, 0f);
+        plate.setColor(col);
+        prect.set(l, dp(26f), l + dp(6f), dp(124f));
+        c.drawRoundRect(prect, dp(3f), dp(3f), plate);
+        bold(c, placeText(place), l + dp(22f), dp(76f), 54f, TEXT, Paint.Align.LEFT);
+        boldFit(c, signedM(gap), r - dp(16f), dp(72f), 44f, col, Paint.Align.RIGHT, dp(210f));
+        int q = (int) Math.min(LENGTHS.length - 1, Math.round(Math.abs(gap) / BOAT_M * 4));
+        String who = crewName(lead);
+        if (q != gapWordsQ || gapWordsWho != who || gapWordsAhead != gap >= 0) {
+            gapWordsQ = q;
+            gapWordsWho = who;
+            gapWordsAhead = gap >= 0;
+            gapWords = q == 0 ? "LEVEL WITH " + who
+                    : LENGTHS[q] + (q == LENGTHS.length - 1 ? "+" : "") + (gap >= 0 ? " AHEAD OF " : " BEHIND ") + who;
+        }
+        labelFit(c, gapWords, l + dp(22f), dp(116f), 19f, TEXT, Paint.Align.LEFT, dp(366f));
+    }
+
+    /** The course as a line with every boat on it, what is left of it, and the race clock; then the sprint. */
+    private void overCourse(Canvas c, double you, int crews) {
+        float l = dp(430f);
+        float r = dp(1200f);
+        boolean sprint = sprinting && state == State.RACING;
+        float foot = dp(sprint ? 128f : 68f);
+        plate(c, l, dp(12f), r, foot, PLATE, sprint ? 0xFFF5C518 : 0, 3f);
+        double left = Math.max(0, raceMeters - you);
+        bold(c, plainM(left), l + dp(18f), dp(50f), 26f, sprint ? WARN : TEXT, Paint.Align.LEFT);
+        label(c, "TO GO", l + dp(118f), dp(49f), SMALL, DIM, Paint.Align.LEFT);
+        bold(c, clockC(raceTime()), r - dp(18f), dp(50f), 26f, TEXT, Paint.Align.RIGHT);
+        float x0 = l + dp(206f);
+        float x1 = r - dp(112f);
+        float y = dp(40f);
+        plate.setColor(0xFF31425A);
+        prect.set(x0, y - dp(3f), x1, y + dp(3f));
+        c.drawRoundRect(prect, dp(3f), dp(3f), plate);
+        for (int k = 1; k * 500 < raceMeters; k++) {
+            float x = x0 + (x1 - x0) * k * 500f / raceMeters;
+            plate.setColor(0xFF8FA2BC);
+            c.drawRect(x - dp(1.5f), y - dp(9f), x + dp(1.5f), y + dp(9f), plate);
+        }
+        plate.setColor(0xFFF5C518);
+        c.drawRect(x1 - dp(2f), y - dp(16f), x1 + dp(2f), y + dp(16f), plate);
+        for (int i = 0; i < crews; i++) {
+            mark(c, x0 + (x1 - x0) * (float) Math.max(0, Math.min(1, crewDistance(i) / raceMeters)), y, dp(7f),
+                    crewColor(i));
+        }
+        mark(c, x0 + (x1 - x0) * (float) Math.max(0, Math.min(1, you / raceMeters)), y, dp(10f), ACCENT);
+        if (sprint) {
+            float speed = boat.value();
+            double lo = profile.typicalSpeed();
+            double hi = profile.highSpeed() * 1.03;
+            float fill = (float) Math.max(0, Math.min(1, (speed - lo) / Math.max(0.1, hi - lo)));
+            meter(c, l + dp(18f), dp(84f), l + dp(300f), dp(108f), fill,
+                    fill >= 1f ? 0xFFF5C518 : fill > 0.5f ? 0xFF35D0BA : 0xFF6F8CFF);
+            boldFit(c, sprintAim(fill, hi), l + dp(318f), dp(105f), 24f, TEXT, Paint.Align.LEFT, r - l - dp(334f));
+        }
+    }
+
+    private void mark(Canvas c, float x, float y, float r, int color) {
+        plate.setColor(0xFF0D131D);
+        c.drawCircle(x, y, r + dp(2.5f), plate);
+        plate.setColor(color);
+        c.drawCircle(x, y, r, plate);
+    }
+
+    private void meter(Canvas c, float l, float t, float r, float b, float fill, int color) {
+        float rad = (b - t) / 2f;
+        plate.setColor(0xFF2A394E);
+        prect.set(l, t, r, b);
+        c.drawRoundRect(prect, rad, rad, plate);
+        if (fill > 0.02f) {
+            plate.setColor(color);
+            prect.set(l, t, l + Math.max(2 * rad, (r - l) * fill), b);
+            c.drawRoundRect(prect, rad, rad, plate);
+        }
+    }
+
+    /** The one boat in reach over the last 250 m, or your own top speed to go past. */
+    private String sprintAim(float fill, double hi) {
+        double you = raceDistance();
+        int ahead = -1;
+        int behind = -1;
+        for (int i = 0; i < crewCount(); i++) {
+            double g = crewDistance(i) - you;
+            if (g >= 0 && crewFinish[i] < 0 && (ahead < 0 || g < crewDistance(ahead) - you)) {
+                ahead = i;
+            } else if (g < 0 && (behind < 0 || g > crewDistance(behind) - you)) {
+                behind = i;
+            }
+        }
+        if (ahead >= 0 && crewDistance(ahead) - you < 40) {
+            return sprintTarget(ahead, true, crewDistance(ahead) - you);
+        }
+        if (ahead < 0 && behind >= 0 && you - crewDistance(behind) < 30) {
+            return sprintTarget(behind, false, you - crewDistance(behind));
+        }
+        return fill >= 1f ? "FLAT OUT!" : pushPast(hi);
+    }
+
+    /** The field in order with each gap to you, the pace to beat, and your last two splits against the fastest. */
+    private void overField(Canvas c, float w, double you, int crews) {
+        float l = w - dp(12f + FIELD_W);
+        float r = w - dp(12f);
+        for (int i = 0; i < crews; i++) {
+            order[i] = i;
+        }
+        for (int i = 1; i < crews; i++) {
+            int v = order[i];
+            int j = i - 1;
+            while (j >= 0 && crewDistance(order[j]) < crewDistance(v)) {
+                order[j + 1] = order[j];
+                j--;
+            }
+            order[j + 1] = v;
+        }
+        int splits = state == State.READY ? 0 : Math.min(2, Math.min(youNextSplit - 1, splitCount()));
+        boolean pips = state == State.READY;
+        float rows = 30f * (crews + 1);
+        float foot = 12f + 8f + rows + 28f + (pips ? 56f : splits * 26f) + 8f;
+        plate(c, l, dp(12f), r, dp(foot), PLATE, 0, 0f);
+        int row = 1;
+        boolean youDrawn = false;
+        for (int k = 0; k <= crews; k++) {
+            float y = dp(12f + 2f + 30f * row);
+            if (!youDrawn && (k == crews || you >= crewDistance(order[k]))) {
+                plate.setColor(0x5035D0BA);
+                prect.set(l + dp(6f), y - dp(23f), r - dp(6f), y + dp(6f));
+                c.drawRoundRect(prect, dp(6f), dp(6f), plate);
+                bold(c, YOU_ROW[Math.min(YOU_ROW.length - 1, row - 1)], l + dp(16f), y, 19f, TEXT, Paint.Align.LEFT);
+                youDrawn = true;
+                row++;
+                k--;
+                continue;
+            }
+            if (k == crews) {
+                break;
+            }
+            int i = order[k];
+            double g = crewDistance(i) - you;
+            boldFit(c, standRow(row, i), l + dp(16f), y, 19f, crewColor(i), Paint.Align.LEFT, dp(225f));
+            bold(c, signedM(g), r - dp(16f), y, 19f, TEXT, Paint.Align.RIGHT);
+            row++;
+        }
+        float y = dp(12f + 6f + rows + 24f);
+        labelFit(c, rightHudCaption(), l + dp(16f), y, SMALL, DIM, Paint.Align.LEFT, dp(230f));
+        bold(c, rightHudValue(), r - dp(16f), y, 18f, TEXT, Paint.Align.RIGHT);
+        if (pips) {
+            drawPips(c, (l + r) / 2f, y + dp(26f), dp(7f), dp(20f), SMALL);
+            labelFit(c, seriesLine, (l + r) / 2f, y + dp(56f), SMALL,
+                    seriesDecided ? (seriesYou >= 2 ? ACCENT : BAD) : TEXT, Paint.Align.CENTER, dp(FIELD_W - 24f));
+        }
+        for (int k = 0; k < splits; k++) {
+            int s = youNextSplit - splits + k;
+            if (splitRows[s] != null) {
+                labelFit(c, splitRows[s].trim(), l + dp(16f), y + dp(26f * (k + 1)), SMALL,
+                        splitRowColor[s] == DIM ? TEXT : splitRowColor[s], Paint.Align.LEFT, dp(FIELD_W - 32f));
+            }
+        }
+    }
+
+    /** YOU, three pips each, FIELD. */
+    private void drawPips(Canvas c, float cx, float y, float rad, float step, float size) {
+        label(c, "YOU", cx - step * 3.4f, y + rad, size, TEXT, Paint.Align.RIGHT);
+        label(c, "FIELD", cx + step * 3.4f, y + rad, size, TEXT, Paint.Align.LEFT);
+        for (int k = 0; k < 3; k++) {
+            for (int side = 0; side < 2; side++) {
+                boolean won = side == 0 ? k < seriesYou : k < seriesThem;
+                boolean pop = state == State.FINISHED && seriesPipPop == k && (side == 0) == seriesPipMine && won;
+                plate.setColor(won ? side == 0 ? ACCENT : BAD : 0xFF3A4A60);
+                c.drawCircle(cx + (side == 0 ? -1 : 1) * (dp(12f) + step * (side == 0 ? 2 - k : k)), y,
+                        pop ? rad * 1.35f : rad, plate);
+            }
+        }
+    }
+
+    private void overHeadStart(Canvas c, float w) {
+        float r = w - dp(HCP_R);
+        float l = r - dp(HCP_W);
+        plate(c, l, dp(HCP_T), r, dp(HCP_T + HCP_H), handicapOn ? 0xF0123A3E : PLATE,
+                handicapOn ? 0xFF35D0BA : 0xFF66788F, 2f);
+        String v = !handicapOn ? "LEVEL" : signedM(handicapShown);
+        boldFit(c, v, l + dp(14f), dp(HCP_T + 41f), 27f, TEXT, Paint.Align.LEFT, dp(106f));
+        label(c, handicapOn ? handicap() >= 0 ? "FIELD'S START" : "FIELD BEHIND" : "START", l + dp(128f), dp(HCP_T + 26f),
+                16f, TEXT, Paint.Align.LEFT);
+        label(c, handicapOn ? "TAP FOR LEVEL" : "TAP TO CHANGE", l + dp(128f), dp(HCP_T + 51f), 16f, 0xFFB9C7D8,
+                Paint.Align.LEFT);
+    }
+
+    /** Four keys, left to right as the lanes lie ahead of you: each lane's water, and whose lane it is. */
+    private void overLanes(Canvas c, float h, int crews) {
+        float t = h - dp(KEY_FOOT + KEY_H);
+        for (int l = 0; l < LANES; l++) {
+            float x = dp(KEY_L + KEY_STEP * l);
+            boolean mine = l == youLane;
+            boolean best = bestWorthIt && l == bestLane;
+            boolean beat = best && Math.sin(sessionSeconds * 7) > -0.2;
+            plate(c, x, t, x + dp(KEY_W), t + dp(KEY_H), mine ? 0xF0123A3E : PLATE,
+                    beat ? 0xFFF5C518 : mine ? 0xFF35D0BA : 0xFF3A4A60, best ? 5f : mine ? 3f : 2f);
+            float b = laneBoost(l);
+            label(c, LANE_NAME[l], x + dp(KEY_W / 2f), t + dp(29f), 16f, TEXT, Paint.Align.CENTER);
+            bold(c, boostText(b), x + dp(KEY_W / 2f), t + dp(61f), 22f, b >= 0 ? 0xFF5FE8D2 : 0xFFFF8A80,
+                    Paint.Align.CENTER);
+            int who = 0;
+            for (int i = 0; i < crews; i++) {
+                if (crewLane[i] == l) {
+                    who = crewColor(i);
+                }
+            }
+            if (mine || who != 0) {
+                plate.setColor(mine ? ACCENT : who);
+                prect.set(x + dp(14f), t + dp(74f), x + dp(KEY_W - 14f), t + dp(81f));
+                c.drawRoundRect(prect, dp(3.5f), dp(3.5f), plate);
+            }
+        }
+    }
+
+    /** One place for everything the race calls out, under the course: the call itself, then the push or the split. */
+    private void overCalls(Canvas c, float w) {
+        float cx = w / 2f;
+        float y = dp(sprinting && state == State.RACING ? 142f : 82f);
+        if (sessionSeconds < calloutUntil) {
+            float age = (float) Math.max(0, sessionSeconds - calloutAt);
+            float s = 1f + 0.35f * (float) Math.exp(-age * 9f);
+            bold(c, "", 0f, 0f, 34f, calloutColor, Paint.Align.CENTER);
+            float half = textPaint.measureText(callout) / 2f + dp(26f);
+            c.save();
+            c.scale(s, s, cx, y + dp(30f));
+            plate(c, cx - half, y, cx + half, y + dp(60f), 0xF20D131D, calloutColor, 3f);
+            bold(c, callout, cx, y + dp(43f), 34f, calloutColor == BAD ? 0xFFFF8A80 : calloutColor, Paint.Align.CENTER);
+            c.restore();
+            y += dp(70f);
+        }
+        if (state != State.RACING) {
+            return;
+        }
+        if (pushCrew >= 0) {
+            int crew = Math.min(pushCrew, crewCount() - 1);
+            float left = (float) Math.max(0, pushUntil - sessionSeconds);
+            float avg = pushTime > 0.3 ? (float) (pushSum / pushTime) : 0f;
+            float fill = Math.max(0f, Math.min(1f, (float) ((avg / pushBase - 1.0) / 0.04)));
+            float half = dp(270f);
+            plate(c, cx - half, y, cx + half, y + dp(98f), 0xF20D131D, crewColor(crew), 3f);
+            boldFit(c, pushTitle, cx, y + dp(31f), 22f, TEXT, Paint.Align.CENTER, half * 2f - dp(30f));
+            meter(c, cx - half + dp(24f), y + dp(43f), cx + half - dp(24f), y + dp(63f), fill,
+                    fill >= 1f ? 0xFF35D0BA : fill > 0.4f ? 0xFFF5C518 : 0xFFF0655D);
+            label(c, fill >= 1f ? "THAT'S IT - HOLD IT" : liftText(Math.round(left)), cx, y + dp(88f), SMALL, TEXT,
+                    Paint.Align.CENTER);
+        } else if (sessionSeconds < pushResultUntil) {
+            pill(c, pushResult, cx, y, 24f, pushResultGood ? ACCENT : 0xFFFF8A80);
+        } else if (sessionSeconds < splitBannerUntil && !sprinting) {
+            float half = dp(300f);
+            plate(c, cx - half, y, cx + half, y + dp(76f), 0xF20D131D, 0xFFF5C518, 2f);
+            boldFit(c, splitBanner, cx, y + dp(35f), 26f, WARN, Paint.Align.CENTER, half * 2f - dp(30f));
+            labelFit(c, splitBannerSub, cx, y + dp(63f), SMALL, TEXT, Paint.Align.CENTER, half * 2f - dp(30f));
+        }
+    }
+
+    private void pill(Canvas c, String s, float cx, float y, float size, int color) {
+        bold(c, "", 0f, 0f, size, color, Paint.Align.CENTER);
+        float half = textPaint.measureText(s) / 2f + dp(22f);
+        plate(c, cx - half, y, cx + half, y + dp(50f), 0xF20D131D, color, 2f);
+        bold(c, s, cx, y + dp(35f), size, color, Paint.Align.CENTER);
+    }
+
+    /** The result on the left; the boats, the bank and the confetti keep the right. */
+    private void overResult(Canvas c, float h) {
+        float l = dp(24f);
+        float r = dp(800f);
+        float cx = (l + r) / 2f;
+        float max = r - l - dp(48f);
+        int crews = Math.min(MAX_CREWS, crewCount());
+        int col = resultWon ? ACCENT : BAD;
+        plate(c, l, dp(20f), r, h - dp(20f), 0xF20D131D, col, 3f);
+        boldFit(c, resultTitle, cx, dp(74f), 32f, resultWon ? ACCENT : 0xFFFF8A80, Paint.Align.CENTER, max);
+        bold(c, clockC(finishTime), cx, dp(150f), 68f, TEXT, Paint.Align.CENTER);
+        labelFit(c, resultMargin, cx, dp(186f), 18f, 0xFFB9C7D8, Paint.Align.CENTER, max);
+        float y = dp(222f);
+        for (int i = 0; i < crews && crews > 1; i++) {
+            labelFit(c, resultRows[i], cx, y, 19f, crewColor(i), Paint.Align.CENTER, max);
+            y += dp(30f);
+        }
+        if (!resultSplits.isEmpty()) {
+            labelFit(c, resultSplits, cx, y + dp(4f), 18f, WARN, Paint.Align.CENTER, max);
+            y += dp(34f);
+        }
+        if (newBest) {
+            bold(c, "NEW PERSONAL BEST", cx, y + dp(6f), 24f, WARN, Paint.Align.CENTER);
+            y += dp(36f);
+        } else if (!finishBest.isEmpty()) {
+            label(c, finishBest, cx, y + dp(4f), 18f, 0xFFB9C7D8, Paint.Align.CENTER);
+            y += dp(32f);
+        }
+        if (!resultQuote.isEmpty()) {
+            labelFit(c, resultQuote, cx, y + dp(4f), 18f, TEXT, Paint.Align.CENTER, max);
+        }
+        float sy = h - dp(306f);
+        plate.setColor(0xFF31425A);
+        c.drawRect(l + dp(60f), sy - dp(26f), r - dp(60f), sy - dp(24f), plate);
+        drawPips(c, cx, sy + dp(4f), dp(11f), dp(30f), 20f);
+        boldFit(c, seriesLine, cx, sy + dp(50f), seriesJustDecided() ? 26f : 21f,
+                seriesDecided ? (seriesYou >= 2 ? ACCENT : 0xFFFF8A80) : WARN, Paint.Align.CENTER, max);
+        nextRaceText();
+        labelFit(c, finishHcp, cx, sy + dp(88f), 18f, TEXT, Paint.Align.CENTER, max);
+        if (pushesCalled > 0) {
+            label(c, finishPushes, cx, sy + dp(120f), 18f, pushesAnswered * 2 >= pushesCalled ? ACCENT : 0xFFFF8A80,
+                    Paint.Align.CENTER);
+        }
+        if (recruited != null) {
+            float ease = (float) (1 - Math.pow(1 - recruitAnim, 3));
+            bold(c, "", 0f, 0f, 25f, ACCENT, Paint.Align.CENTER);
+            float half = textPaint.measureText(finishRecruit) / 2f;
+            plate.setColor(MATE_COLORS[(mates.size() - 1) % MATE_COLORS.length]);
+            c.drawCircle(cx - half - dp(24f) - dp(120f) * (1f - ease),
+                    sy + dp(170f) - (float) Math.abs(Math.sin(recruitAnim * Math.PI)) * dp(26f), dp(13f), plate);
+            bold(c, finishRecruit, cx, sy + dp(179f), 25f, ACCENT, Paint.Align.CENTER);
+        }
+        bold(c, splitCount() >= 1 ? "TAP FOR THE SPLIT-BY-SPLIT" : "TAP TO ROW AGAIN", cx, h - dp(44f), 20f, 0xFFB9C7D8,
+                Paint.Align.CENTER);
+    }
+
+    /** Every 500 m against the reference crew, and the replay under it. */
+    private void overSplits(Canvas c, float h) {
+        float l = dp(24f);
+        float r = dp(1180f);
+        float cx = (l + r) / 2f;
+        plate(c, l, dp(20f), r, h - dp(20f), 0xF20D131D, 0xFF3A4A60, 2f);
+        String who = analysisCrew >= 0 ? crewName(analysisCrew) : "THE FIELD";
+        boldFit(c, "SPLIT BY SPLIT  vs  " + who, cx, dp(66f), 28f, ACCENT, Paint.Align.CENTER, r - l - dp(60f));
+        labelFit(c, String.format(java.util.Locale.US, "%d m  ·  %s  ·  yours %s, theirs %s", raceMeters,
+                        handicapOn ? "head start " + Math.round(handicap()) + " m" : "level start",
+                        clockC(finishTime), analysisCrew >= 0 ? clockC(resultTime[analysisCrew]) : "--:--"),
+                cx, dp(98f), 18f, 0xFFB9C7D8, Paint.Align.CENTER, r - l - dp(60f));
+        int n = splitCount();
+        float top = dp(136f);
+        float rowH = Math.min(dp(66f), dp(360f) / Math.max(1, n));
+        float mid = l + dp(800f);
+        float yoursX = l + dp(270f);
+        float theirsX = l + dp(450f);
+        label(c, "YOURS", yoursX, top, 16f, 0xFFB9C7D8, Paint.Align.RIGHT);
+        label(c, "THEIRS", theirsX, top, 16f, 0xFFB9C7D8, Paint.Align.RIGHT);
+        label(c, "LOST", mid - dp(40f), top, 16f, 0xFFB9C7D8, Paint.Align.RIGHT);
+        label(c, "TAKEN", mid + dp(40f), top, 16f, 0xFFB9C7D8, Paint.Align.LEFT);
+        plate.setColor(0xFF4A5C76);
+        c.drawRect(mid - dp(1f), top + dp(12f), mid + dp(1f), top + rowH * n + dp(12f), plate);
+        for (int k = 1; k <= n; k++) {
+            float reveal = Math.max(0f, Math.min(1f, (analysisT - 0.13f * (k - 1)) * 3.5f));
+            if (reveal <= 0f) {
+                continue;
+            }
+            float y = top + rowH * k + dp(2f);
+            double yours = youSplit[k] >= 0 ? youSplit[k] - (k > 1 ? youSplit[k - 1] : 0) : -1;
+            double theirs = analysisCrew >= 0 && !analysisPreStart[k]
+                    ? analysisSplit[k] - (k > 1 ? analysisSplit[k - 1] : 0) : -1;
+            label(c, plainM(k * 500), l + dp(130f), y, 18f, 0xFFB9C7D8, Paint.Align.RIGHT);
+            bold(c, yours > 0 ? PersonalBests.formatPace((float) yours) : "--:--", yoursX, y, 21f, TEXT,
+                    Paint.Align.RIGHT);
+            String their = analysisCrew < 0 ? "--:--" : analysisPreStart[k] ? "HEAD START"
+                    : theirs > 0 ? PersonalBests.formatPace((float) theirs) + (analysisProjected[k] ? "~" : "") : "--:--";
+            label(c, their, theirsX, y, analysisPreStart[k] ? 16f : 20f,
+                    analysisCrew >= 0 && !analysisPreStart[k] ? crewColor(analysisCrew) : 0xFFB9C7D8, Paint.Align.RIGHT);
+            if (yours <= 0 || theirs <= 0) {
+                continue;
+            }
+            float d = (float) (theirs - yours);            // positive: you took time out of them
+            float len = Math.min(dp(210f), Math.abs(d) * dp(34f)) * reveal;
+            plate.setColor(d >= 0 ? 0xFF35D0BA : 0xFFF0655D);
+            prect.set(d >= 0 ? mid : mid - len, y - dp(17f), d >= 0 ? mid + len : mid, y + dp(1f));
+            c.drawRect(prect, plate);
+            if (reveal > 0.6f) {
+                label(c, String.format(java.util.Locale.US, "%s%.1f s", d >= 0 ? "+" : "−", Math.abs(d)),
+                        d >= 0 ? mid + len + dp(10f) : mid - len - dp(10f), y, 18f, d >= 0 ? ACCENT : 0xFFFF8A80,
+                        d >= 0 ? Paint.Align.LEFT : Paint.Align.RIGHT);
+            }
+        }
+        float y = top + rowH * n + dp(42f);
+        labelFit(c, analysisWon, cx, y, 18f, ACCENT, Paint.Align.CENTER, r - l - dp(60f));
+        labelFit(c, analysisLost, cx, y + dp(28f), 18f, 0xFFFF8A80, Paint.Align.CENTER, r - l - dp(60f));
+
+        // The two boats down the course again, twelve times faster.
+        float ry = h - dp(118f);
+        float x0 = l + dp(50f);
+        float x1 = r - dp(50f);
+        double crewT = analysisCrew >= 0 ? resultTime[analysisCrew] : finishTime;
+        double youM = replayMetres(youSplit, 0, finishTime, replayT);
+        double crewM = analysisCrew >= 0 ? replayMetres(analysisSplit, handicap(), crewT, replayT) : 0;
+        label(c, "REPLAY  12x", x0, ry - dp(40f), 16f, 0xFFB9C7D8, Paint.Align.LEFT);
+        bold(c, String.format(java.util.Locale.US, "%s   %s", clockC(replayT), signedM(youM - crewM)), x1, ry - dp(40f), 20f,
+                youM >= crewM ? ACCENT : 0xFFFF8A80, Paint.Align.RIGHT);
+        plate.setColor(0xFF31425A);
+        prect.set(x0, ry - dp(3f), x1, ry + dp(3f));
+        c.drawRoundRect(prect, dp(3f), dp(3f), plate);
+        for (int k = 1; k <= n; k++) {
+            float x = x0 + (x1 - x0) * (k * 500f / raceMeters);
+            plate.setColor(k * 500 == raceMeters ? 0xFFF5C518 : 0xFF8FA2BC);
+            c.drawRect(x - dp(1.5f), ry - dp(12f), x + dp(1.5f), ry + dp(12f), plate);
+        }
+        if (analysisCrew >= 0) {
+            mark(c, x0 + (x1 - x0) * (float) Math.min(1, crewM / raceMeters), ry, dp(9f), crewColor(analysisCrew));
+        }
+        mark(c, x0 + (x1 - x0) * (float) Math.min(1, youM / raceMeters), ry, dp(12f), ACCENT);
+        bold(c, "TAP TO ROW AGAIN", cx, h - dp(44f), 20f, 0xFFB9C7D8, Paint.Align.CENTER);
     }
 
     /* ---------- the 3.27.0 camera and the motion on the water ---------- */
@@ -3322,26 +4123,6 @@ class PaceBoatGame extends GameView {
         if (state == State.FINISHED) {
             return;
         }
-        int best = 0;
-        for (int l = 1; l < LANES; l++) {
-            if (laneBoost(l) > laneBoost(best)) {
-                best = l;
-            }
-        }
-        boolean worthIt = best != youLane && laneBoost(best) - laneBoost(youLane) > 0.02f;
-        if (worthIt) {
-            if (laneHintSince < 0) {
-                laneHintSince = sessionSeconds;
-            }
-            if (!laneHintShown && sessionSeconds - laneHintSince > 3 && sessionSeconds > calloutUntil) {
-                laneHintShown = true;
-                callout = "FASTER WATER IN LANE " + (best + 1) + " - TAP IT";
-                calloutColor = ACCENT;
-                calloutUntil = sessionSeconds + 2.6;
-            }
-        } else {
-            laneHintSince = -1;
-        }
         for (int l = 0; l < LANES; l++) {
             float y = laneY(l, waterTop, waterBottom);
             float b = laneBoost(l);
@@ -3358,7 +4139,7 @@ class PaceBoatGame extends GameView {
             }
             rect.set(dp(6f), y - dp(27f), dp(64f), y + dp(12f));
             scenePaint.setStyle(Paint.Style.FILL);
-            if (worthIt && l == best) {
+            if (bestWorthIt && l == bestLane) {
                 float pulse = 0.5f + 0.5f * (float) Math.sin(sessionSeconds * 8);
                 scenePaint.setStyle(Paint.Style.STROKE);
                 scenePaint.setStrokeWidth(dp(2f));
@@ -3519,7 +4300,6 @@ class PaceBoatGame extends GameView {
         }
         float cx = w * 0.42f;
         float y0 = dp(8f);
-        handicapShown += (handicap() - handicapShown) * Math.min(1f, 4f * dt);
         panel(c, P_CHIP, cx - dp(78f), y0, cx + dp(78f), y0 + dp(30f), dp(9f),
                 handicapOn ? 0xD8173A44 : 0xC0202634, handicapOn ? 0xE00A1E26 : 0xC8121620,
                 handicapOn ? 0x9935D0BA : 0x664A5568);
@@ -3572,7 +4352,6 @@ class PaceBoatGame extends GameView {
 
     /** The last 250 m: gold pulses at the lane edges and speed lines once you are pushing. */
     private void drawSprintWater(Canvas c, float w, float waterTop, float waterBottom, float speed) {
-        sprintFlash = Math.max(0f, sprintFlash - 0.02f);
         float pulse = 0.5f + 0.5f * (float) Math.sin(sessionSeconds * 6);
         int a = (int) (70 + 100 * pulse + 80 * sprintFlash);
         scenePaint.setStyle(Paint.Style.FILL);
@@ -3827,6 +4606,16 @@ class PaceBoatGame extends GameView {
     private void stat(Canvas c, float x, float y, String value, String caption) {
         bold(c, value, x, y - dp(12f), 18f, TEXT, Paint.Align.CENTER);
         label(c, caption, x, y + dp(2f), 8.5f, DIM, Paint.Align.CENTER);
+    }
+
+    private void nextRaceText() {
+        if (finishHcpFor != nextFieldMetres || finishHcpOn != handicapOn) {
+            finishHcpFor = nextFieldMetres;
+            finishHcpOn = handicapOn;
+            finishHcp = String.format(java.util.Locale.US, "NEXT RACE: THE FIELD STARTS %.0f m %s%s",
+                    Math.abs(nextFieldMetres), nextFieldMetres >= 0 ? "UP" : "BACK",
+                    handicapOn ? "" : "  (HANDICAP OFF)");
+        }
     }
 
     /** Places, margins, splits and a last word from the field - worked out once, drawn every frame. */
@@ -4106,13 +4895,7 @@ class PaceBoatGame extends GameView {
         drawSeriesPips(c, w / 2f, sy, true);
         bold(c, seriesLine, w / 2f, sy + dp(30f), seriesJustDecided() ? 20f : 14f,
                 seriesDecided ? (seriesYou >= 2 ? ACCENT : BAD) : WARN, Paint.Align.CENTER);
-        if (finishHcpFor != nextFieldMetres || finishHcpOn != handicapOn) {
-            finishHcpFor = nextFieldMetres;
-            finishHcpOn = handicapOn;
-            finishHcp = String.format(java.util.Locale.US, "NEXT RACE: THE FIELD STARTS %.0f m %s%s",
-                    Math.abs(nextFieldMetres), nextFieldMetres >= 0 ? "UP" : "BACK",
-                    handicapOn ? "" : "  (HANDICAP OFF)");
-        }
+        nextRaceText();
         String hcp = finishHcp;
         label(c, hcp, w / 2f, sy + dp(48f), 11f, DIM, Paint.Align.CENTER);
         finishW = Math.max(widest, dimPaint.measureText(hcp));
@@ -4123,7 +4906,6 @@ class PaceBoatGame extends GameView {
 
         // A crew joining: their boat pulls alongside and the rower comes aboard.
         if (recruited != null) {
-            recruitAnim = Math.min(1.0, recruitAnim + dt * 0.7);
             float ry = h * 0.885f;
             float ease = (float) (1 - Math.pow(1 - recruitAnim, 3));
             float mx = w / 2f - dp(150f) + dp(120f) * ease;
@@ -4145,7 +4927,6 @@ class PaceBoatGame extends GameView {
      * that won it and the segment that cost it, and a 12x replay of the two boats down the course.
      */
     private void drawSplitAnalysis(Canvas c, float w, float h, float dt) {
-        analysisT += dt;
         finishOverlay(c, w, h);
         scenePaint.setStyle(Paint.Style.FILL);
         scenePaint.setColor(0x60040810);
@@ -4228,11 +5009,6 @@ class PaceBoatGame extends GameView {
         float x0 = w * 0.12f;
         float x1 = w * 0.88f;
         double crewFinishT = analysisCrew >= 0 ? resultTime[analysisCrew] : finishTime;
-        double total = Math.max(finishTime, crewFinishT);
-        replayT += dt * 12.0;
-        if (replayT > total + 1.6) {
-            replayT = 0;
-        }
         glass(c, P_REPLAY, x0 - dp(20f), ry - dp(48f), x1 + dp(20f),
                 ry + dp(30f));
         label(c, "REPLAY  ·  12x", x0, ry - dp(30f), 9f, DIM, Paint.Align.LEFT);

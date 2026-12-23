@@ -42,9 +42,9 @@ final class GameInfo {
      * the rower opens that card's popup with this version recorded under {@link #seenKey}.
      */
     private static final String[][] NEW_LOOK = {
-            {"ZOMBIE RUN", "3.26"}, {"ROW RUNNER", "3.26"}, {"RIVER", "3.39"}, {"SKYLINE", "3.26"},
+            {"ZOMBIE RUN", "3.41"}, {"ROW RUNNER", "3.26"}, {"RIVER", "3.39"}, {"SKYLINE", "3.26"},
             {"COACH", "3.26"},
-            {"TUG OF WAR", "3.27"}, {"NIGHT GRID", "3.27"}, {"CANYON", "3.40"}, {"RACE", "3.27"},
+            {"TUG OF WAR", "3.27"}, {"NIGHT GRID", "3.27"}, {"CANYON", "3.40"}, {"RACE", "3.41"},
             {"WAVE RIDER", "3.27"},
             {"COMICS", "3.33"}, {"STARSHIP", "3.38"}, {"DUNGEON", "3.33"}, {"COAST FLIGHT", "3.38"},
             {"FIRE BRIGADE", "3.35"},
@@ -82,7 +82,7 @@ final class GameInfo {
             case "COAST FLIGHT":
                 return "A real gull, feather by feather: your pull is the downstroke, and it glides while you recover. The coast, sea and sky around it are redrawn to match, and now and then the camera swings out beside you.";
             case "ZOMBIE RUN":
-                return "Your runner lunges on every drive - watch the gap stretch. The camera keeps the whole horde in view.";
+                return "A real street at night now: the horde fills the road behind you, and the gap is how close they really are. Your runner lunges on every drive.";
             case "ROW RUNNER":
                 return "Twice the size, crisp pixel art. The drive is the push; stomps freeze for impact.";
             case "RIVER":
@@ -98,7 +98,7 @@ final class GameInfo {
             case "CANYON":
                 return "FLY is real 3D: a biplane down a red-rock canyon, over the river and under the arches, from afternoon light to dusk. DRIVE is real 3D too: an open buggy on the canyon floor, a rival beside you and a truck filling your mirror.";
             case "RACE":
-                return "Broadcast camera on your boat - the gap is drawn on the water, with a coach launch and a cheering bank.";
+                return "DUEL is real 3D: a summer-evening regatta, your sculler pulling when you pull, rival crews alongside and a grandstand roaring you home.";
             case "WAVE RIDER":
                 return "You are the surfer - pump on the drive, carve the face, ride the barrel, wipe out for real.";
             default:
@@ -356,6 +356,7 @@ final class GameInfo {
                                 "Tap MODE for DUEL or PACK - PACK chases three crews on the clock",
                                 "Tap VS to change opponent: RIVALS, BEST+LAST, PACE, BEST, LAST",
                                 "Tap the distance chip: 500, 1000, 2000 or 5000 m",
+                                "In DUEL, tap LANE 1 to 4 at the bottom left for faster water",
                                 "Rivals row off your recent average - where you push decides it"});
             case "CREW BOAT":
                 return new GameInfo(title,
