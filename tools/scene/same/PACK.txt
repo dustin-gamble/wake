@@ -1,0 +1,1 @@
+(fx\..*|shake\.d[xy]|crew(Key|Line)[12]|driveKey.*|g(A|B|H|Id|Next|Val)|gain(Key|Text)|gapScale(Hi|Lo|Key)|gapTrace(Key|Now|Valid)|glyph.*|pierHalf|recordLine(Text|Time)|recordPace(Key|Text)|ridge.*|tag(Half|Ink[12]|Line[12]|Strap|X|Y)|perf.*|unseenPosted|page.*)(\[.*)?

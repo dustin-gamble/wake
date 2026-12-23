@@ -49,6 +49,11 @@ var Fleet = (function () {
     return { hull: mixC(c, K, 0.16), stripe: W, deck: mixC(c, W, 0.12), inside: [70, 78, 88], skin: SKINS[who % 5], top: mixC(c, K, 0.05), hoop: W, shorts: [28, 34, 46], sock: [240, 240, 240], shoe: [230, 234, 238],
       hair: HAIRS[who % 5], cap: who % 2 ? c : W, lens: [22, 26, 34], grip: mixC(c, K, 0.3), shaft: [34, 38, 46], blade: mixC(c, W, 0.08), tip: W, tail: tail ? 1 : 0 };
   }
+  /** The same colour with the milk taken out of it: PACK's are pastels, and two of them all but the same in low sun. */
+  function deep(c) {
+    var m = Math.min(c[0], c[1], c[2]);
+    return [c[0] - m * 0.62, c[1] - m * 0.62, c[2] - m * 0.42];
+  }
   /** Someone rowing in another boat's colours: you, taken on as a mate, or a boat that is not there. */
   function ghostly(c) {
     var W = [255, 255, 255];
@@ -101,7 +106,7 @@ var Fleet = (function () {
         b.cyc = c[3];
       }
       b.on = true;
-      b.d.set(c[0], c[1]);
+      b.d.set(s.m ? apart(c[0], y[0]) : c[0], c[1]);
       b.v = c[1];
       b.lat.set(across(c[2]), 0);
       var e = c[3] - b.cyc;
@@ -113,7 +118,7 @@ var Fleet = (function () {
         b.rgb = c[5];
         b.ghost = c[6] & 1;
         b.col = [(c[5] >> 16) & 255, (c[5] >> 8) & 255, c[5] & 255];
-        b.kit = [b.ghost ? ghostly(b.col) : kit(b.col, i * 2 + 1, i === 1)];
+        b.kit = [b.ghost ? ghostly(b.col) : kit(s.m ? deep(b.col) : b.col, i * 2 + 1, i === 1)];
       }
     }
     if (s.n) {
@@ -126,7 +131,12 @@ var Fleet = (function () {
   }
 
   /** From the game's lanes to metres right of the middle. */
-  function across(l) { return RaceView.m ? (l - 0.5) * 26 : (l - 1.5) * 9; }
+  function across(l) { return RaceView.m ? (l - 0.5) * 30 : (l - 1.5) * 9; }
+  /** In PACK the rules hold a boat 6.3 m off the one in front; a hull is 8.2 m long. So the last few metres are drawn out a little. */
+  function apart(d, mine) {
+    var q = d - mine;
+    return mine + (q < 0 ? -1 : 1) * (Math.abs(q) + 2.6 * smoothstep(0, 6.3, Math.abs(q)));
+  }
 
   /* ---------------- the stroke ---------------- */
 
@@ -320,7 +330,8 @@ var Fleet = (function () {
     var far = b.gone;
     D.pin(b.x - cam.x, -cam.y - 0.02 + b.dip * 0.5 + 0.012 * Math.sin(t * 1.9 + b.i * 2), b.z - cam.z, b.h, 0.012 * Math.sin(t * 1.3 + b.i));
     // Far off, a little larger than life, or a boat 60 m ahead is a scratch on the water.
-    D.q = 1 + 0.35 * smoothstep(35, 120, far) + 0.5 * smoothstep(120, 300, far);
+    // (PACK's crews are the thing you are chasing, often 40 m off in mist.)
+    D.q = 1 + (RaceView.m ? 0.8 * smoothstep(20, 75, far) : 0.35 * smoothstep(35, 120, far)) + 0.5 * smoothstep(120, 300, far);
     o.p = clamp(b.p, 0, 1);
     o.lift = b.lift;
     o.square = b.square;
@@ -546,6 +557,7 @@ var Fleet = (function () {
 
   function birds() {
     if (RaceView.m) {
+      Pack.life(D);
       return;
     }
     // Swans and ducks by the reeds; gulls over the course.

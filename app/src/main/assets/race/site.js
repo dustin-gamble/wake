@@ -157,7 +157,8 @@ var Build = (function () {
   }
 
   /** Two masts and a cable across the water, small flags along it and a name in the middle. */
-  function gantry(c, s, H, cell, w, h) {
+  function gantry(c, s, H, cell, w, h, off) {
+    off = off || 0;                             // the board's middle, metres right of the rope's
     var a = [0, 0, 0];
     var b = [0, 0, 0];
     var el = c.edge(-1, s) + 1.4;
@@ -183,7 +184,7 @@ var Build = (function () {
     Site.cloths();
     Site.again();
     for (k = -1; k <= 1; k += 2) {
-      var from = w / 2 + 0.6;
+      var from = w / 2 + 0.6 + k * off;
       var to = (k < 0 ? el : er) - 0.8;
       var n = Math.max(1, Math.round((to - from) / 8));
       for (var i = 0; i < n; i++) {
@@ -194,9 +195,9 @@ var Build = (function () {
     }
     Site.signs();
     Site.again();
-    var y = sag(0) - 0.25;
+    var y = sag(off) - 0.25;
     for (k = -1; k <= 1; k += 2) {
-      Kit.face([k * w / 2, y - h, k * 0.05], [-k * w / 2, y - h, k * 0.05], [-k * w / 2, y, k * 0.05], [k * w / 2, y, k * 0.05], cell, [222, 240, 255], 1, 1, null, [0, 0, k], 1);
+      Kit.face([off + k * w / 2, y - h, k * 0.05], [off - k * w / 2, y - h, k * 0.05], [off - k * w / 2, y, k * 0.05], [off + k * w / 2, y, k * 0.05], cell, [222, 240, 255], 1, 1, null, [0, 0, k], 1);
       // (Read from down the course: its left is the reader's left.)
     }
   }

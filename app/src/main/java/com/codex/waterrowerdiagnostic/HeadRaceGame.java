@@ -82,6 +82,11 @@ final class HeadRaceGame extends GameView {
 
         double distanceAt(double t, int meters) {
             double T = finishTime;
+            // Home is home. The sum below can end at 499.99999999999994 of 500 m, and a crew that never counted as finished
+            // stayed parked on the line: anyone behind her was held 6 m short and the race never ended (until 3.42).
+            if (T > 0 && t >= T) {
+                return meters;
+            }
             double base = meters / T;
             double tt = Math.max(0.0, Math.min(t, T));
             return base * (tt + shape * (0.5 * tt - tt * tt / (2 * T)));
@@ -95,6 +100,11 @@ final class HeadRaceGame extends GameView {
             return (float) ((finishTime > 0 ? 1 : 0) * (1 + shape * (0.5 - t / T)));
         }
     }
+
+    /** The 3D picture (3.42). Everything it is told goes through {@link #sceneState}. */
+    private final ScenePage page = new ScenePage(getContext(), "race", "RACE", "race/race.html", this, this::drawOverlay);
+    /** Counts races, so the page knows a new one from a jump. */
+    private int raceId;
 
     private final PersonalBests bests;
     private final RiverRenderer river;
@@ -324,6 +334,8 @@ final class HeadRaceGame extends GameView {
     private final RiverScenery scenery;
     private final Fx.Particles fx = new Fx.Particles();
     private int lastAhead = -1;
+    /** Crews ahead of you on the clock, as of this frame's step. */
+    private int aheadNow;
     private String callout = "";
     private int calloutColor = ACCENT;
     private double calloutUntil;
@@ -936,6 +948,8 @@ final class HeadRaceGame extends GameView {
 
     @Override
     protected void onStart() {
+        page.open();
+        raceId++;
         phase = Phase.READY;
         placing = 0;
         gapCount = 0;
@@ -1039,7 +1053,38 @@ final class HeadRaceGame extends GameView {
         radio("COX", "Sit ready. Row through a crew and you get eight seconds in its puddles.",
                 ACCENT, 5.5);
         refreshPlates();
+        settleView();
     }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        page.open();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        page.close();
+    }
+
+    @Override
+    android.view.View pageView() {
+        return page;
+    }
+
+    @Override
+    protected boolean coveredByPage() {
+        return page.covers();
+    }
+
+    /** The card under the marshal's plates; the boss between the course bar and the crews. */
+    @Override
+    float[] shuffleSpots() {
+        return page.covers() ? SHUFFLE_SPOTS : null;
+    }
+
+    private static final float[] SHUFFLE_SPOTS = {12f, 300f, 536f, 290f};
 
     /** Bridges and bends as fractions of the chosen course, so every distance gets a full course. */
     private void buildCourse() {
@@ -1064,6 +1109,7 @@ final class HeadRaceGame extends GameView {
             bendEnd[i] = cs.bends[i][1] * raceMeters;
             bendInside[i] = (int) cs.bends[i][2];
         }
+        describeCourse(cs);
     }
 
     /* ---------- choosing a course ---------- */
@@ -1409,6 +1455,9 @@ final class HeadRaceGame extends GameView {
         if (event.getAction() == MotionEvent.ACTION_DOWN) {
             float x = event.getX();
             float y = event.getY();
+            if (page.covers()) {
+                return tapOverPage(x, y) || super.onTouchEvent(event);
+            }
             // The plates are checked first: on the finish screen every other tap races again.
             if (phase != Phase.RACING && coursePillR > coursePillL
                     && x >= coursePillL && x <= coursePillR && y >= coursePillT && y <= coursePillB) {
@@ -1626,6 +1675,7 @@ final class HeadRaceGame extends GameView {
                 prevRel[i] = rel;
             }
             if (blocked && !wasBlocked) {
+                page.event("held", blockedBy);
                 shake.kick(dp(3f));
                 if (now - blockedSaidAt > 8) {
                     blockedSaidAt = now;
@@ -1652,6 +1702,7 @@ final class HeadRaceGame extends GameView {
                             float out = yourLat < p ? p - edge : p + edge;
                             yourLat = clamp01(out < 0f || out > 1f ? (yourLat < p ? p + edge : p - edge) : out);
                             tapTarget = -1f;
+                            page.event("pier", b, p < 0.5f ? 0 : 1);
                             shake.kick(dp(9f));
                             fx.burst(lastRowX(), yourY, 30, dp(180f), 0.8f, dp(3.5f), 0xEEDDF2FF, true);
                             callout = "HIT THE PIER!  -" + (int) PIER_PENALTY_M + " m";
@@ -1715,6 +1766,7 @@ final class HeadRaceGame extends GameView {
             double rel = rivalWater[i] - course;
             if (waterAhead[i] && rel < -0.5) {
                 waterAhead[i] = false;
+                page.event("pass", i);
                 fx.burst(lastRowX(), yourY, 26, dp(160f), 0.9f, dp(3f), 0xFFF5C518, true);
                 // The pass pays only once per crew per 20 s, so rocking past the same stern
                 // cannot be farmed into a permanent 8%.
@@ -1740,6 +1792,7 @@ final class HeadRaceGame extends GameView {
                 }
             } else if (!waterAhead[i] && rel > 0.5) {
                 waterAhead[i] = true;
+                page.event("passed", i);
                 callout = "THE " + rivals[i].name + " COMES THROUGH";
                 calloutColor = BAD;
                 calloutUntil = now + 1.8;
@@ -1896,6 +1949,25 @@ final class HeadRaceGame extends GameView {
         lastLaneH = laneH;
         float ppm = w / 80f;
         float gapM = dp(150f) / ppm;
+        stepFrame(w, h, dt, gapM, ppm);
+        stepView(dt);
+        if (page.covers()) {
+            page.step();
+            if (page.feedDue()) {
+                page.feed(sceneState());
+            }
+            return;
+        }
+        drawFlat(c, w, h, dt, gapM, ppm);
+    }
+
+    /**
+     * Everything the race does in one frame, in the order it has always been done, with nothing drawn: the
+     * same whether the 3D page or the old flat picture is on the screen. What the flat picture used to move
+     * along as it drew - the placing and its calls, the crowd, the commentary's scroll, the plates' places -
+     * is moved along here, because the commentary and the taps depend on it.
+     */
+    private void stepFrame(float w, float h, float dt, float gapM, float ppm) {
         updateRace(dt, gapM, ppm);
 
         double t = raceTime();
@@ -1915,19 +1987,64 @@ final class HeadRaceGame extends GameView {
                 gapCount = Math.min(GAP_SAMPLES, gapCount + 1);
             }
         }
+        shake.step(dt);
+        fx.step(dt, dp(260f));
+        yourY = latY(yourLat);
+        // Live placing on the clock: rivals who had covered more water at your elapsed time.
+        int ahead = 0;
+        for (int i = 0; i < 3; i++) {
+            if (rivals[i].distanceAt(t, raceMeters) > you && phase != Phase.READY) {
+                ahead++;
+            }
+            float target = Math.max(dp(36f), Math.min(w - dp(36f), w * 0.40f + (float) (rivalWater[i] - you) * ppm));
+            if (rivalX[i] == 0f) {
+                rivalX[i] = target;
+            }
+            rivalX[i] += (target - rivalX[i]) * Math.min(1f, 6f * dt);
+        }
+        if (phase == Phase.RACING) {
+            if (lastAhead >= 0 && ahead != lastAhead && sessionSeconds > calloutUntil - 0.6) {
+                boolean gained = ahead < lastAhead;
+                callout = gained ? (ahead == 0 ? "YOU LEAD ON THE CLOCK!" : "UP A PLACE ON TIME")
+                        : "DOWN A PLACE ON TIME";
+                calloutColor = gained ? ACCENT : BAD;
+                calloutUntil = sessionSeconds + 1.8;
+                if (gained) {
+                    fx.burst(lastRowX(), yourY, 26, dp(160f), 0.9f, dp(3f), 0xFFF5C518, true);
+                }
+            }
+            if (lastAhead >= 0 && ahead != lastAhead) {
+                say(ahead == 0 ? "On the clock, you lead the race!" : "On the clock you're now "
+                        + ordinal(ahead + 1).toLowerCase(java.util.Locale.US) + ".", ahead < lastAhead ? ACCENT : BAD);
+            }
+            lastAhead = ahead;
+        }
+        aheadNow = ahead;
+        // The crowd follows the race: loud when you lead, quiet when you trail.
+        float cheerTarget = phase == Phase.DONE ? (placing == 1 ? 1f : 0.3f)
+                : phase == Phase.RACING ? (ahead == 0 ? 1f : ahead == 1 ? 0.5f : 0.15f) : 0f;
+        cheer += (cheerTarget - cheer) * Math.min(1f, 2f * dt);
+        placePlates(w);
+        stepTicker(w, dt);
+    }
+
+    /** The picture as it was before the 3D page, and still is if the page cannot run. */
+    private void drawFlat(Canvas c, float w, float h, float dt, float gapM, float ppm) {
+        float waterTop = lastWaterTop;
+        float waterBottom = lastWaterBottom;
+        double t = raceTime();
+        double you = course;
+        int ahead = aheadNow;
         // Sky above the bank, so the header reads as a place rather than a dashboard.
         float bankTop = waterTop - dp(46f);
         drawSky(c, w, bankTop, you, ppm);
         float speed = boat.value();
-        shake.step(dt);
         c.save();
         c.translate(shake.dx, shake.dy);
         river.advance(phase == Phase.RACING ? speed : 0f, dt, ppm);
         river.drawWater(c, waterTop, waterBottom, w);
-        fx.step(dt, dp(260f));
 
         float yourX = w * 0.40f;
-        yourY = latY(yourLat);
         // The course, all of it scrolling with your metres.
         scenery.drawBank(c, w, waterTop - dp(46f), waterTop, you, ppm, sessionSeconds, cheer);
         // A head race has no lanes: buoys mark the edges of the course only.
@@ -1946,20 +2063,10 @@ final class HeadRaceGame extends GameView {
             scenery.drawFinishLine(c, finishX, waterTop, waterBottom, sessionSeconds);
         }
         drawPiers(c, w, waterTop, waterBottom, yourX, you, ppm);
-        // Live placing on the clock: rivals who had covered more water at your elapsed time.
-        int ahead = 0;
         for (int i = 0; i < 3; i++) {
             Rival r = rivals[i];
-            if (r.distanceAt(t, raceMeters) > you && phase != Phase.READY) {
-                ahead++;
-            }
             boolean started = sessionSeconds >= rivalStartAt[i];
             double d = rivalWater[i];
-            float target = Math.max(dp(36f), Math.min(w - dp(36f), yourX + (float) (d - you) * ppm));
-            if (rivalX[i] == 0f) {
-                rivalX[i] = target;
-            }
-            rivalX[i] += (target - rivalX[i]) * Math.min(1f, 6f * dt);
             float ly = latY(rivalLat[i]);
             // Each crew rows to its own rhythm, a little off yours and off each other's. Sharing
             // one phase put all four boats at the catch on the same frame, which reads as four
@@ -2012,27 +2119,6 @@ final class HeadRaceGame extends GameView {
             tagInk1[i] = started && d > you ? r.color : DIM;
             tagInk2[i] = sec >= 0 ? ACCENT : BAD;
         }
-        if (phase == Phase.RACING) {
-            if (lastAhead >= 0 && ahead != lastAhead && sessionSeconds > calloutUntil - 0.6) {
-                boolean gained = ahead < lastAhead;
-                callout = gained ? (ahead == 0 ? "YOU LEAD ON THE CLOCK!" : "UP A PLACE ON TIME")
-                        : "DOWN A PLACE ON TIME";
-                calloutColor = gained ? ACCENT : BAD;
-                calloutUntil = sessionSeconds + 1.8;
-                if (gained) {
-                    fx.burst(yourX, yourY, 26, dp(160f), 0.9f, dp(3f), 0xFFF5C518, true);
-                }
-            }
-            if (lastAhead >= 0 && ahead != lastAhead) {
-                say(ahead == 0 ? "On the clock, you lead the race!" : "On the clock you're now "
-                        + ordinal(ahead + 1).toLowerCase(java.util.Locale.US) + ".", ahead < lastAhead ? ACCENT : BAD);
-            }
-            lastAhead = ahead;
-        }
-        // The crowd follows the race: loud when you lead, quiet when you trail.
-        float cheerTarget = phase == Phase.DONE ? (placing == 1 ? 1f : 0.3f)
-                : phase == Phase.RACING ? (ahead == 0 ? 1f : ahead == 1 ? 0.5f : 0.15f) : 0f;
-        cheer += (cheerTarget - cheer) * Math.min(1f, 2f * dt);
         if (phase != Phase.READY && ahead == 0) {
             Fx.glow(c, yourX, yourY, dp(90f), 0x44F5C518);
         }
@@ -2168,15 +2254,12 @@ final class HeadRaceGame extends GameView {
                 DIM, Paint.Align.RIGHT);
         drawRecordLine(c, t);
         drawDayBanner(c, w);
-        float plateRight = dp(16f) + Math.min(w * 0.40f, dp(400f));
+        float plateRight = plateRight(w);
         if (phase == Phase.RACING) {
-            // The plates belong to the marshalling area: mid-race a tap is for the line you row.
-            coursePillR = coursePillL;
-            eventPillR = eventPillL;
             drawRadio(c, dp(16f), dp(46f), plateRight, dp(116f));
             drawBoostMeter(c, w, waterTop);
         } else {
-            drawPlates(c, dp(16f), dp(30f), plateRight);
+            drawPlates(c);
             // Beside the plates, clear of the centre placing and the top-right drive panel.
             float radioLeft = plateRight + dp(10f);
             drawRadio(c, radioLeft, dp(46f), Math.min(radioLeft + dp(380f), w * 0.5f - dp(30f)), dp(116f));
@@ -2201,7 +2284,29 @@ final class HeadRaceGame extends GameView {
             drawBoard(c, dp(10f), panelTop, panelMid - dp(6f), panelBottom);
             drawStrokeBars(c, panelMid + dp(6f), panelTop, w - dp(10f), panelBottom);
         }
-        drawTicker(c, w, tickTop, h, dt);
+        drawTicker(c, w, tickTop, h);
+    }
+
+    private float plateRight(float w) {
+        return dp(16f) + Math.min(w * 0.40f, dp(400f));
+    }
+
+    /** Where the two tap plates of the flat picture are. */
+    private void placePlates(float w) {
+        if (phase == Phase.RACING) {
+            // The plates belong to the marshalling area: mid-race a tap is for the line you row.
+            coursePillR = coursePillL;
+            eventPillR = eventPillL;
+            return;
+        }
+        coursePillL = dp(16f);
+        coursePillT = dp(30f);
+        coursePillR = plateRight(w);
+        coursePillB = coursePillT + dp(40f);
+        eventPillL = coursePillL;
+        eventPillT = coursePillB + dp(6f);
+        eventPillR = coursePillR;
+        eventPillB = eventPillT + dp(40f);
     }
 
     private void finishRace(double t) {
@@ -2249,6 +2354,8 @@ final class HeadRaceGame extends GameView {
         // addToBoard does not touch them, so the debrief is fixed from this moment on.
         buildSplitRows();
         settleEvent();
+        buildCard();
+        page.event("line", placing, boardRank == 0 ? 1 : 0);
     }
 
     /** Heats send two crews through, the repechage one, and the final hands out the medal. */
@@ -2615,6 +2722,9 @@ final class HeadRaceGame extends GameView {
     /* ---------- commentary ticker ---------- */
 
     private void say(String text, int color) {
+        saidText = text;
+        saidColor = color;
+        saidAt = sessionSeconds;
         if (tickCount == TICK_MAX) {
             dropFirstTick();
         }
@@ -2650,21 +2760,12 @@ final class HeadRaceGame extends GameView {
         return end;
     }
 
-    private void drawTicker(Canvas c, float w, float top, float bottom, float dt) {
-        vFill(c, G_TICKER, TICKER_COLS, STOPS2, 0f, top, w, bottom, 0f);
-        panel.setColor(0xFF1C2736);
-        c.drawRect(0, top, w, top + dp(1f), panel);
+    /**
+     * The commentary's scroll. Rules wait on it: nobody chatters while there is still a line to read, so it
+     * runs in every frame, drawn or not.
+     */
+    private void stepTicker(float w, float dt) {
         float tagR = dp(62f);
-        // The LIVE bug breathes, like the one in the corner of a broadcast.
-        float live = 0.5f + 0.5f * (float) Math.sin(sessionSeconds * 3);
-        Fx.glow(c, (dp(8f) + tagR - dp(6f)) / 2f, (top + bottom) / 2f, dp(34f),
-                ((int) (0x20 + 0x40 * live) << 24) | (BAD & 0x00FFFFFF));
-        panel.setColor(BAD);
-        c.drawRoundRect(dp(8f), top + dp(5f), tagR - dp(6f), bottom - dp(5f), dp(4f), dp(4f), panel);
-        panel.setColor(0x38FFFFFF);
-        c.drawRoundRect(dp(9f), top + dp(6f), tagR - dp(7f), (top + bottom) / 2f, dp(3f), dp(3f), panel);
-        bold(c, "LIVE", (dp(8f) + tagR - dp(6f)) / 2f, (top + bottom) / 2f + dp(4f), 10f, 0xFFFFFFFF,
-                Paint.Align.CENTER);
         // Place anything new off the right edge, behind whatever is still scrolling.
         float prevEnd = w - dp(60f);
         for (int k = 0; k < tickCount; k++) {
@@ -2682,6 +2783,23 @@ final class HeadRaceGame extends GameView {
         while (tickCount > 0 && tickX[0] + tickW[0] < tagR) {
             dropFirstTick();
         }
+    }
+
+    private void drawTicker(Canvas c, float w, float top, float bottom) {
+        vFill(c, G_TICKER, TICKER_COLS, STOPS2, 0f, top, w, bottom, 0f);
+        panel.setColor(0xFF1C2736);
+        c.drawRect(0, top, w, top + dp(1f), panel);
+        float tagR = dp(62f);
+        // The LIVE bug breathes, like the one in the corner of a broadcast.
+        float live = 0.5f + 0.5f * (float) Math.sin(sessionSeconds * 3);
+        Fx.glow(c, (dp(8f) + tagR - dp(6f)) / 2f, (top + bottom) / 2f, dp(34f),
+                ((int) (0x20 + 0x40 * live) << 24) | (BAD & 0x00FFFFFF));
+        panel.setColor(BAD);
+        c.drawRoundRect(dp(8f), top + dp(5f), tagR - dp(6f), bottom - dp(5f), dp(4f), dp(4f), panel);
+        panel.setColor(0x38FFFFFF);
+        c.drawRoundRect(dp(9f), top + dp(6f), tagR - dp(7f), (top + bottom) / 2f, dp(3f), dp(3f), panel);
+        bold(c, "LIVE", (dp(8f) + tagR - dp(6f)) / 2f, (top + bottom) / 2f + dp(4f), 10f, 0xFFFFFFFF,
+                Paint.Align.CENTER);
         c.save();
         c.clipRect(tagR, top, w, bottom);
         float base = (top + bottom) / 2f + dp(4.5f);
@@ -3080,11 +3198,9 @@ final class HeadRaceGame extends GameView {
     }
 
     /** The two tap plates in the marshalling area: which course, and where you are in the event. */
-    private void drawPlates(Canvas c, float l, float t, float r) {
-        coursePillL = l;
-        coursePillT = t;
-        coursePillR = r;
-        coursePillB = t + dp(40f);
+    private void drawPlates(Canvas c) {
+        float l = coursePillL;
+        float r = coursePillR;
         plate(c, coursePillL, coursePillT, coursePillR, coursePillB, plateCourseTop, plateCourseSub, ACCENT);
         if (r - l > dp(340f)) {
             // On a narrow plate the blurb would run under the schematic; the blurb is the useful
@@ -3092,10 +3208,6 @@ final class HeadRaceGame extends GameView {
             drawCourseGlyph(c, r - dp(46f), (coursePillT + coursePillB) / 2f, dp(64f));
         }
 
-        eventPillL = l;
-        eventPillT = coursePillB + dp(6f);
-        eventPillR = r;
-        eventPillB = eventPillT + dp(40f);
         int colour = eventActive() ? 0xFFF5C518 : eventWaiting ? WARN : DIM;
         plate(c, eventPillL, eventPillT, eventPillR, eventPillB, plateEventTop, plateEventSub, colour);
         if (eventActive()) {
@@ -3382,6 +3494,1101 @@ final class HeadRaceGame extends GameView {
                     Paint.Align.RIGHT);
         }
         label(c, splitsFooter, l + dp(14f), b - dp(7f), 9.5f, FAINT, Paint.Align.LEFT);
+    }
+
+    /* ---------- what the 3D page is told (3.41) ---------- */
+
+    /** The river is thirty metres across in the picture, so the 0..1 of the rules is 30 m. */
+    private static final float RIVER_M = 30f;
+    /**
+     * The lens over the race: metres astern of your rowlocks, metres up, the angle it takes in from top to
+     * bottom, and how far under the middle of the picture your boat sits. The page is told these, because a tap
+     * on the water is worked back through the very same lens to the line it points at ({@link #latAt}).
+     */
+    private static final float VIEW_BACK = 6.6f;
+    private static final float VIEW_HIGH = 2.3f;
+    private static final float VIEW_FOV = 38f;
+    private static final float VIEW_LOW = 0.40f;
+    /** Where each boat is drawn across the river: yours last. The rules' line, reached at the pace of a boat. */
+    private final float[] seenLat = new float[4];
+    private final float[] seenVel = new float[4];
+    /** How far round to one side of your stern the lens stands, and how far it then looks aside. */
+    private float viewOrbit;
+    private float viewTurn;
+    /** And how far into the coming bend it has gone round already. */
+    private float viewInto;
+    private float viewOrbitVel;
+    /** How high the lens stands: over a boat that comes between it and yours, it goes up. */
+    private float viewHigh = VIEW_HIGH;
+    private int viewWho = -1;
+    private double viewHeld;
+
+    /** Every boat straight to its place, for a new race. */
+    private void settleView() {
+        for (int i = 0; i < 4; i++) {
+            seenLat[i] = i < 3 ? rivalLat[i] : yourLat;
+            seenVel[i] = 0f;
+        }
+        viewOrbit = 0f;
+        viewTurn = 0f;
+        viewInto = 0f;
+        viewHigh = VIEW_HIGH;
+        viewOrbitVel = 0f;
+        viewWho = -1;
+        viewHeld = 0;
+        cardAt = Double.POSITIVE_INFINITY;
+    }
+
+    /** The picture's own steps, run in every frame and read by no rule: the boats' drawn lines and the lens. */
+    private void stepView(float dt) {
+        if (dt <= 0f) {
+            return;
+        }
+        for (int i = 0; i < 4; i++) {
+            float goal = i < 3 ? rivalLat[i] : yourLat;
+            double at = i < 3 ? rivalWater[i] : course;
+            // A boat steers across the river; it is not slid. Between the piers there is no time to be late.
+            float most = 0.115f;
+            for (float b : bridgeM) {
+                if (at > b - 24 && at < b + 5) {
+                    most = 0.30f;
+                }
+            }
+            float v = Math.max(-most, Math.min(most, (goal - seenLat[i]) * 1.5f));
+            float push = (most > 0.2f ? 0.9f : 0.22f) * dt;
+            seenVel[i] += Math.max(-push, Math.min(push, v - seenVel[i]));
+            seenLat[i] = clamp01(seenLat[i] + seenVel[i] * dt);
+        }
+        // The crew the picture is about: the one you are reeling in, or alongside.
+        int best = -1;
+        double bestAt = 1e9;
+        for (int i = 0; i < 3; i++) {
+            if (!(sessionSeconds >= rivalStartAt[i]) || rivalWater[i] >= raceMeters) {
+                continue;
+            }
+            double rel = rivalWater[i] - course;
+            // Once their bow is behind your stern the story is the next crew, not this one.
+            double k = rel > -4 ? Math.abs(rel) : 60 - rel;
+            if (i == viewWho) {
+                k -= 3;
+            }
+            if (k < bestAt) {
+                bestAt = k;
+                best = i;
+            }
+        }
+        viewHeld += dt;
+        if (best != viewWho && (viewHeld > 2 || viewWho < 0)) {
+            viewWho = best;
+            viewHeld = 0;
+        }
+        float orbit = 0f;
+        float turn = 0f;
+        if (viewWho >= 0 && phase == Phase.RACING) {
+            float rel = (float) (rivalWater[viewWho] - course);
+            float side = (seenLat[viewWho] - seenLat[3]) * RIVER_M;
+            float sign = side >= 0f ? 1f : -1f;
+            float near = Math.max(0f, Math.min(1f, (26f - rel) / 26f));
+            if (rel > -7f) {
+                // From over the far shoulder, so that the crew ahead stands clear of your own sculler.
+                // Alongside, further round still, or they would be out of the picture.
+                float beside = Math.max(0f, Math.min(1f, (8f - rel) / 10f));
+                beside *= beside * (3f - 2f * beside);
+                orbit = sign * (0.12f + 0.20f * near * near + 0.46f * beside);
+                turn = (float) Math.atan2(side + Math.sin(orbit) * VIEW_BACK, Math.max(4f, rel + VIEW_BACK));
+                float most = 0.24f + 0.12f * beside;
+                turn = Math.max(-most, Math.min(most, (turn - orbit) * 0.55f));
+            }
+        }
+        if (orbit == 0f) {
+            for (int b = 0; b < bendStart.length; b++) {
+                if (course > bendStart[b] - 60 && course < bendEnd[b] - 20) {
+                    orbit = bendInside[b] == 0 ? -0.08f : 0.08f;
+                    turn = orbit;
+                }
+            }
+        }
+        for (float b : bridgeM) {
+            // Straight behind you through an arch: there is masonry on both sides.
+            if (course > b - 34 && course < b + 17) {
+                orbit *= 0.12f;
+            }
+        }
+        float ov = Math.max(-0.30f, Math.min(0.30f, (orbit - viewOrbit) * 0.9f));
+        viewOrbitVel += Math.max(-0.35f * dt, Math.min(0.35f * dt, ov - viewOrbitVel));
+        viewOrbit += viewOrbitVel * dt;
+        viewTurn += (turn - viewTurn) * Math.min(1f, 0.9f * dt);
+        float into = 0.5f * (heading(course + 34) - heading(course));
+        viewInto += (into - viewInto) * Math.min(1f, 1.2f * dt);
+        float up = VIEW_HIGH;
+        for (int i = 0; i < 3; i++) {
+            if (sessionSeconds >= rivalStartAt[i]) {
+                double rel = rivalWater[i] - course;
+                float along = (float) Math.abs(rel + (rel < 0 ? -2.6 : 2.6) + 7);
+                float aside = Math.abs((seenLat[i] - seenLat[3]) * RIVER_M + (float) Math.sin(viewOrbit + viewInto) * VIEW_BACK);
+                float free = Math.max(along - 4.6f, 0f) + Math.max(aside - 2.6f, 0f);
+                up = Math.max(up, 3.7f - (3.7f - VIEW_HIGH) * Math.min(1f, free / 5f));
+            }
+        }
+        viewHigh += (up - viewHigh) * Math.min(1f, 1.2f * dt);
+        settleHud();
+    }
+
+    /** Which way the drawn river runs at m metres, from the way it sets off: every bend turns it, eased in and out. */
+    private float heading(double m) {
+        float h = 0f;
+        for (int b = 0; b < bendStart.length; b++) {
+            float len = bendEnd[b] - bendStart[b];
+            float u = (float) Math.max(0, Math.min(1, (m - bendStart[b]) / len));
+            h += (bendInside[b] == 0 ? -1f : 1f) * Math.min(0.92f, len / 170f) * u * u * (3f - 2f * u);
+        }
+        return h;
+    }
+
+    /**
+     * The line across the river under a point of the picture: back through the lens to where the ray meets the
+     * water. Above the river, or too far up it to mean anything, the ray is cut off at forty metres.
+     */
+    private float latAt(float x, float y) {
+        float tan = (float) Math.tan(Math.toRadians(VIEW_FOV / 2));
+        float half = getHeight() / 2f;
+        float px = (x - getWidth() / 2f) / half * tan;
+        float py = (half - y) / half * tan;
+        double round = viewOrbit + viewInto;
+        double a = round + viewTurn;
+        double p = Math.atan(VIEW_LOW * tan) - Math.atan2(viewHigh - 0.62, VIEW_BACK);
+        double along = Math.cos(a) * (Math.cos(p) - py * Math.sin(p)) - px * Math.sin(a);
+        double across = Math.sin(a) * (Math.cos(p) - py * Math.sin(p)) + px * Math.cos(a);
+        double down = -(Math.sin(p) + py * Math.cos(p));
+        double flat = Math.sqrt(along * along + across * across);
+        double t = down > 0.001 ? Math.min(viewHigh / down, 40 / flat) : 40 / flat;
+        double metres = (seenLat[3] - 0.5f) * RIVER_M - Math.sin(round) * VIEW_BACK + across * t;
+        // The river bends away under the ray.
+        double on = along * t - Math.cos(round) * VIEW_BACK;
+        if (on > 0) {
+            metres -= (heading(course + on / 2) - heading(course)) * on;
+        }
+        return clamp01((float) (metres / RIVER_M + 0.5));
+    }
+
+    private static final String[] KIND = {"tide", "city", "mill", "loch"};
+    private final StringBuilder sb = new StringBuilder(900);
+    private int nameTurn;
+    /** The course as the page is told it: its kind, bends and bridges. Written once a course. */
+    private String courseWords = "";
+
+    private void describeCourse(Course cs) {
+        sb.setLength(0);
+        sb.append(",\"k\":\"").append(KIND[courseIndex]).append("\",\"B\":[");
+        for (int i = 0; i < cs.bends.length; i++) {
+            sb.append(i == 0 ? "[" : ",[");
+            num(cs.bends[i][0], 3).append(',');
+            num(cs.bends[i][1], 3).append(',').append((int) cs.bends[i][2]).append(']');
+        }
+        sb.append("],\"P\":[");
+        for (int i = 0; i < cs.bridges.length; i++) {
+            sb.append(i == 0 ? "[" : ",[");
+            num(cs.bridges[i], 3).append(',');
+            quoted(cs.bridgeNames[i % cs.bridgeNames.length]).append(']');
+        }
+        sb.append("],\"l\":[");
+        num(VIEW_BACK, 2).append(',');
+        num(VIEW_HIGH, 2).append(',');
+        num(VIEW_FOV, 1).append(',');
+        num(VIEW_LOW, 2).append(']');
+        courseWords = sb.toString();
+    }
+
+    /** A number with at most {@code places} decimals, no garbage. */
+    private StringBuilder num(double v, int places) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            return sb.append('0');
+        }
+        long scale = 1;
+        for (int i = 0; i < places; i++) {
+            scale *= 10;
+        }
+        long n = Math.round(Math.abs(v) * scale);
+        if (n == 0) {
+            return sb.append('0');
+        }
+        if (v < 0) {
+            sb.append('-');
+        }
+        sb.append(n / scale);
+        long part = n % scale;
+        if (part != 0) {
+            sb.append('.');
+            while (scale > 10 && part < scale / 10) {
+                sb.append('0');
+                scale /= 10;
+            }
+            while (part % 10 == 0) {
+                part /= 10;
+            }
+            sb.append(part);
+        }
+        return sb;
+    }
+
+    private StringBuilder num(String key, double v, int places) {
+        sb.append(",\"").append(key).append("\":");
+        return num(v, places);
+    }
+
+    private StringBuilder quoted(String s) {
+        sb.append('"');
+        for (int i = 0; i < s.length() && i < 60; i++) {
+            char ch = s.charAt(i);
+            if (ch == '"') {
+                sb.append('\'');
+            } else if (ch >= ' ' && ch != '\\') {
+                sb.append(ch);
+            }
+        }
+        return sb.append('"');
+    }
+
+    /** How far through its stroke crew {@code i} is, 0 at the catch: the rhythm the flat picture gives it. */
+    private double rivalStroke(int i) {
+        double turns = (sessionSeconds * (2.4 + i * 0.18) + i * 1.9) / (2 * Math.PI);
+        return turns - Math.floor(turns);
+    }
+
+    /**
+     * One message to the page, about twenty a second: where every boat is and how it is rowing, the line you
+     * have asked for, who is holding you up and which way round them the water is clear, and the wash you are in.
+     */
+    private CharSequence sceneState() {
+        sb.setLength(0);
+        sb.append("{\"m\":1").append(courseWords);
+        num("id", raceId, 0);
+        num("R", raceMeters, 0);
+        num("st", phase == Phase.READY ? 0 : phase == Phase.RACING ? 1 : 2, 0);
+        num("s", sessionSeconds, 2);
+        sb.append(",\"y\":[");
+        num(course, 2).append(',');
+        num(phase == Phase.READY ? 0f : boat.value(), 2).append(',');
+        num(seenLat[3], 4).append(',');
+        num(strokePhase(), 3).append(',').append(pulling() ? 1 : 0).append(',');
+        num(pullRatio(), 2).append(",0]");
+        for (int i = 0; i < 3; i++) {
+            boolean away = sessionSeconds >= rivalStartAt[i];
+            float v = away ? rivalSpeed[i] : 0f;
+            sb.append(i == 0 ? ",\"c\":[[" : ",[");
+            num(rivalWater[i], 2).append(',');
+            num(v, 2).append(',');
+            num(seenLat[i], 4).append(',');
+            num(rivalStroke(i), 3).append(',');
+            num(v > 0.3f ? (2.4 + i * 0.18) * 60 / (2 * Math.PI) : 0, 1).append(',').append(rivals[i].color & 0xFFFFFF).append(',');
+            sb.append((i == viewWho ? 2 : 0) + (rivalWater[i] >= raceMeters ? 8 : 0)).append(']');
+        }
+        sb.append(']');
+        num("h", cheer, 2);
+        num("a", viewOrbit + viewInto, 4);
+        num("u", viewTurn, 4);
+        num("H", viewHigh, 2);
+        if (tapTarget >= 0f && sessionSeconds < tapUntil) {
+            num("t", tapTarget, 3);
+        }
+        int who = threat();
+        if (who >= 0) {
+            sb.append(",\"v\":[").append(who).append(',').append(clearSide(who) < 0 ? -1 : 1).append(',')
+                    .append(blocked ? 1 : 0).append(']');
+        }
+        if (boostGain > 0f) {
+            num("bo", boostGain / BOOST_GAIN, 2);
+        }
+        if (phase == Phase.RACING) {
+            num("g", lastGain, 4);
+        }
+        if (phase == Phase.DONE) {
+            num("f", sessionSeconds >= cardAt ? 1 : 0, 0);
+            num("pl", placing, 0);
+        }
+        nameTurn = (nameTurn + 1) % 3;
+        sb.append(",\"n\":[").append(nameTurn).append(',');
+        quoted(rivals[nameTurn].name).append(']');
+        return sb.append('}');
+    }
+
+    /** The crew you are coming up behind on the line you hold, or -1. */
+    private int threat() {
+        if (phase != Phase.RACING) {
+            return -1;
+        }
+        float gapM = dp(150f) / (getWidth() / 80f);
+        int who = -1;
+        for (int i = 0; i < 3; i++) {
+            if (!(sessionSeconds >= rivalStartAt[i])) {
+                continue;
+            }
+            double rel = rivalWater[i] - course;
+            if (rel > 0 && rel < gapM * 3.5 && Math.abs(rivalLat[i] - yourLat) < LAT_CLEAR + 0.05f) {
+                who = i;
+            }
+        }
+        return who;
+    }
+
+    /** Which way the clear water is, round crew {@code who}: -1 the far bank's side, 1 the near bank's. */
+    private float clearSide(int who) {
+        float rl = rivalLat[who];
+        float dir = rl > 0.5f ? -1f : 1f;
+        if (rl - yourLat > 0.02f) {
+            dir = -1f;
+        } else if (yourLat - rl > 0.02f) {
+            dir = 1f;
+        }
+        if ((dir < 0 && yourLat < 0.12f) || (dir > 0 && yourLat > 0.88f)) {
+            dir = -dir;
+        }
+        return dir;
+    }
+
+    /* ---------- the panels over the 3D page (3.41) ---------- */
+
+    /*
+     * Few, opaque and along the edges: the middle of the picture belongs to the river. Nothing on them is set
+     * under SMALL. The view is 1896 x 811 with a camera button at its right edge, 290 to 350 down.
+     */
+    private static final float SMALL = 17f;
+    private static final int PLATE = 0xE60D131D;
+    private static final int GOLD = 0xFFF5C518;
+    private static final int SOFT = 0xFFB9C7D8;
+    private static final int SORE = 0xFFFF8A80;
+    private static final float LEFT_R = 532f;
+    /** The marshal's two keys: left, top and height of the course, then of the event, dp. */
+    private static final float KEY_T1 = 124f;
+    private static final float KEY_T2 = 210f;
+    private static final float KEY_H = 76f;
+    private static final float CARD_R = 1120f;
+    private static final float CARD_KEY_T = 626f;
+    private static final float CARD_KEY_H = 82f;
+    private static final float CREWS_W = 372f;
+    private final Paint plate = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final android.graphics.RectF prect = new android.graphics.RectF();
+    private final android.graphics.Path arrow = new android.graphics.Path();
+    private final float[] lines = new float[4 * GAP_SAMPLES];
+    private final int[] order = new int[3];
+
+    /** The latest line of the commentary, shown when the radio is quiet. */
+    private String saidText = "";
+    private int saidColor = TEXT;
+    private double saidAt = -100;
+    private String voiceOf = "";
+    private String voiceTag = "";
+    private int voiceColor = TEXT;
+    private final String[] voice = new String[3];
+    private int voiceLines;
+
+    private String calloutWas = "";
+    private double calloutUntilWas;
+    private double calloutAt = -100;
+    private double cardAt = Double.POSITIVE_INFINITY;
+    private String cardTitle = "";
+    private int cardColor = ACCENT;
+    private final String[] cardCrew = new String[3];
+    private final String[] cardGap = new String[3];
+    private String cardPlace = "";
+    private final String[] cardBoard = new String[BOARD_SIZE];
+
+    /** What the panels move along by themselves: when a call began, when the card comes, how often to draw. */
+    private void settleHud() {
+        if (calloutUntil != calloutUntilWas || !callout.equals(calloutWas)) {
+            calloutUntilWas = calloutUntil;
+            calloutWas = callout;
+            calloutAt = sessionSeconds;
+        }
+        boolean moving = sessionSeconds - calloutAt < 0.4 && sessionSeconds < calloutUntil
+                || sessionSeconds - radioStart < 0.35 && sessionSeconds < radioUntil
+                || sessionSeconds >= cardAt && sessionSeconds - cardAt < 0.5;
+        page.hudEvery(moving ? 50 : boostGain > 0f || phase == Phase.READY ? 110 : 200);
+    }
+
+    /** A tap while the 3D page is the picture: the same choices as on the flat one. */
+    private boolean tapOverPage(float x, float y) {
+        boolean card = phase == Phase.DONE && sessionSeconds >= cardAt;
+        if (phase == Phase.READY && x >= dp(8f) && x <= dp(LEFT_R + 4f)) {
+            if (y >= dp(KEY_T1 - 4f) && y <= dp(KEY_T1 + KEY_H + 4f)) {
+                cycleCourse();
+                page.hudNow();
+                return true;
+            }
+            if (y >= dp(KEY_T2 - 4f) && y <= dp(KEY_T2 + KEY_H + 4f)) {
+                tapEvent();
+                page.hudNow();
+                return true;
+            }
+        }
+        if (card && y >= dp(CARD_KEY_T - 4f) && y <= dp(CARD_KEY_T + CARD_KEY_H + 4f) && x >= dp(44f) && x <= dp(CARD_R - 20f)) {
+            if (x < dp((24f + CARD_R) / 2f)) {
+                cycleCourse();
+            } else {
+                tapEvent();
+            }
+            page.hudNow();
+            return true;
+        }
+        if (phase == Phase.DONE) {
+            start();
+            page.hudNow();
+            return true;
+        }
+        if (y < dp(phase == Phase.READY ? KEY_T2 + KEY_H + 8f : 178f) && (x < dp(LEFT_R + 8f) || x > getWidth() - dp(CREWS_W + 20f))
+                || y < dp(108f) || x < dp(604f) && y > getHeight() - dp(124f)) {
+            return false;                  // on a plate
+        }
+        // Pick a line: the boat heads there for six seconds, then the cox takes over again.
+        tapTarget = latAt(x, y);
+        tapUntil = sessionSeconds + 6.0;
+        page.hudNow();
+        return true;
+    }
+
+    private void drawOverlay(Canvas c, float dt) {
+        float w = getWidth();
+        float h = getHeight();
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        if (phase == Phase.DONE && sessionSeconds >= cardAt) {
+            float in = (float) Math.min(1.0, (sessionSeconds - cardAt) / 0.35);
+            float s = 0.86f + 0.14f * (1f - (1f - in) * (1f - in) * (1f - in));
+            c.save();
+            if (in < 1f) {
+                c.scale(s, s, dp(560f), h * 0.5f);
+            }
+            overCard(c, h);
+            c.restore();
+            return;
+        }
+        overPlace(c);
+        overCourse(c);
+        if (phase == Phase.READY) {
+            courseKey(c, dp(12f), dp(KEY_T1), dp(LEFT_R), dp(KEY_T1 + KEY_H));
+            eventKey(c, dp(12f), dp(KEY_T2), dp(LEFT_R), dp(KEY_T2 + KEY_H));
+            overBoard(c, w);
+        } else {
+            overCrews(c, w);
+        }
+        if (phase == Phase.RACING) {
+            overStrip(c, h);
+        }
+        overCalls(c, w);
+        overVoice(c, w, h);
+    }
+
+    private void plate(Canvas c, float l, float t, float r, float b, int fill, int edge, float stroke) {
+        prect.set(l, t, r, b);
+        plate.setStyle(Paint.Style.FILL);
+        plate.setColor(fill);
+        c.drawRoundRect(prect, dp(12f), dp(12f), plate);
+        if (edge != 0) {
+            plate.setStyle(Paint.Style.STROKE);
+            plate.setStrokeWidth(dp(stroke));
+            plate.setColor(edge);
+            c.drawRoundRect(prect, dp(12f), dp(12f), plate);
+            plate.setStyle(Paint.Style.FILL);
+        }
+    }
+
+    /** Bold text no wider than {@code max}: shrunk a step at a time, never under SMALL. */
+    private void boldFit(Canvas c, String s, float x, float y, float size, int color, Paint.Align align, float max) {
+        while (true) {
+            bold(c, "", x, y, size, color, align);
+            if (size <= SMALL || textPaint.measureText(s) <= max) {
+                break;
+            }
+            size -= 1f;
+        }
+        bold(c, s, x, y, size, color, align);
+    }
+
+    private void labelFit(Canvas c, String s, float x, float y, float size, int color, Paint.Align align, float max) {
+        while (true) {
+            label(c, "", x, y, size, color, align);
+            if (size <= 14f || dimPaint.measureText(s) <= max) {
+                break;
+            }
+            size -= 1f;
+        }
+        label(c, s, x, y, size, color, align);
+    }
+
+    /** Figures that change many times a race, each made once. */
+    private static final String[] TENTHS = new String[2001];
+    private static final String[] METRES = new String[5001];
+
+    /** Seconds with a sign, "+1.4 s". */
+    private static String tenths(double sec) {
+        int k = (int) Math.max(-1000, Math.min(1000, Math.round(sec * 10))) + 1000;
+        if (TENTHS[k] == null) {
+            int a = Math.abs(k - 1000);
+            TENTHS[k] = (k >= 1000 ? "+" : "−") + a / 10 + "." + a % 10 + " s";
+        }
+        return TENTHS[k];
+    }
+
+    private static String metres(double m) {
+        int k = (int) Math.max(0, Math.min(5000, Math.round(m)));
+        if (METRES[k] == null) {
+            METRES[k] = k + " m";
+        }
+        return METRES[k];
+    }
+
+    private String placeWho = "";
+    private boolean placeUp;
+    private String placeWords = "";
+    private int calledIn = -1;
+    private String calledWords = "";
+
+    /** Your place on the clock, and the seconds to the crew that place is won from or lost to. */
+    private void overPlace(Canvas c) {
+        float l = dp(12f);
+        float r = dp(LEFT_R);
+        if (phase == Phase.READY) {
+            boolean called = sessionSeconds >= callAt;
+            plate(c, l, dp(12f), r, dp(112f), PLATE, called ? ACCENT : 0, 3f);
+            if (called) {
+                bold(c, "TAKE A STROKE", l + dp(18f), dp(58f), 33f, TEXT, Paint.Align.LEFT);
+            } else {
+                int left = (int) Math.ceil(callAt - sessionSeconds);
+                if (left != calledIn) {
+                    calledIn = left;
+                    calledWords = "YOUR CREW IS CALLED IN " + left;
+                }
+                boldFit(c, calledWords, l + dp(18f), dp(58f), 30f, TEXT, Paint.Align.LEFT, r - l - dp(36f));
+            }
+            label(c, "CREWS GO 6 s APART, PLACED ON TIME", l + dp(18f), dp(92f), SMALL, SOFT, Paint.Align.LEFT);
+            return;
+        }
+        double t = phase == Phase.DONE ? finishTime : raceTime();
+        int place = phase == Phase.DONE ? placing : aheadNow + 1;
+        // The next crew up the order, or the next one down if there is none above you.
+        int who = -1;
+        double sec = 0;
+        for (int i = 0; i < 3; i++) {
+            double s = phase == Phase.DONE ? rivals[i].finishTime - finishTime : timeGap(i, t);
+            boolean up = s < 0;
+            if (who < 0 || (place > 1 ? up && (sec >= 0 || s > sec) : s < sec)) {
+                who = i;
+                sec = s;
+            }
+        }
+        int col = place == 1 ? ACCENT : place == 4 ? SORE : WARN;
+        plate(c, l, dp(12f), r, dp(136f), PLATE, 0, 0f);
+        plate.setColor(col);
+        prect.set(l, dp(26f), l + dp(6f), dp(122f));
+        c.drawRoundRect(prect, dp(3f), dp(3f), plate);
+        bold(c, ordinal(place), l + dp(24f), dp(76f), 54f, TEXT, Paint.Align.LEFT);
+        bold(c, tenths(sec), r - dp(18f), dp(72f), 44f, sec >= 0 ? ACCENT : SORE, Paint.Align.RIGHT);
+        if (placeWho != rivals[who].name || placeUp != sec >= 0) {
+            placeWho = rivals[who].name;
+            placeUp = sec >= 0;
+            placeWords = (placeUp ? "AHEAD OF THE " : "BEHIND THE ") + placeWho + " ON THE CLOCK";
+        }
+        labelFit(c, placeWords, l + dp(24f), dp(115f), 19f, TEXT, Paint.Align.LEFT, r - l - dp(40f));
+    }
+
+    private int nextKey = -1;
+    private String nextWords = "";
+    private int nextColor = SOFT;
+
+    /** What the river does next, to ten metres. */
+    private void findNext() {
+        double best = 1e9;
+        int kind = -1;
+        int which = 0;
+        for (int b = 0; b < bendStart.length; b++) {
+            if (course < bendEnd[b] && course >= bendStart[b]) {
+                kind = 0;
+                which = b;
+                best = 0;
+            } else if (bendStart[b] > course && bendStart[b] - course < best) {
+                best = bendStart[b] - course;
+                kind = 1;
+                which = b;
+            }
+        }
+        for (int b = 0; b < bridgeM.length; b++) {
+            double d = bridgeM[b] - course;
+            if (d > 0 && d < best && (best > 0 || d < 60)) {
+                best = d;
+                kind = 2;
+                which = b;
+            }
+        }
+        if (raceMeters - course < best) {
+            best = raceMeters - course;
+            kind = 3;
+        }
+        int step = (int) Math.round(best / 10) * 10;
+        int gain = kind == 0 ? (int) Math.round(lastGain * 1000) : 0;
+        int key = kind * 100000000 + which * 10000000 + step * 1000 + gain + 500;
+        if (key == nextKey) {
+            return;
+        }
+        nextKey = key;
+        nextColor = SOFT;
+        String side = kind == 0 || kind == 1 ? bendInside[which] == 0 ? "LEFT" : "RIGHT" : "";
+        if (kind == 0) {
+            nextWords = (gain >= 2 ? "INSIDE THE BEND  +" : gain <= -2 ? "WIDE IN THE BEND  −" : "BEND " + side + "  ")
+                    + Math.abs(gain) / 10 + "." + Math.abs(gain) % 10 + "%"
+                    + (gain < 2 ? "   THE SHORT WATER IS " + side : "");
+            nextColor = gain >= 2 ? ACCENT : gain <= -2 ? SORE : WARN;
+        } else if (kind == 1) {
+            nextWords = "BEND " + side + " IN " + step + " m   KEEP " + side;
+            nextColor = best < 60 ? GOLD : SOFT;
+        } else if (kind == 2) {
+            nextWords = bridgeName[which] + " IN " + step + " m   MIND THE PIERS";
+            nextColor = best < 60 ? GOLD : SOFT;
+        } else {
+            nextWords = "STRAIGHT WATER TO THE LINE";
+        }
+    }
+
+    /** The course as a line, its bends and bridges on it, every boat on the water, and what comes next. */
+    private void overCourse(Canvas c) {
+        float l = dp(548f);
+        float r = dp(1200f);
+        plate(c, l, dp(12f), r, dp(100f), PLATE, 0, 0f);
+        boolean ready = phase == Phase.READY;
+        bold(c, metres(Math.max(0, raceMeters - course)), l + dp(18f), dp(49f), 26f, TEXT, Paint.Align.LEFT);
+        bold(c, ready ? "0:00" : clock(phase == Phase.DONE ? finishTime : raceTime()), r - dp(18f), dp(49f), 26f, TEXT,
+                Paint.Align.RIGHT);
+        float x0 = l + dp(136f);
+        float x1 = r - dp(112f);
+        float y = dp(40f);
+        plate.setColor(0xFF31425A);
+        prect.set(x0, y - dp(3f), x1, y + dp(3f));
+        c.drawRoundRect(prect, dp(3f), dp(3f), plate);
+        for (int b = 0; b < bendStart.length; b++) {
+            // Gold on the side the short water is.
+            float a = x0 + (x1 - x0) * bendStart[b] / raceMeters;
+            float z = x0 + (x1 - x0) * bendEnd[b] / raceMeters;
+            float up = bendInside[b] == 0 ? -1f : 1f;
+            plate.setColor(GOLD);
+            prect.set(a, y + up * dp(9f) - dp(2.5f), z, y + up * dp(9f) + dp(2.5f));
+            c.drawRoundRect(prect, dp(2.5f), dp(2.5f), plate);
+        }
+        for (float b : bridgeM) {
+            float x = x0 + (x1 - x0) * b / raceMeters;
+            plate.setColor(0xFFD8CDB8);
+            c.drawRect(x - dp(2.5f), y - dp(13f), x + dp(2.5f), y + dp(13f), plate);
+        }
+        plate.setColor(0xFFFFFFFF);
+        c.drawRect(x1 - dp(2f), y - dp(15f), x1 + dp(2f), y + dp(15f), plate);
+        for (int i = 0; i < 3; i++) {
+            mark(c, x0 + (x1 - x0) * (float) Math.max(0, Math.min(1, rivalWater[i] / raceMeters)), y, dp(7f), rivals[i].color);
+        }
+        mark(c, x0 + (x1 - x0) * (float) Math.max(0, Math.min(1, course / raceMeters)), y, dp(10f), ACCENT);
+        findNext();
+        labelFit(c, !ready ? nextWords : bridgeM.length > 0 ? "GOLD IS A BEND  ·  WHITE IS A BRIDGE" : "GOLD IS A BEND", (l + r) / 2f, dp(85f), 18f, ready ? SOFT : nextColor,
+                Paint.Align.CENTER, r - l - dp(30f));
+    }
+
+    private void mark(Canvas c, float x, float y, float r, int color) {
+        plate.setColor(0xFF0D131D);
+        c.drawCircle(x, y, r + dp(2.5f), plate);
+        plate.setColor(color);
+        c.drawCircle(x, y, r, plate);
+    }
+
+    /** The crews as they lie on the water, first to last: how far off, and how you stand with each on the clock. */
+    private void overCrews(Canvas c, float w) {
+        float l = w - dp(12f + CREWS_W);
+        float r = w - dp(12f);
+        for (int i = 0; i < 3; i++) {
+            int j = i - 1;
+            while (j >= 0 && rivalWater[order[j]] < rivalWater[i]) {
+                order[j + 1] = order[j];
+                j--;
+            }
+            order[j + 1] = i;
+        }
+        plate(c, l, dp(12f), r, dp(172f), PLATE, 0, 0f);
+        label(c, "ON THE WATER", l + dp(16f), dp(36f), 16f, SOFT, Paint.Align.LEFT);
+        label(c, "YOU, ON TIME", r - dp(16f), dp(36f), 16f, SOFT, Paint.Align.RIGHT);
+        double t = phase == Phase.DONE ? finishTime : raceTime();
+        for (int k = 0; k < 3; k++) {
+            int i = order[k];
+            float y = dp(65f + 30f * k);
+            boldFit(c, rivals[i].name, l + dp(16f), y, 18f, rivals[i].color, Paint.Align.LEFT, dp(142f));
+            double rel = rivalWater[i] - course;
+            if (!(sessionSeconds >= rivalStartAt[i])) {
+                label(c, "NOT OFF YET", r - dp(16f), y, SMALL, SOFT, Paint.Align.RIGHT);
+                continue;
+            }
+            float ax = l + dp(172f);
+            float dir = rel >= 0 ? -1f : 1f;
+            arrow.rewind();
+            arrow.moveTo(ax - dp(7f), y - dp(6f) - dir * dp(5f));
+            arrow.lineTo(ax + dp(7f), y - dp(6f) - dir * dp(5f));
+            arrow.lineTo(ax, y - dp(6f) + dir * dp(6f));
+            arrow.close();
+            plate.setColor(rel >= 0 ? 0xFFB9C7D8 : ACCENT);
+            c.drawPath(arrow, plate);
+            bold(c, metres(Math.abs(rel)), l + dp(256f), y, 19f, TEXT, Paint.Align.RIGHT);
+            double sec = phase == Phase.DONE ? rivals[i].finishTime - finishTime : timeGap(i, t);
+            bold(c, tenths(sec), r - dp(16f), y, 19f, sec >= 0 ? ACCENT : SORE, Paint.Align.RIGHT);
+        }
+        if (boardCount > 0) {
+            double diff = phase == Phase.DONE ? cmpRecord > 0 ? cmpRecord - finishTime : 0 : crSecondsAhead(t);
+            label(c, "COURSE RECORD", l + dp(16f), dp(159f), SMALL, GOLD, Paint.Align.LEFT);
+            bold(c, t > 3 ? tenths(diff) : clock(boardTimes[0]), r - dp(16f), dp(159f), 19f, t <= 3 ? GOLD : diff >= 0 ? ACCENT : SORE,
+                    Paint.Align.RIGHT);
+        } else {
+            label(c, "NO RECORD YET: SET IT TODAY", l + dp(16f), dp(159f), SMALL, GOLD, Paint.Align.LEFT);
+        }
+    }
+
+    private int boardWordsFor = -1;
+    private String boardTitle = "";
+    private final String[] boardWords = new String[BOARD_SIZE];
+
+    private void buildBoardWords() {
+        if (boardWordsFor == raceId) {
+            return;
+        }
+        boardWordsFor = raceId;
+        boardTitle = "COURSE RECORDS  ·  " + raceMeters + " m";
+        for (int k = 0; k < boardCount; k++) {
+            boardWords[k] = (k + 1) + ".  " + clock(boardTimes[k]);
+        }
+    }
+
+    /** Before the start: the five best times down this course. */
+    private void overBoard(Canvas c, float w) {
+        buildBoardWords();
+        float l = w - dp(12f + CREWS_W);
+        float r = w - dp(12f);
+        plate(c, l, dp(12f), r, dp(52f + 30f * Math.max(1, boardCount)), PLATE, 0, 0f);
+        bold(c, boardTitle, l + dp(16f), dp(38f), 18f, GOLD, Paint.Align.LEFT);
+        if (boardCount == 0) {
+            label(c, "EMPTY: YOUR FIRST FINISH SETS IT", l + dp(16f), dp(68f), SMALL, TEXT, Paint.Align.LEFT);
+        }
+        for (int k = 0; k < boardCount; k++) {
+            float y = dp(68f + 30f * k);
+            bold(c, boardWords[k], l + dp(16f), y, 19f, k == 0 ? GOLD : TEXT, Paint.Align.LEFT);
+            label(c, boardDates[k], r - dp(16f), y, SMALL, SOFT, Paint.Align.RIGHT);
+        }
+    }
+
+    private void courseKey(Canvas c, float l, float t, float r, float b) {
+        plate(c, l, t, r, b, 0xF0123A3E, ACCENT, 2f);
+        boldFit(c, COURSES[courseIndex].name, l + dp(18f), t + dp(33f), 23f, TEXT, Paint.Align.LEFT, dp(210f));
+        label(c, "TAP FOR THE NEXT COURSE", r - dp(16f), t + dp(31f), 16f, 0xFF8FE9DB, Paint.Align.RIGHT);
+        labelFit(c, plateCourseSub, l + dp(18f), t + dp(62f), SMALL, SOFT, Paint.Align.LEFT, r - l - dp(34f));
+    }
+
+    private void eventKey(Canvas c, float l, float t, float r, float b) {
+        int col = eventActive() ? GOLD : eventWaiting ? WARN : 0xFF8FA2BC;
+        plate(c, l, t, r, b, eventActive() ? 0xF03A3012 : PLATE, col, 2f);
+        boldFit(c, plateEventTop, l + dp(18f), t + dp(33f), 23f, eventActive() ? GOLD : TEXT, Paint.Align.LEFT,
+                r - l - (eventActive() ? dp(130f) : dp(34f)));
+        labelFit(c, plateEventSub, l + dp(18f), t + dp(62f), SMALL, SOFT, Paint.Align.LEFT, r - l - dp(34f));
+        if (eventActive()) {
+            // Three stages: heat, repechage, final. The ring is the one you are about to row.
+            for (int k = 0; k < 3; k++) {
+                int stage = k == 0 ? EV_HEAT : k == 1 ? EV_REPECHAGE : EV_FINAL;
+                float x = r - dp(82f) + dp(28f) * k;
+                plate.setColor(stage == eventStage ? GOLD : eventStage > stage ? ACCENT : 0xFF4A5C76);
+                c.drawCircle(x, t + dp(26f), dp(9f), plate);
+                if (stage == eventStage) {
+                    plate.setColor(0xFF3A3012);
+                    c.drawCircle(x, t + dp(26f), dp(4.5f), plate);
+                }
+            }
+        }
+    }
+
+    private String powerWords = "";
+    private int powerKey = -1;
+
+    /** One strip, bottom left: the last two minutes against each crew, and the power of each stroke. */
+    private void overStrip(Canvas c, float h) {
+        float l = dp(12f);
+        float r = dp(592f);
+        float t = h - dp(116f);
+        plate(c, l, t, r, h - dp(12f), PLATE, 0, 0f);
+        label(c, "GAPS ON THE CLOCK", l + dp(16f), t + dp(23f), 16f, SOFT, Paint.Align.LEFT);
+        float gl = l + dp(16f);
+        float gr = l + dp(282f);
+        float gt = t + dp(33f);
+        float gb = h - dp(22f);
+        float mid = (gt + gb) / 2f;
+        float most = 8f;
+        for (int i = 0; i < 3; i++) {
+            for (int k = 0; k < gapCount; k++) {
+                most = Math.max(most, Math.abs(gaps[i][(gapHead - gapCount + k + GAP_SAMPLES) % GAP_SAMPLES]));
+            }
+        }
+        plate.setColor(0xFF4A5C76);
+        c.drawRect(gl, mid - dp(1f), gr, mid + dp(1f), plate);
+        plate.setStrokeWidth(dp(3f));
+        for (int i = 0; i < 3 && gapCount > 1; i++) {
+            int n = 0;
+            int hop = gapCount > 60 ? 2 : 1;
+            for (int k = hop; k < gapCount; k += hop) {
+                float a = gaps[i][(gapHead - gapCount + k - hop + GAP_SAMPLES) % GAP_SAMPLES];
+                float b = gaps[i][(gapHead - gapCount + k + GAP_SAMPLES) % GAP_SAMPLES];
+                float span = Math.max(30, gapCount - 1);
+                lines[n++] = gl + (gr - gl) * (k - hop) / span;
+                lines[n++] = mid - (gb - gt) / 2f * a / most;
+                lines[n++] = gl + (gr - gl) * k / span;
+                lines[n++] = mid - (gb - gt) / 2f * b / most;
+            }
+            plate.setColor(rivals[i].color);
+            c.drawLines(lines, 0, n, plate);
+        }
+        float sum = 0f;
+        for (int k = 0; k < strokeCount; k++) {
+            sum += strokePower[(strokeHead - strokeCount + k + STROKE_BARS) % STROKE_BARS];
+        }
+        float avg = strokeCount > 0 ? sum / strokeCount : 0f;
+        if (powerKey != Math.round(avg)) {
+            powerKey = Math.round(avg);
+            powerWords = powerKey > 0 ? "EACH STROKE  ·  " + powerKey + " W" : "EACH STROKE";
+        }
+        float bl = l + dp(306f);
+        label(c, powerWords, bl, t + dp(23f), 16f, SOFT, Paint.Align.LEFT);
+        float full = (float) Math.max(profile.highWatts() * 1.25, avg * 1.3f);
+        float step = (r - dp(16f) - bl) / STROKE_BARS;
+        for (int k = 0; k < strokeCount; k++) {
+            float p = strokePower[(strokeHead - strokeCount + k + STROKE_BARS) % STROKE_BARS];
+            float x = bl + step * (STROKE_BARS - strokeCount + k);
+            plate.setColor(p >= avg * 1.04f ? 0xFF35D0BA : p <= avg * 0.93f ? 0xFFF0B132 : 0xFF6F8CFF);
+            c.drawRect(x, gb - (gb - gt) * Math.min(1f, p / full), x + step - dp(2f), gb, plate);
+        }
+        if (strokeCount > 0) {
+            float y = gb - (gb - gt) * Math.min(1f, avg / full);
+            plate.setColor(0xFFFFFFFF);
+            c.drawRect(bl, y - dp(1f), r - dp(16f), y + dp(1f), plate);
+        }
+    }
+
+    private int boostKey = -1;
+    private String boostWords = "";
+
+    /** One place for everything the race calls out, under the course: the call, then the wash you are riding. */
+    private void overCalls(Canvas c, float w) {
+        float cx = dp(874f);
+        float y = dp(114f);
+        if (sessionSeconds < calloutUntil) {
+            float age = (float) Math.max(0, sessionSeconds - calloutAt);
+            float s = 1f + 0.35f * (float) Math.exp(-age * 9f);
+            bold(c, "", 0f, 0f, 34f, calloutColor, Paint.Align.CENTER);
+            float half = textPaint.measureText(callout) / 2f + dp(26f);
+            c.save();
+            c.scale(s, s, cx, y + dp(30f));
+            plate(c, cx - half, y, cx + half, y + dp(60f), 0xF20D131D, calloutColor, 3f);
+            bold(c, callout, cx, y + dp(43f), 34f, calloutColor == BAD ? SORE : calloutColor, Paint.Align.CENTER);
+            c.restore();
+            y += dp(70f);
+        }
+        if (phase == Phase.RACING && boostGain > 0f) {
+            int key = Math.round(boostGain * 1000) * 10 + boostChain;
+            if (key != boostKey) {
+                boostKey = key;
+                int g = Math.round(boostGain * 1000);
+                boostWords = "THE " + boostFrom + "'S WASH  +" + g / 10 + "." + g % 10 + "%" + (boostChain > 1 ? "  CHAIN x" + boostChain : "");
+            }
+            bold(c, "", 0f, 0f, 21f, TEXT, Paint.Align.CENTER);
+            float half = Math.max(dp(230f), textPaint.measureText(boostWords) / 2f + dp(24f));
+            float f = (float) Math.max(0.0, Math.min(1.0, (boostUntil - sessionSeconds) / BOOST_SECONDS));
+            plate(c, cx - half, y, cx + half, y + dp(64f), 0xF20D131D, GOLD, 3f);
+            boldFit(c, boostWords, cx, y + dp(29f), 21f, TEXT, Paint.Align.CENTER, half * 2f - dp(28f));
+            plate.setColor(0xFF2A394E);
+            prect.set(cx - half + dp(18f), y + dp(40f), cx + half - dp(18f), y + dp(53f));
+            c.drawRoundRect(prect, dp(6.5f), dp(6.5f), plate);
+            plate.setColor(GOLD);
+            prect.set(cx - half + dp(18f), y + dp(40f), cx - half + dp(18f) + Math.max(dp(13f), (half * 2f - dp(36f)) * f), y + dp(53f));
+            c.drawRoundRect(prect, dp(6.5f), dp(6.5f), plate);
+        }
+    }
+
+    /** Breaks {@code s} into lines of at most {@code max} for the paint {@code label} uses at {@code size}. */
+    private int wrap(Canvas c, String s, float size, float max, String[] out) {
+        label(c, "", 0f, 0f, size, TEXT, Paint.Align.LEFT);
+        int n = 0;
+        int from = 0;
+        while (from < s.length() && n < out.length) {
+            int end = s.length();
+            // Word by word back from the end; the last line takes what is left.
+            while (n < out.length - 1 && dimPaint.measureText(s.substring(from, end)) > max) {
+                int gap = s.lastIndexOf(' ', end - 1);
+                if (gap <= from) {
+                    break;
+                }
+                end = gap;
+            }
+            out[n++] = s.substring(from, end);
+            from = end;
+            while (from < s.length() && s.charAt(from) == ' ') {
+                from++;
+            }
+        }
+        return n;
+    }
+
+    private String radioWords = "";
+    private double radioWordsOf = -1;
+
+    /**
+     * What is being said, bottom right: the cox and the marshal first, the commentary when they are quiet, and
+     * who holds the rudder when there is nothing to say.
+     */
+    private void overVoice(Canvas c, float w, float h) {
+        String text;
+        String tag;
+        int col;
+        double since;
+        if (radioLen > 0 && sessionSeconds < radioUntil) {
+            if (radioWordsOf != radioStart) {
+                radioWordsOf = radioStart;
+                radioWords = new String(radioChars, 0, radioLen);
+            }
+            text = radioWords;
+            tag = radioTag;
+            col = radioColor;
+            since = sessionSeconds - radioStart;
+        } else if (sessionSeconds - saidAt < 5.5 && !saidText.isEmpty()) {
+            text = saidText;
+            tag = "COURSE";
+            col = saidColor;
+            since = 9;
+        } else if (tapTarget >= 0f && sessionSeconds < tapUntil) {
+            text = "Your line. The cox takes her back in a moment.";
+            tag = "STEERING";
+            col = ACCENT;
+            since = 9;
+        } else if (phase == Phase.READY || raceTime() < 40) {
+            text = hasSteering() ? "Tilt the handle to change your line." : "The cox steers. Tap the water to pick your own line.";
+            tag = "STEERING";
+            col = SOFT;
+            since = 9;
+        } else {
+            return;
+        }
+        if (!text.equals(voiceOf)) {
+            voiceOf = text;
+            voiceLines = wrap(c, text, 19f, dp(520f), voice);
+        }
+        voiceTag = tag;
+        voiceColor = col == DIM ? SOFT : col == BAD ? SORE : col;
+        float r = w - dp(12f);
+        float l = r - dp(560f);
+        float b = h - dp(12f);
+        float t = b - dp(42f + 27f * voiceLines);
+        float s = 1f + 0.10f * (float) Math.exp(-since * 9);
+        c.save();
+        c.scale(s, s, (l + r) / 2f, (t + b) / 2f);
+        plate(c, l, t, r, b, PLATE, 0, 0f);
+        plate.setColor(voiceColor);
+        prect.set(l, t + dp(14f), l + dp(6f), b - dp(14f));
+        c.drawRoundRect(prect, dp(3f), dp(3f), plate);
+        bold(c, voiceTag, l + dp(20f), t + dp(27f), SMALL, voiceColor, Paint.Align.LEFT);
+        for (int k = 0; k < voiceLines; k++) {
+            label(c, voice[k], l + dp(20f), t + dp(54f + 27f * k), 19f, TEXT, Paint.Align.LEFT);
+        }
+        c.restore();
+    }
+
+    /* ---------- the card at the finish ---------- */
+
+    /** Everything on the card is settled at the line, so its words are made there. */
+    private void buildCard() {
+        cardAt = sessionSeconds + 4.2;
+        cardTitle = callout;
+        cardColor = calloutColor;
+        cardPlace = ordinal(placing) + " ON THE CLOCK  ·  " + raceMeters + " m  ·  " + COURSES[courseIndex].name;
+        for (int i = 0; i < 3; i++) {
+            cardCrew[i] = rivals[i].name + "   " + clock(rivals[i].finishTime);
+            cardGap[i] = tenths(rivals[i].finishTime - finishTime);
+        }
+        for (int k = 0; k < boardCount; k++) {
+            cardBoard[k] = (k + 1) + ".  " + clock(boardTimes[k]) + (k == boardRank ? "   TODAY" : "");
+        }
+    }
+
+    private final String[] footer = new String[2];
+    private String footerOf = "";
+    private int footerLines;
+
+    private void overCard(Canvas c, float h) {
+        float l = dp(24f);
+        float r = dp(CARD_R);
+        float mid = (l + r) / 2f;
+        plate(c, l, dp(20f), r, h - dp(20f), 0xF20D131D, cardColor, 3f);
+        // Left: your time, and every crew's.
+        float x = l + dp(28f);
+        float half = mid - x - dp(24f);
+        boldFit(c, cardTitle, x, dp(72f), 32f, cardColor == BAD ? SORE : cardColor, Paint.Align.LEFT, half);
+        bold(c, clock(finishTime), x, dp(146f), 68f, TEXT, Paint.Align.LEFT);
+        labelFit(c, cardPlace, x, dp(182f), 18f, SOFT, Paint.Align.LEFT, half);
+        for (int i = 0; i < 3; i++) {
+            float y = dp(226f + 31f * i);
+            boldFit(c, cardCrew[i], x, y, 20f, rivals[i].color, Paint.Align.LEFT, half - dp(110f));
+            bold(c, cardGap[i], x + half, y, 20f, cardGap[i].charAt(0) == '+' ? ACCENT : SORE, Paint.Align.RIGHT);
+        }
+        buildBoardWords();
+        label(c, boardTitle, x, dp(346f), SMALL, GOLD, Paint.Align.LEFT);
+        for (int k = 0; k < boardCount; k++) {
+            float y = dp(377f + 30f * k);
+            boolean mine = k == boardRank;
+            if (mine) {
+                plate.setColor(0xFF4A3D10);
+                prect.set(x - dp(10f), y - dp(23f), x + half + dp(10f), y + dp(7f));
+                c.drawRoundRect(prect, dp(6f), dp(6f), plate);
+            }
+            bold(c, cardBoard[k], x, y, 19f, k == 0 ? GOLD : TEXT, Paint.Align.LEFT);
+            label(c, boardDates[k], x + half, y, SMALL, SOFT, Paint.Align.RIGHT);
+        }
+        // Right: the splits, each against the record's own.
+        float x2 = mid + dp(14f);
+        float r2 = r - dp(28f);
+        labelFit(c, splitsHeading, x2, dp(66f), SMALL, GOLD, Paint.Align.LEFT, r2 - x2);
+        int hop = mySplitCount > 10 ? 2 : 1;
+        int rows = mySplitCount / hop;
+        float row = Math.min(dp(46f), dp(400f) / Math.max(1, rows));
+        for (int k = 0; k < rows; k++) {
+            int i = (k + 1) * hop - 1;
+            float y = dp(74f) + row * (k + 0.75f);
+            label(c, splitMetresText[i], x2 + dp(78f), y, 18f, SOFT, Paint.Align.RIGHT);
+            bold(c, splitClockText[i], x2 + dp(176f), y, 20f, TEXT, Paint.Align.RIGHT);
+            if (splitDeltaText[i] == null) {
+                label(c, splitSegText[i], r2, y, 18f, SOFT, Paint.Align.RIGHT);
+                continue;
+            }
+            float diff = splitDelta[i];
+            float at = x2 + dp(290f);
+            float bar = Math.max(-dp(92f), Math.min(dp(92f), diff * dp(15f)));
+            plate.setColor(0xFF4A5C76);
+            c.drawRect(at - dp(1f), y - dp(20f), at + dp(1f), y + dp(5f), plate);
+            plate.setColor(diff >= 0 ? 0xFF35D0BA : 0xFFF0655D);
+            c.drawRect(Math.min(at, at + bar), y - dp(15f), Math.max(at, at + bar), y, plate);
+            bold(c, splitDeltaText[i], r2, y, 19f, diff >= 0 ? ACCENT : SORE, Paint.Align.RIGHT);
+        }
+        if (!splitsFooter.equals(footerOf)) {
+            footerOf = splitsFooter;
+            footerLines = wrap(c, splitsFooter, 18f, r2 - x2, footer);
+        }
+        for (int k = 0; k < footerLines; k++) {
+            label(c, footer[k], x2, dp(518f + 26f * k), 18f, TEXT, Paint.Align.LEFT);
+        }
+        plate.setColor(0xFF31425A);
+        c.drawRect(x, dp(562f), r2, dp(564f), plate);
+        // The last word is the marshal's; it stays on the card after the radio has gone quiet.
+        if (radioWordsOf != radioStart) {
+            radioWordsOf = radioStart;
+            radioWords = new String(radioChars, 0, radioLen);
+        }
+        labelFit(c, radioWords, (x + r2) / 2f, dp(600f), 19f, radioColor == BAD ? SORE : radioColor, Paint.Align.CENTER, r2 - x);
+        courseKey(c, x, dp(CARD_KEY_T), mid - dp(10f), dp(CARD_KEY_T + CARD_KEY_H));
+        eventKey(c, mid + dp(10f), dp(CARD_KEY_T), r2, dp(CARD_KEY_T + CARD_KEY_H));
+        bold(c, "TAP ANYWHERE ELSE TO RACE AGAIN", (x + r2) / 2f, h - dp(46f), 20f, SOFT, Paint.Align.CENTER);
     }
 
     private static String ordinal(int n) {

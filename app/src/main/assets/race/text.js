@@ -14,7 +14,8 @@ var Signs = (function () {
   function cell(name, x, y, w, h) { SIGNS[name] = [x / W, y / H, (x + w) / W, (y + h) / H]; }
 
   /** The picture for a course of R metres. It belongs to the course: the one on show keeps its own until it goes. */
-  function paint(R) {
+  function paint(R, bridges) {
+    H = bridges ? 512 : 256;
     var c = document.createElement('canvas');
     c.width = W;
     c.height = H;
@@ -52,8 +53,43 @@ var Signs = (function () {
       g.strokeRect(x + 5, y + 5, 118, 54);
       g.fillStyle = '#ffffff';
       g.font = '900 50px ' + FONT;
-      g.fillText(String(m), x + 64, y + 35, 106);
+      // PACK counts down to the line.
+      g.fillText(bridges ? R - m + ' m' : String(m), x + 64, y + 35, 106);
       cell('m' + m, x, y, 128, 64);
+    }
+    if (bridges) {
+      // The bridges' names, white on their own dark boards, and which side of a bend is the short one.
+      for (i = 0; i < 4; i++) {
+        x = (i % 2) * 512;
+        y = 256 + Math.floor(i / 2) * 64;
+        g.fillStyle = '#1b2430';
+        g.fillRect(x, y, 512, 64);
+        g.fillStyle = '#ffffff';
+        g.font = '900 52px ' + FONT;
+        g.fillText(bridges[i] ? bridges[i][1] : '', x + 256, y + 35, 480);
+        cell('b' + i, x, y, 512, 64);
+      }
+      for (i = 0; i < 2; i++) {
+        g.fillStyle = '#fac422';
+        g.fillRect(i * 512, 384, 512, 128);
+        g.fillStyle = '#16181c';
+        g.font = '900 84px ' + FONT;
+        g.fillText(i ? 'KEEP RIGHT' : 'KEEP LEFT', i ? 512 + 200 : 312, 452, 384);
+        // An arrow, solid, the height of the letters.
+        var ax = i ? 1010 : 14;
+        var d = i ? -1 : 1;
+        g.beginPath();
+        g.moveTo(ax, 448);
+        g.lineTo(ax + d * 58, 400);
+        g.lineTo(ax + d * 58, 430);
+        g.lineTo(ax + d * 96, 430);
+        g.lineTo(ax + d * 96, 466);
+        g.lineTo(ax + d * 58, 466);
+        g.lineTo(ax + d * 58, 496);
+        g.closePath();
+        g.fill();
+        cell(i ? 'keepR' : 'keepL', i * 512, 384, 512, 128);
+      }
     }
     var t = gl.createTexture();
     gl.activeTexture(gl.TEXTURE0);

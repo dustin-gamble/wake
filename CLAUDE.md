@@ -257,11 +257,27 @@ Built like 3.39's pair; the old flat pictures stay as the fallback. Checked on t
   screen. So `same.sh` needs a baseline with that edit; against plain 3.39 sources it reports a difference.
   Cut first: the two big backlights, mist puffs `9*lodBias`, the four road `sheen` pieces, `FAR` 175 -> 130, crowd `count` 24 -> 16,
   `P_MAX` 170 -> 90, street furniture.
-- **RACE, DUEL** (`assets/race/`, art `tools/scene/race/`): a summer-evening regatta. PACK is still the flat picture. Lane keys are at the bottom
+- **RACE, DUEL** (`assets/race/`, art `tools/scene/race/`): a summer-evening regatta. Lane keys are at the bottom
   left and the head start under the standings, so **old and new tap positions differ**: `same.sh` with one `--tap` list compares different
   lanes. Bench worst: 40 draws (ghost races), 54k triangles.
   Cut first: mirror 512 -> 384 and its `generateMipmap` (`water.js`), `drawPlants` 720 -> 450 (mirror 300 -> 170), `banks` 800 -> 500, rival detail
   34 -> 18 (`fleet.js`), `NQ` 44 -> 24, `NL` 64 -> 32, `NA` 700 -> 400, `NC` 150 -> 75, `cameras()` in `race.js`.
+
+### 3.42: RACE's PACK in 3D, and races that always end
+
+- **PACK** (`HeadRaceGame`, `assets/race/courses.js` and `pack.js`, on DUEL's boats, people and water): four winding courses - a misty autumn
+  river, a snowy city at dusk, gold woods with a low arch, open water with pines. Same rules, proven by rowing old and new. The course and event
+  plates are up only before the start (while someone is rowing a restart begins at once) and on the finish card.
+- **A race that never ended (the sum behind it dates from the first commit).** A crew's distance is a sum that could stop at 499.99999999999994 of 500 m; never counted as home,
+  she stayed parked on the line and held anyone behind her 6 m short for good. 7 of 40 demo pairs of races hit it. `Rival.distanceAt` now
+  returns the full distance once her time is up: 0 of 40. **Compare a computed distance with the finish by time, or with a tolerance.**
+- **To test a course on the emulator:** start without `--ez demo true`, tap the plate (200,365), then `am start` again without `-S` and with
+  `--ez demo true`. Header chips move when a session starts: find them with `uiautomator dump`.
+- `play.mjs` cannot go backwards: with a time stamp before the page is ready the next one fails (`toFixed` of undefined). Space stamps over 25 s apart.
+- Bench worst: CITY 34 draws, 59k triangles; the others 35-36 draws, 42k. Emulator p50 33 ms, 50 ms in the city with the Mac busy. Not on the tablet yet.
+  Cut first: city `far` 530 -> 400, city `glass` 0.5 -> 0.35, `mist()` puffs 11 -> 6, signs in the mirror, wash lengths 6 -> 4, windows in
+  `Town.house`, trees per block, `NF` 70 -> 30.
+- Known weak spots: once you lead everyone there is only river ahead, and crews beyond 50 m lean on their name tags.
 
 ### A covered GameView must not ask for redraws (3.38)
 
@@ -401,7 +417,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.41.0-debug
+3.42.0-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)

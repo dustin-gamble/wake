@@ -66,8 +66,8 @@ var Water = (function () {
     + '  col = mix(col, fFoam * (0.70 + 0.38 * f.g + 0.25 * b.b) * vP.w, foam * 0.95);\n'
     // Falling: glass where it bends over the sill, then streaks, then white.
     + '  col = mix(col, fFoam * (0.46 + 0.38 * f.r + 0.34 * f.g + 0.14 * vS.a), clamp((f.r * 0.8 + f.g * 0.4 - 1.05 + vS.a * 1.75) * 1.7, 0.0, 1.0) * step(0.004, vS.a));\n'
-    // Ice grows out from the banks: grey plates, a bright broken edge.
-    + '  if (fIce.x > 0.0) {\n    float ed = fIce.x * (1.0 - deep) + (w.r - 0.60) * 0.95 + (w.b - 0.5) * 0.22 - vS.g;\n'
+    // Ice grows out from the banks: a shelf that follows them, its edge broken by the lace. (Big soft noise made spilt milk.)
+    + '  if (fIce.x > 0.0) {\n    float ed = fIce.x * (1.0 - deep) * 0.86 + (w.r - 0.60) * 0.30 + (w.b - 0.5) * 0.16 + (f.r - 0.45) * 0.34 - vS.g;\n'
     + '    float pl = clamp((ed - 0.66) * 14.0, 0.0, 1.0);\n    float rim = pl * clamp(1.0 - (ed - 0.70) * 9.0, 0.0, 1.0);\n'
     + '    vec3 ice = fFoam * (0.60 + 0.24 * f.g - 0.22 * clamp(f.r * 2.4 - 1.5, 0.0, 1.0)) * vec3(0.90, 0.97, 1.0);\n    ice = mix(ice, sky, 0.22 * x2 * x2);\n    col = mix(col, ice + rim * 0.14, pl * 0.95);\n  }\n'
     + '  gl_FragColor = vec4(mix(col, vFog.rgb, vFog.a), 1.0);\n}\n';
@@ -85,8 +85,8 @@ var Water = (function () {
     + '  } else {\n    k = clamp(1.0 - abs(c.x) * 1.1, 0.0, 1.0) * clamp(1.0 - abs(c.y), 0.0, 1.0) * 1.5;\n  }\n'
     + '  float dens = k * vCol.g * 1.25;\n  float lace = mix(f.r, f.g, clamp(dens * 1.2 - 0.42, 0.0, 1.0));\n  float al = clamp((lace - 1.0 + dens * 1.6) * 2.2, 0.0, 1.0);\n'
     + '  vec3 col = fFoam * (0.70 + 0.36 * f.g);\n'
-    // vCol.b: a tint for the ring that marks a rock (0 none, 0.5 the way is clear, 1 it is not).
-    + '  if (vCol.b > 0.25) { al = k * vCol.g * (0.35 + 0.75 * f.g); col = vCol.b > 0.75 ? vec3(1.0, 0.36, 0.26) : vec3(0.20, 0.86, 0.74); }\n'
+    // vCol.b: paint on the water, for what the game has to say there (0 none, 1/2 the way is clear, 3/4 the short water, 1 keep off).
+    + '  if (vCol.b > 0.25) { al = k * vCol.g * (0.35 + 0.75 * f.g); col = vCol.b > 0.9 ? vec3(1.0, 0.36, 0.26) : vCol.b > 0.65 ? vec3(1.0, 0.78, 0.20) : vec3(0.20, 0.86, 0.74); }\n'
     + '  gl_FragColor = vec4(mix(col, vFog.rgb, vFog.a), al * vCol.a * (1.0 - 0.6 * vFog.a));\n}\n';
 
   function init() {

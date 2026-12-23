@@ -47,7 +47,7 @@ var Sea = (function () {
   /** How rough the wind has made it at lat, 0..1. */
   function rough(lat) {
     if (RaceView.m) {
-      return 0.10;
+      return world.site.chop;
     }
     var l = clamp(lat / 9 + 1.5, 0, 3);
     var i = Math.min(2, Math.floor(l));
@@ -190,10 +190,10 @@ var Race = (function () {
     var M = MOODS[S.mood];
     if (!world || SITES[world.kind].mood !== S.mood) {
       season = M.season;
-      SE = SEASONS[season];
+      SE = M.late ? LATE : SEASONS[season];
       loadPlants(season);
     }
-    c.signs = Signs.paint(R);
+    c.signs = Signs.paint(R, SITES[kind].bridges && (bridges || []));
     next = c;
     if (!world) {
       world = c;
@@ -228,6 +228,9 @@ var Race = (function () {
       lanes[i + 8] = clamp((s.w ? s.w[i] : 0) / (i < 4 ? 25 : 20), -1, 1);
     }
     Fleet.feed(s);
+    if (s.m) {
+      Pack.feed(s, evs);
+    }
     V.said = s.b || null;
     V.mate = s.o || '';
   }
@@ -369,6 +372,10 @@ var Race = (function () {
 
   function aim(dt, now) {
     var V = RaceView;
+    if (V.m) {
+      Pack.aim(dt, now, C);
+      return;
+    }
     var me = Fleet.me;
     var B = rival(dt);
     var hs = me.d.v - Crew.NOSE - (me.seats - 1) * Crew.STEP * 0.5;
@@ -581,6 +588,9 @@ var Race = (function () {
     Sea.step(dt, cam.s, Math.cos(cam.look));
     Air.begin(dt);
     Fleet.lay(dt);
+    if (V.m) {
+      Pack.marks(dt);
+    }
     sparkle();
     cameras(dt);
     Air.upload();
@@ -649,6 +659,10 @@ var Race = (function () {
     var W = window.innerWidth;
     var H = window.innerHeight;
     Tags.begin();
+    if (V.m) {
+      Pack.tags(shown, scr);
+      return;
+    }
     if (V.st === 2 && V.card) {
       Tags.keep(0, 0, V.card === 2 ? 1190 : 812, H);
     }
@@ -895,7 +909,10 @@ var Race = (function () {
     gl.depthFunc(gl.LEQUAL);
     var low = quality.level < 2;
     drawGround(vp, flat, 0);
-    banks(useSolid(vp, flat, Tex.props), 'solid', 'solid', 0, low ? 160 : 260);
+    banks(useSolid(vp, flat, Tex.props), 'solid', 'solid', 0, (low ? 160 : 260) * (world.site.glass || 1));
+    if (world.site.bridges) {
+      banks(useSolid(vp, flat, world.signs), 'sign', 'solid', 0, 200);
+    }
     // At every level: without its people the stand is a brown slab of benches in the water.
     drawFolk(vp, flat, low ? 140 : 200);
     drawPlants(vp, flat, 0, low ? 170 : 300, 0.75);
@@ -917,7 +934,7 @@ var Race = (function () {
     gl.disable(gl.CULL_FACE);
     var none = -1e6;
     drawGround(vp, none, 40 + 110 * lodBias);
-    banks(useSolid(vp, none, Tex.props), 'solid', 'solid', 0, 800);
+    banks(useSolid(vp, none, Tex.props), 'solid', 'solid', 0, world.site.far || 800);
     banks(useSolid(vp, none, world.signs), 'sign', 'solid', 0, 560);
     Fleet.draw(vp);
     drawFolk(vp, none, 620);

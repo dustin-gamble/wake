@@ -52,10 +52,6 @@
     "caption": "Night Grid - your watts light the town"
   },
   {
-    "file": "head-race-2-000-m-against-three-crews-on-the-clock.png",
-    "caption": "Head Race - 2,000 m against three crews on the clock"
-  },
-  {
     "file": "tug-of-war-heave-on-every-stroke.png",
     "caption": "Tug of War - heave on every stroke"
   },
@@ -98,5 +94,9 @@
   {
     "file": "race-rivals-that-row-to-your-own-average.png",
     "caption": "Race - rivals that row to your own average"
+  },
+  {
+    "file": "head-race-2-000-m-against-three-crews-on-the-clock.png",
+    "caption": "Head Race - 2,000 m against three crews on the clock"
   }
 ]

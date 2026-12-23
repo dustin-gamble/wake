@@ -44,7 +44,7 @@ final class GameInfo {
     private static final String[][] NEW_LOOK = {
             {"ZOMBIE RUN", "3.41"}, {"ROW RUNNER", "3.26"}, {"RIVER", "3.39"}, {"SKYLINE", "3.26"},
             {"COACH", "3.26"},
-            {"TUG OF WAR", "3.27"}, {"NIGHT GRID", "3.27"}, {"CANYON", "3.40"}, {"RACE", "3.41"},
+            {"TUG OF WAR", "3.27"}, {"NIGHT GRID", "3.27"}, {"CANYON", "3.40"}, {"RACE", "3.42"},
             {"WAVE RIDER", "3.27"},
             {"COMICS", "3.33"}, {"STARSHIP", "3.38"}, {"DUNGEON", "3.33"}, {"COAST FLIGHT", "3.38"},
             {"FIRE BRIGADE", "3.35"},
@@ -98,7 +98,7 @@ final class GameInfo {
             case "CANYON":
                 return "FLY is real 3D: a biplane down a red-rock canyon, over the river and under the arches, from afternoon light to dusk. DRIVE is real 3D too: an open buggy on the canyon floor, a rival beside you and a truck filling your mirror.";
             case "RACE":
-                return "DUEL is real 3D: a summer-evening regatta, your sculler pulling when you pull, rival crews alongside and a grandstand roaring you home.";
+                return "Both modes are real 3D. DUEL is a summer-evening regatta. PACK is a head race on four winding courses, from a misty autumn river to a snowy city at dusk, with bridges to shoot and crews to reel in and row past.";
             case "WAVE RIDER":
                 return "You are the surfer - pump on the drive, carve the face, ride the barrel, wipe out for real.";
             default:
@@ -353,10 +353,10 @@ final class GameInfo {
                                 "The gap to every boat, in metres",
                                 "Your split against the field"},
                         new String[]{
-                                "Tap MODE for DUEL or PACK - PACK chases three crews on the clock",
+                                "Tap MODE for DUEL or PACK - PACK chases three crews on the clock, down a winding river",
                                 "Tap VS to change opponent: RIVALS, BEST+LAST, PACE, BEST, LAST",
                                 "Tap the distance chip: 500, 1000, 2000 or 5000 m",
-                                "In DUEL, tap LANE 1 to 4 at the bottom left for faster water",
+                                "In DUEL, tap LANE 1 to 4 for faster water. In PACK, tap the water to pick your line, and the course plate before the start for another river",
                                 "Rivals row off your recent average - where you push decides it"});
             case "CREW BOAT":
                 return new GameInfo(title,
@@ -408,12 +408,11 @@ final class GameInfo {
                         new String[]{
                                 "Your time on the clock against each crew",
                                 "A gap graph to every crew",
-                                "Power per stroke against your average",
-                                "The shape of your last drive"},
+                                "Power per stroke against your average"},
                         new String[]{
                                 "The Flyer goes out hard, the Metronome holds even, the Closer kicks",
                                 "Tap the distance chip: 500, 1000, 2000 or 5000 m",
-                                "Sit on a crew's stern and you are held up - find water to pass"});
+                                "Tap the water to pick your line: sit on a crew's stern and you are held up"});
             case "TUG OF WAR":
                 return new GameInfo(title,
                         "Your power against a team that keeps getting stronger.",

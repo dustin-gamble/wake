@@ -24,7 +24,6 @@ the app reads the S4 monitor over the USB cable that is already there.*
 <img src="docs/screenshots/regatta-one-ranked-race-a-day.png" alt="Regatta - one ranked race a day" width="49%">
 <img src="docs/screenshots/daily-row-a-different-challenge-every-day.png" alt="Daily Row - a different challenge every day" width="49%">
 <img src="docs/screenshots/night-grid-your-watts-light-the-town.png" alt="Night Grid - your watts light the town" width="49%">
-<img src="docs/screenshots/head-race-2-000-m-against-three-crews-on-the-clock.png" alt="Head Race - 2,000 m against three crews on the clock" width="49%">
 <img src="docs/screenshots/tug-of-war-heave-on-every-stroke.png" alt="Tug of War - heave on every stroke" width="49%">
 <img src="docs/screenshots/collector-change-lanes-by-changing-pace.png" alt="Collector - change lanes by changing pace" width="49%">
 <img src="docs/screenshots/row-runner-rowing-sets-the-pace-the-runner-jumps-itself.png" alt="Row Runner - rowing sets the pace, the runner jumps itself" width="49%">
@@ -36,6 +35,7 @@ the app reads the S4 monitor over the USB cable that is already there.*
 <img src="docs/screenshots/canyon-drive-a-desert-buggy-that-digs-in-on-every-pull.png" alt="CANYON, DRIVE - a desert buggy that digs in on every pull" width="49%">
 <img src="docs/screenshots/zombie-run-the-horde-is-right-behind-you.png" alt="Zombie Run - the horde is right behind you" width="49%">
 <img src="docs/screenshots/race-rivals-that-row-to-your-own-average.png" alt="Race - rivals that row to your own average" width="49%">
+<img src="docs/screenshots/head-race-2-000-m-against-three-crews-on-the-clock.png" alt="Head Race - 2,000 m against three crews on the clock" width="49%">
 
 <!-- screenshots:end -->
 
