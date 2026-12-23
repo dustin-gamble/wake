@@ -44,7 +44,7 @@ final class GameInfo {
     private static final String[][] NEW_LOOK = {
             {"ZOMBIE RUN", "3.26"}, {"ROW RUNNER", "3.26"}, {"RIVER", "3.39"}, {"SKYLINE", "3.26"},
             {"COACH", "3.26"},
-            {"TUG OF WAR", "3.27"}, {"NIGHT GRID", "3.27"}, {"CANYON", "3.39"}, {"RACE", "3.27"},
+            {"TUG OF WAR", "3.27"}, {"NIGHT GRID", "3.27"}, {"CANYON", "3.40"}, {"RACE", "3.27"},
             {"WAVE RIDER", "3.27"},
             {"COMICS", "3.33"}, {"STARSHIP", "3.38"}, {"DUNGEON", "3.33"}, {"COAST FLIGHT", "3.38"},
             {"FIRE BRIGADE", "3.35"},
@@ -96,7 +96,7 @@ final class GameInfo {
             case "NIGHT GRID":
                 return "Your water wheel is the power station - every drive sends a surge racing to the town.";
             case "CANYON":
-                return "FLY is real 3D: a biplane down a red-rock canyon, over the river and under the arches, from afternoon light to dusk. Same rings, same roads, same rival. DRIVE is as it was.";
+                return "FLY is real 3D: a biplane down a red-rock canyon, over the river and under the arches, from afternoon light to dusk. DRIVE is real 3D too: an open buggy on the canyon floor, a rival beside you and a truck filling your mirror.";
             case "RACE":
                 return "Broadcast camera on your boat - the gap is drawn on the water, with a coach launch and a cheering bank.";
             case "WAVE RIDER":
@@ -331,7 +331,7 @@ final class GameInfo {
                                 "DRIVE: your pace moves you across the racing line"},
                         new String[]{
                                 "FLY: speed up to climb, ease off to drop into each ring",
-                                "DRIVE: hold a little above your usual pace to stay on the line",
+                                "DRIVE: your usual pace holds the line - pull to go right, ease to go left",
                                 "At a fork, your height or side picks the road"});
             case "MEGA PULL":
                 return new GameInfo(title,

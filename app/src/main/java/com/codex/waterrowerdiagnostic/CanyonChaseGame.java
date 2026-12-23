@@ -307,6 +307,28 @@ final class CanyonChaseGame extends GameView {
     private String finishLine2 = "";
     private String bestExitText = "--";
 
+    /* ---------- 3.40: the canyon floor in real 3D, a page under the panels ---------- */
+
+    /**
+     * The picture. The page draws the canyon, the buggies, the truck and the gates from what
+     * {@link #state} and the events say; every rule, tap, record and panel stays here, and
+     * {@link #drawFlat} takes over whenever the page cannot draw.
+     */
+    private final ScenePage page = new ScenePage(getContext(), "drive", "CANYON", "drive/drive.html", this, this::drawHud);
+    private final StringBuilder feed = new StringBuilder(700);
+    /** Runs driven since the game was made: a new number tells the page to start over. */
+    private int runNo;
+    /* What the rules found this frame, kept for whichever picture draws it. */
+    private float nowOff;
+    private float nowLeft = -(CANYON_HALF - WALL_MARGIN);
+    private float nowRight = CANYON_HALF - WALL_MARGIN;
+    private boolean nowSpire;
+    private boolean nowScraping;
+    /** Where the rock that is being touched stands: -1 to the left of the buggy, 1 to its right. */
+    private int nowSide;
+    private float nowNear;
+    private float nowDay;
+
     CanyonChaseGame(Context context, PersonalBests bests) {
         super(context);
         this.bests = bests;
@@ -382,6 +404,41 @@ final class CanyonChaseGame extends GameView {
         gateRingAge = 9f;
         dustRingAge = 9f;
         driveLatched = false;
+        nowOff = 0f;
+        nowScraping = false;
+        nowSpire = false;
+        nowNear = 0f;
+        nowDay = CanyonFlightGame.Daylight.progress(dayOffset);
+        runNo++;
+        page.open();
+    }
+
+    @Override
+    protected void onResume() {
+        page.open();
+    }
+
+    @Override
+    protected void onStop() {
+        page.close();
+    }
+
+    @Override
+    android.view.View pageView() {
+        return page;
+    }
+
+    /** Between the score and the mirror, and between the mirror and the route. */
+    @Override
+    float[] shuffleSpots() {
+        return page.covers() ? SHUFFLE_SPOTS : null;
+    }
+
+    private static final float[] SHUFFLE_SPOTS = {330f, 10f, 549f, 290f};
+
+    @Override
+    protected boolean coveredByPage() {
+        return page.covers();
     }
 
     @Override
@@ -406,7 +463,13 @@ final class CanyonChaseGame extends GameView {
             }
             float tx = e.getX();
             float ty = e.getY();
-            if (map.tap(tx, ty)) {
+            if (page.covers()) {
+                if (tapRoute(tx, ty)) {
+                    page.hudNow();
+                    return true;
+                }
+                placeBoost(getHeight());
+            } else if (map.tap(tx, ty)) {
                 invalidate();
                 return true;
             }
@@ -513,6 +576,7 @@ final class CanyonChaseGame extends GameView {
         boostCharges = 0;
         boostFullSince = 0;
         shake.kick(dp(6f));
+        page.event("boost", boostUntil - sessionSeconds);
         popup("BOOST", 0xFFFF8A3D);
         juice(0xFFFF8A3D, 1f, 0f);
     }
@@ -548,6 +612,7 @@ final class CanyonChaseGame extends GameView {
             rivalTaunt = CanyonRouteMap.taunt(ahead ? CanyonRouteMap.TAUNT_AHEAD_KIND
                     : CanyonRouteMap.TAUNT_BEHIND_KIND, tauntSeq++);
             rivalTauntUntil = sessionSeconds + 2.8;
+            page.event("lead", ahead ? 0 : 1);
             if (!ahead) {
                 score += 10 * pointMul;
                 popup("PAST THE RIVAL  +" + (10 * pointMul), ACCENT);
@@ -571,6 +636,7 @@ final class CanyonChaseGame extends GameView {
             score += 20 * pointMul;
         }
         shake.kick(dp(8f));
+        page.event("finish", finishMargin);
         bests.recordLowest("chase.exit", (float) finishSeconds);
         saveRecords();
         // The card's text, built once: it is a still picture, not an animation.
@@ -598,6 +664,24 @@ final class CanyonChaseGame extends GameView {
         if (w == 0 || h == 0) {
             return;
         }
+        stepRules(dt);
+        if (page.covers()) {
+            page.hudEvery(hudPace());
+            page.step();
+            if (page.feedDue()) {
+                page.feed(state());
+            }
+            return;
+        }
+        drawFlat(c, dt, w, h);
+    }
+
+    /**
+     * One frame of the game itself: where you are across the canyon, the rock, the forks, the gates,
+     * the rival and the hunter. It is the first half of what {@code render} was before 3.40, in the same
+     * order, and draws nothing, so the run is the same whichever picture is up.
+     */
+    private void stepRules(float dt) {
         float speed = boat.value();
         boolean live = started && !over && !finished;
         if (live) {
@@ -622,7 +706,6 @@ final class CanyonChaseGame extends GameView {
         float targetBank = Math.max(-28f, Math.min(28f, lateralVel * 2.4f + canyonBend * 1.1f));
         bank += (targetBank - bank) * Math.min(1f, 4f * dt);
 
-        float centre = centreAt(x);
         float offLine = lateral;
         float leftLimit = -(leftWall(x) - WALL_MARGIN);
         float rightLimit = CANYON_HALF - WALL_MARGIN;
@@ -642,6 +725,13 @@ final class CanyonChaseGame extends GameView {
         // ((int)(n*8)*16) then overflowed past 255 and wrapped the warning glow back to faint.
         float nearWall = Math.max(0f, Math.min(1f,
                 1f - Math.min(offLine - leftLimit, rightLimit - offLine) / 4f));
+        nowOff = offLine;
+        nowLeft = leftLimit;
+        nowRight = rightLimit;
+        nowSpire = spireHit;
+        nowScraping = scraping;
+        nowSide = spireHit ? (offLine > bandC[Math.max(0, hitBand)] ? -1 : 1) : offLine > 0 ? 1 : -1;
+        nowNear = nearWall;
 
         if (live) {
             stepRival(dt);
@@ -667,6 +757,7 @@ final class CanyonChaseGame extends GameView {
                     }
                 }
                 forkRoad = best;
+                page.event("fork", forkStart, best);
                 if (forksTaken < forkChoices.length) {
                     forkChoices[forksTaken++] = best;
                 }
@@ -675,6 +766,7 @@ final class CanyonChaseGame extends GameView {
                         best == RIGHT_ROAD ? ACCENT : 0xFFF5C518);
             }
             if (forkRoad >= 0 && x > forkEnd) {
+                page.event("through", forkRoad);
                 if (forkRoad == SLOT_ROAD) {
                     hunterGap += SLOT_GAIN;
                     shortcuts++;
@@ -707,6 +799,7 @@ final class CanyonChaseGame extends GameView {
                 float away = spireHit ? (offLine > bandC[Math.max(0, hitBand)] ? 1f : -1f)
                         : (offLine > 0 ? -1f : 1f);
                 lateral += away * 2.5f;
+                page.event("scrape", -away, spireHit ? 1 : 0);
                 // Sparks off the wingtip that touched: the obstacle is on the side away from "away".
                 fx.burst(shipSX - away * dp(spireHit ? 70f : 125f), shipSY + dp(8f), 26, dp(260f), 0.5f,
                         dp(4f), 0xFFFFC04A, false);
@@ -738,6 +831,7 @@ final class CanyonChaseGame extends GameView {
                     extra = "  ·  CLEAN, BOOST " + boostCharges + "/" + boostCapacity;
                 }
                 cleanSinceCheck = true;
+                page.event("gate", checkIndex, medal);
                 popup("CP " + checkIndex + "  " + CanyonRouteMap.MEDAL_NAME[medal] + "  "
                         + CanyonRouteMap.time(split) + extra, CanyonRouteMap.MEDAL_COLOR[medal]);
                 fx.burst(shipSX, shipSY, 34, dp(340f), 0.7f, dp(5f), CanyonRouteMap.MEDAL_COLOR[medal], false);
@@ -750,6 +844,7 @@ final class CanyonChaseGame extends GameView {
             hunterGap = Math.min(90, hunterGap);
             if (hunterGap <= 0) {
                 over = true;
+                page.event("caught");
                 saveRecords();
                 juice(BAD, 1f, dp(14f));
             } else if (x >= EXIT_METRES) {
@@ -757,21 +852,34 @@ final class CanyonChaseGame extends GameView {
                 juice(0xFFF2F2EE, 1f, 0f);
             }
         }
-        shake.step(dt);
-        fx.step(dt, 0f);
-        stepMotion(Math.min(dt, 0.05f), speed, w, h, live);
-
-        float danger = (float) Math.max(0, 1 - hunterGap / 26.0);
-        float horizon = horizonY;
-        float dayT = CanyonFlightGame.Daylight.progress(x + dayOffset);
-        float dusk = CanyonFlightGame.Daylight.shade(dayT);
-        int phase = CanyonFlightGame.Daylight.phaseIndex(dayT);
+        nowDay = CanyonFlightGame.Daylight.progress(x + dayOffset);
+        int phase = CanyonFlightGame.Daylight.phaseIndex(nowDay);
         if (phase != lastPhase) {
             if (started && phase > lastPhase) {
                 popup(CanyonFlightGame.Daylight.phaseName(phase), 0xFFFFC27A);
             }
             lastPhase = phase;
         }
+    }
+
+    /** The flat picture of 3.27-3.39: drawn when the page cannot be (an old WebView, a lost context, a page too slow to row to). */
+    private void drawFlat(Canvas c, float dt, float w, float h) {
+        float speed = boat.value();
+        boolean live = started && !over && !finished;
+        shake.step(dt);
+        fx.step(dt, 0f);
+        stepMotion(Math.min(dt, 0.05f), speed, w, h, live);
+        float offLine = nowOff;
+        float leftLimit = nowLeft;
+        float rightLimit = nowRight;
+        boolean spireHit = nowSpire;
+        boolean scraping = nowScraping;
+        float nearWall = nowNear;
+        float danger = (float) Math.max(0, 1 - hunterGap / 26.0);
+        float horizon = horizonY;
+        float dayT = nowDay;
+        float dusk = CanyonFlightGame.Daylight.shade(dayT);
+        int phase = lastPhase;
 
         c.save();
         c.translate(shake.dx, shake.dy);
@@ -2425,5 +2533,524 @@ final class CanyonChaseGame extends GameView {
     private void stat(Canvas c, float px, float py, String value, String caption) {
         bold(c, value, px, py - dp(12f), 15f, TEXT, Paint.Align.CENTER);
         label(c, caption, px, py + dp(2f), 8.5f, FAINT, Paint.Align.CENTER);
+    }
+
+    /* ---------- the page's half (3.40) ---------- */
+
+    /** The least size anything over the page is written in, and the lines you race by. */
+    private static final float SMALL = 16f;
+    private static final float LEAD = 20f;
+    private static final int PLATE = 0xE60D131D;
+    private static final int SOFT = 0xFFC6D0DF;
+    /** The glass of the mirror, in a view of 1896 x 811: left, top, width, height. drive.js draws into the same place (MIRROR). */
+    private static final float[] MIRROR = {738f, 10f, 420f, 112f};
+
+    private int hudLeadKey = Integer.MIN_VALUE;
+    private String hudLead = "";
+    private int hudTallyKey = Integer.MIN_VALUE;
+    private String hudTally = "";
+    private int hudCapKey = Integer.MIN_VALUE;
+    private String hudCap = "";
+    private int hudCapColor = TEXT;
+    private double tauntSeenUntil;
+    private double tauntShownAt;
+    /* The route over the page: the map's ribbon half as big again and no small print; the rest of it a tap away. */
+    private boolean routeOpen;
+    private float routeX;
+    private float routeY;
+    private float routeW;
+    private float routeH;
+    private static final String[] TIER_POINTS = {CanyonRouteMap.TIER_SCORE[0] + " pts",
+            CanyonRouteMap.TIER_SCORE[1] + " pts", CanyonRouteMap.TIER_SCORE[2] + " pts"};
+    private static final String[] ROUTE_WHAT = {"a third road at every fork", "a fourth, stronger charge",
+            "golden start, points x2"};
+
+    /** The panels over the page. The strip above has the clock, the speed and the metres; nothing here says them again. */
+    private void drawHud(Canvas c, float dt) {
+        float w = getWidth();
+        float h = getHeight();
+        if (w == 0 || h == 0) {
+            return;
+        }
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        if (finished) {
+            drawPrint(c, w, h);
+            return;
+        }
+        drawScore(c);
+        drawRoute(c, w - dp(361f), dp(10f), dp(345f));
+        drawBoost(c, h);
+        if (over) {
+            drawCaught(c, w, h);
+        } else {
+            drawMirror(c, w, h);
+            drawSteer(c, w, h);
+        }
+        drawTaunt(c, w);
+        // (A new run starts the clock again: what the last one had to say is then in the future, and not shown.)
+        if (sessionSeconds < popupUntil && popupUntil - sessionSeconds <= 1.6) {
+            // Pops in big and settles, never fades.
+            float age = (float) (1.6 - (popupUntil - sessionSeconds));
+            float pop = 1f + 0.35f * Math.max(0f, 1f - age / 0.2f);
+            float py = h * 0.275f;
+            float half = textWide(popupText, 24f) / 2f + dp(20f);
+            c.save();
+            c.scale(pop, pop, w / 2f, py - dp(9f));
+            plate(c, w / 2f - half, py - dp(32f), w / 2f + half, py + dp(14f));
+            bold(c, popupText, w / 2f, py, 24f, popupColor, Paint.Align.CENTER);
+            c.restore();
+        }
+    }
+
+    private long hudPace() {
+        if (finished) {
+            return sessionSeconds - finishAt < 0.7 ? 40 : 1000;
+        }
+        if (over || !started) {
+            return 250;
+        }
+        if (sessionSeconds < popupUntil || boosting()) {
+            return 50;
+        }
+        // The marker on the bar is steered by: quick when it is on the move, or a road has to be chosen with it.
+        return Math.abs(lateralVel) > 0.4f || (forkRoad < 0 && forkStart - x < 60) ? 70 : 160;
+    }
+
+    private void plate(Canvas c, float l, float t, float r, float b) {
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(PLATE);
+        c.drawRoundRect(l, t, r, b, dp(8f), dp(8f), paint);
+    }
+
+    private float textWide(String text, float size) {
+        textPaint.setTextSize(dp(textDp(size)));
+        return text == null ? 0f : textPaint.measureText(text);
+    }
+
+    private void drawScore(Canvas c) {
+        int tk = ((golds * 100 + silvers) * 100 + bronzes) * 2 + (runNo & 1);
+        if (tk != hudTallyKey) {
+            hudTallyKey = tk;
+            hudTally = golds + "G " + silvers + "S " + bronzes + "B  ·  best exit " + bestExitText;
+        }
+        if (score != scoreKey || scoreText == null) {
+            scoreKey = score;
+            scoreText = String.valueOf(score);
+        }
+        plate(c, dp(5f), dp(5f), dp(17f) + Math.max(dp(230f), textWide(hudTally, SMALL) + dp(12f)), dp(80f));
+        label(c, "SCORE", dp(17f), dp(37f), SMALL, SOFT, Paint.Align.LEFT);
+        bold(c, scoreText, dp(92f), dp(39f), 27f, TEXT, Paint.Align.LEFT);
+        label(c, hudTally, dp(17f), dp(66f), SMALL, SOFT, Paint.Align.LEFT);
+    }
+
+    /** The frame of the glass, how far behind it is, and one line under it: the race, or the danger. */
+    private void drawMirror(Canvas c, float w, float h) {
+        float l = w * MIRROR[0] / 1896f;
+        float t = h * MIRROR[1] / 811f;
+        float r = l + w * MIRROR[2] / 1896f;
+        float b = t + h * MIRROR[3] / 811f;
+        float danger = started ? Math.max(0f, Math.min(1f, (float) (24 - hunterGap) / 16f)) : 0f;
+        int metres = (int) Math.round(hunterGap);
+        float lead = (float) (x - rivalX);
+        boolean close = started && hunterGap <= 18;
+        int la = !started ? -99999 : close ? 99999 : Math.round(lead);
+        int lb = Math.max(0, (int) Math.round(EXIT_METRES - x));
+        int key = la * 4096 + lb;
+        if (key != hudLeadKey) {
+            hudLeadKey = key;
+            hudLead = !started ? "SOMETHING IS FOLLOWING YOU" : close ? "IT IS RIGHT BEHIND YOU - PULL"
+                    : (lead >= 0 ? "LEADING BY " + la + " m" : "RIVAL AHEAD BY " + (-la) + " m") + "   ·   " + lb + " m TO THE EXIT";
+        }
+        float half = Math.max((r - l) / 2f + dp(8f), textWide(hudLead, LEAD) / 2f + dp(18f));
+        plate(c, w / 2f - half, b + dp(3f), w / 2f + half, b + dp(44f));
+        bold(c, hudLead, w / 2f, b + dp(31f), LEAD, close ? 0xFFFF8A80 : !started ? TEXT : lead >= 0 ? ACCENT : 0xFFFF7FA3, Paint.Align.CENTER);
+        // Its rim: dark, and red as it closes.
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(8f));
+        paint.setColor(0xFF0D131D);
+        c.drawRoundRect(l - dp(2f), t - dp(2f), r + dp(2f), b + dp(2f), dp(9f), dp(9f), paint);
+        paint.setStrokeWidth(dp(danger > 0f ? 5f : 2f));
+        paint.setColor(danger > 0f ? blend(0xFF7A2A2E, 0xFFFF4B45, danger) : 0xFF3A4A60);
+        c.drawRoundRect(l - dp(1f), t - dp(1f), r + dp(1f), b + dp(1f), dp(8f), dp(8f), paint);
+        paint.setStyle(Paint.Style.FILL);
+        if (started) {
+            if (metres != gapKey || gapText == null) {
+                gapKey = metres;
+                gapText = metres + " m";
+            }
+            plate(c, l + dp(5f), b - dp(41f), l + dp(23f) + textWide(gapText, 25f), b - dp(4f));
+            bold(c, gapText, l + dp(14f), b - dp(13f), 25f, hunterGap > 40 ? TEXT : hunterGap > 18 ? WARN : 0xFFFF8A80, Paint.Align.LEFT);
+        }
+    }
+
+    /** Where you are across the road, which is what your pace steers; the rock on it to scale, and the roads by name. */
+    private void drawSteer(Canvas c, float w, float h) {
+        float half = dp(350f);
+        float cx = w / 2f;
+        plate(c, cx - half, h - dp(91f), cx + half, h - dp(5f));
+        steerCaption();
+        bold(c, hudCap, cx, h - dp(61f), 19f, hudCapColor, Paint.Align.CENTER);
+        float bw = dp(660f);
+        float bx = cx - bw / 2f;
+        float t = h - dp(47f);
+        float b = h - dp(15f);
+        float scale = bw / (CANYON_HALF * 2f);
+        paint.setColor(0xFF2A3547);
+        c.drawRect(bx, t, bx + bw, b, paint);
+        boolean fork = forkRoad >= 0 || forkStart - x < 120;
+        float left = -(CANYON_HALF - (fork && !forkSlot ? SQUEEZE : 0f) - WALL_MARGIN);
+        float right = CANYON_HALF - WALL_MARGIN;
+        if (fork) {
+            float edge = (forkSlot ? SLOT_OFFSET + SLOT_HALF : SPIRE) + ROCK_MARGIN;
+            float inner = SLOT_OFFSET - SLOT_HALF - ROCK_MARGIN;
+            lane(c, cx + left * scale, t, cx - edge * scale, b, forkSlot ? "SHORT" : "SHORTCUT", 0xFFF5C518, LEFT_ROAD);
+            if (forkSlot) {
+                lane(c, cx - inner * scale, t, cx + inner * scale, b, "SLOT", 0xFFFF8A3D, SLOT_ROAD);
+            }
+            lane(c, cx + edge * scale, t, cx + right * scale, b, forkSlot ? "WIDE" : "WIDE ROAD", ACCENT, RIGHT_ROAD);
+            if (forkSlot) {
+                rock(c, cx - edge * scale, t, cx - inner * scale, b);
+                rock(c, cx + inner * scale, t, cx + edge * scale, b);
+            } else {
+                rock(c, cx - edge * scale, t, cx + edge * scale, b);
+            }
+        } else {
+            paint.setColor(0xFF1F7F74);
+            c.drawRect(cx - 3f * scale, t, cx + 3f * scale, b, paint);
+            paint.setColor(ACCENT);
+            c.drawRect(cx - dp(1.5f), t, cx + dp(1.5f), b, paint);
+        }
+        rock(c, bx, t, cx + left * scale, b);
+        rock(c, cx + right * scale, t, bx + bw, b);
+        // You.
+        float px = cx + Math.max(-1f, Math.min(1f, nowOff / CANYON_HALF)) * bw / 2f;
+        paint.setColor(0xFF0D131D);
+        c.drawRect(px - dp(6f), t - dp(4f), px + dp(6f), b + dp(4f), paint);
+        paint.setColor(nowScraping ? 0xFFFF5B4F : 0xFFFFFFFF);
+        c.drawRect(px - dp(3.5f), t - dp(4f), px + dp(3.5f), b + dp(4f), paint);
+        path.rewind();
+        path.moveTo(px, t + dp(9f));
+        path.lineTo(px - dp(13f), t - dp(8f));
+        path.lineTo(px + dp(13f), t - dp(8f));
+        path.close();
+        c.drawPath(path, paint);
+    }
+
+    private void lane(Canvas c, float l, float t, float r, float b, String name, int color, int road) {
+        // Bright when it is the one you would take from here, or have taken.
+        boolean mine = forkRoad >= 0 ? forkRoad == road : nearestRoad() == road;
+        paint.setColor(mine ? color : blend(color, 0xFF1A2230, 0.72f));
+        c.drawRect(l, t, r, b, paint);
+        bold(c, name, (l + r) / 2f, b - dp(9f), SMALL, mine ? 0xFF10151D : color, Paint.Align.CENTER);
+    }
+
+    private int nearestRoad() {
+        int best = LEFT_ROAD;
+        float gap = Float.MAX_VALUE;
+        for (int i = 0; i < (forkSlot ? 3 : 2); i++) {
+            float d = Math.abs(roadCentre(i) - nowOff);
+            if (d < gap) {
+                gap = d;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    private void rock(Canvas c, float l, float t, float r, float b) {
+        paint.setColor(0xFFA4482A);
+        c.drawRect(l, t, r, b, paint);
+        paint.setColor(0xFFDD7A4C);
+        c.drawRect(l, t, r, t + dp(5f), paint);
+    }
+
+    /** One short instruction, built only when it changes. */
+    private void steerCaption() {
+        boolean sensor = hasSteering();
+        double toFork = forkStart - x;
+        int kind;
+        int n = 0;
+        if (!started) {
+            kind = 0;
+        } else if (boosting()) {
+            kind = 1;
+        } else if (nowScraping) {
+            kind = nowSpire ? 2 : 3;
+        } else if (forkRoad < 0 && toFork < 90) {
+            kind = forkSlot ? 4 : 5;
+            n = Math.max(0, (int) Math.round(toFork));
+        } else if (forkRoad >= 0) {
+            kind = 6 + forkRoad;
+        } else {
+            kind = Math.abs(nowOff) < 3f ? 9 : nowOff > 0 ? 10 : 11;
+            n = Math.round(paceCentre() * 100f);
+        }
+        int key = (kind * 4096 + n) * 2 + (sensor ? 1 : 0);
+        if (key == hudCapKey) {
+            return;
+        }
+        hudCapKey = key;
+        hudCapColor = kind == 0 ? TEXT : kind == 1 || kind == 8 ? 0xFFFF9A55 : kind < 4 ? 0xFFFF8A80 : kind < 7 ? 0xFFF5C518 : kind == 7 || kind == 9 ? ACCENT : TEXT;
+        String line = sensor || n == 0 ? "" : "   ·   LINE IS " + n / 100 + (n % 100 < 10 ? ".0" : ".") + n % 100 + " m/s";
+        switch (kind) {
+            case 0: hudCap = sensor ? "TAKE A STROKE - TILT THE HANDLE TO STEER" : "TAKE A STROKE - YOUR PACE STEERS YOU"; break;
+            case 1: hudCap = "BOOST - NOTHING CAN TOUCH YOU"; break;
+            case 2: hudCap = "ON THE ROCK"; break;
+            case 3: hudCap = "SCRAPING THE WALL"; break;
+            case 4: hudCap = "FORK IN " + n + " m   ·   " + (sensor ? "STEER FOR YOUR ROAD" : "EASE LEFT, HOLD SLOT, PULL RIGHT"); break;
+            case 5: hudCap = "FORK IN " + n + " m   ·   " + (sensor ? "STEER FOR YOUR ROAD" : "EASE OFF LEFT, PULL RIGHT"); break;
+            case 6: hudCap = sensor ? "SHORTCUT - HOLD IT STRAIGHT" : "SHORTCUT - HOLD THIS EASY PACE"; break;
+            case 7: hudCap = "WIDE ROAD - KEEP RIGHT OF THE ROCK"; break;
+            case 8: hudCap = sensor ? "THE SLOT - DEAD STRAIGHT" : "THE SLOT - HOLD EXACTLY THIS PACE"; break;
+            case 9: hudCap = "ON THE LINE" + line; break;
+            case 10: hudCap = (sensor ? "STEER LEFT" : "EASE OFF TO COME LEFT") + line; break;
+            default: hudCap = (sensor ? "STEER RIGHT" : "PULL HARDER TO GO RIGHT") + line; break;
+        }
+    }
+
+    private void placeBoost(float h) {
+        // Read, and hit, from a rowing seat: the words over it are part of the button.
+        boostHitX = dp(16f);
+        boostHitY = h - dp(82f);
+        boostHitW = dp(262f);
+        boostHitH = dp(66f);
+    }
+
+    private void drawBoost(Canvas c, float h) {
+        placeBoost(h);
+        float bw = boostHitW;
+        float bh = dp(28f);
+        float bx = boostHitX;
+        float by = boostHitY + boostHitH - bh;
+        plate(c, bx - dp(8f), by - dp(36f), bx + bw + dp(8f), by + bh + dp(8f));
+        float cell = (bw - dp(4f) * (boostCapacity - 1)) / boostCapacity;
+        for (int i = 0; i < boostCapacity; i++) {
+            float cx = bx + i * (cell + dp(4f));
+            boolean lit = i < boostCharges;
+            paint.setColor(lit ? 0xFFFF8A3D : 0xFF243042);
+            c.drawRoundRect(cx, by, cx + cell, by + bh, dp(4f), dp(4f), paint);
+            paint.setColor(lit ? 0x55FFFFFF : 0x33000000);
+            c.drawRoundRect(cx + dp(1.5f), by + dp(1.5f), cx + cell - dp(1.5f), by + bh * 0.48f, dp(3f), dp(3f), paint);
+        }
+        boolean burning = boosting();
+        if (burning) {
+            float left = (float) ((boostUntil - sessionSeconds) / (BOOST_PER_CHARGE * boostCapacity));
+            paint.setColor(0xFFFFD36A);
+            c.drawRoundRect(bx, by, bx + bw * Math.max(0f, Math.min(1f, left)), by + bh, dp(4f), dp(4f), paint);
+        }
+        label(c, burning ? "BOOSTING" : boostCharges > 0 ? "TAP TO BOOST" : cleanSinceCheck ? "CLEAN GATES CHARGE IT" : "NO CHARGE AT THIS GATE",
+                bx, by - dp(11f), SMALL, burning ? 0xFFFFD36A : boostCharges > 0 ? 0xFFFF9A55 : SOFT, Paint.Align.LEFT);
+    }
+
+    /** True when the tap landed on the route, which opens and closes the list of branches. */
+    private boolean tapRoute(float tx, float ty) {
+        if (routeW <= 0 || tx < routeX || tx > routeX + routeW || ty < routeY || ty > routeY + routeH) {
+            return false;
+        }
+        routeOpen = !routeOpen;
+        return true;
+    }
+
+    private void drawRoute(Canvas c, float ax, float ay, float aw) {
+        float row = ay + dp(26f);
+        routeX = ax - dp(8f);
+        routeY = ay - dp(5f);
+        routeW = aw + dp(16f);
+        routeH = dp(62f) + (routeOpen ? dp(206f) : 0f);
+        plate(c, routeX, routeY, routeX + routeW, routeY + routeH);
+        float l = ax + dp(12f);
+        float r = ax + aw - dp(26f);
+        float at = l + (r - l) * Math.max(0f, Math.min(1f, (float) (x / EXIT_METRES)));
+        paint.setColor(0xFF2B3A50);
+        c.drawRoundRect(l - dp(3f), row - dp(3.5f), r, row + dp(3.5f), dp(3.5f), dp(3.5f), paint);
+        paint.setColor(ACCENT);
+        c.drawRoundRect(l - dp(3f), row - dp(3.5f), at, row + dp(3.5f), dp(3.5f), dp(3.5f), paint);
+        int checks = (int) (EXIT_METRES / CHECK_METRES) - 1;
+        for (int i = 1; i <= checks; i++) {
+            float tx = l + (r - l) * i / (checks + 1f);
+            paint.setColor(i <= checkIndex ? 0xFFF5C518 : 0xFF5A6A82);
+            c.drawRect(tx - dp(2f), row + dp(6f), tx + dp(2f), row + dp(20f), paint);
+        }
+        int n = Math.max(5, forksTaken);
+        for (int i = 0; i < n && i < forkChoices.length; i++) {
+            int road = forkChoices[i];
+            float tx = l + (r - l) * (i + 0.5f) / (n + 1f);
+            paint.setColor(road == SLOT_ROAD ? 0xFFFF8A3D : road == LEFT_ROAD ? 0xFFF5C518 : road == RIGHT_ROAD ? ACCENT : 0xFF5A6A82);
+            path.rewind();
+            path.moveTo(tx, row - dp(11f));
+            path.lineTo(tx + dp(10f), row);
+            path.lineTo(tx, row + dp(11f));
+            path.lineTo(tx - dp(10f), row);
+            path.close();
+            c.drawPath(path, paint);
+        }
+        // The exit's flag.
+        paint.setColor(0xFFE6EDF7);
+        c.drawRect(r, row - dp(18f), r + dp(3f), row + dp(12f), paint);
+        for (int i = 0; i < 6; i++) {
+            paint.setColor(((i % 3 + i / 3) & 1) == 0 ? 0xFFE6EDF7 : 0xFF121820);
+            float qx = r + dp(3f) + (i % 3) * dp(7f);
+            float qy = row - dp(18f) + (i / 3) * dp(7f);
+            c.drawRect(qx, qy, qx + dp(7f), qy + dp(7f), paint);
+        }
+        // You.
+        paint.setColor(0xFF0D131D);
+        c.drawCircle(at, row, dp(11f), paint);
+        paint.setColor(0xFFFFFFFF);
+        c.drawCircle(at, row, dp(8.5f), paint);
+        paint.setColor(ACCENT);
+        c.drawCircle(at, row, dp(4.5f), paint);
+        if (!routeOpen) {
+            return;
+        }
+        int open = CanyonRouteMap.tiers(unlockScore);
+        float y = ay + dp(82f);
+        for (int i = 0; i < CanyonRouteMap.TIER_SCORE.length; i++) {
+            boolean got = i < open;
+            bold(c, CanyonRouteMap.TIER_NAME[i], ax + dp(4f), y, SMALL, got ? 0xFFF5C518 : SOFT, Paint.Align.LEFT);
+            // (In from the edge: the camera button of a local build floats there.)
+            bold(c, got ? "OPEN" : TIER_POINTS[i], ax + aw - dp(46f), y, SMALL, got ? 0xFFF5C518 : 0xFF93A2B8, Paint.Align.RIGHT);
+            label(c, ROUTE_WHAT[i], ax + dp(4f), y + dp(26f), SMALL, 0xFF93A2B8, Paint.Align.LEFT);
+            y += dp(66f);
+        }
+    }
+
+    private void drawTaunt(Canvas c, float w) {
+        if (over || sessionSeconds >= rivalTauntUntil || rivalTauntUntil - sessionSeconds > 2.8) {
+            return;
+        }
+        if (rivalTauntUntil != tauntSeenUntil) {
+            tauntSeenUntil = rivalTauntUntil;
+            tauntShownAt = sessionSeconds;
+        }
+        float half = textWide(rivalTaunt, 18f) / 2f + dp(18f);
+        float pop = 1f + 0.3f * Math.max(0f, 1f - (float) (sessionSeconds - tauntShownAt) / 0.3f);
+        float bx = w * 0.73f;
+        float by = dp(150f);
+        c.save();
+        c.scale(pop, pop, bx, by);
+        paint.setColor(0xFF1A1016);
+        c.drawRoundRect(bx - half, by - dp(24f), bx + half, by + dp(18f), dp(12f), dp(12f), paint);
+        bold(c, rivalTaunt, bx, by + dp(5f), 18f, 0xFFFF9ABF, Paint.Align.CENTER);
+        c.restore();
+    }
+
+    private void drawCaught(Canvas c, float w, float h) {
+        int key = (int) Math.round(x) * 31 + scrapes * 7919 + shortcuts;
+        if (key != overCapKey || overCap == null) {
+            overCapKey = key;
+            overCap = "ran " + Math.round(x) + " m  ·  " + scrapes + " scrapes  ·  " + shortcuts
+                    + " shortcuts  ·  tap to run again";
+        }
+        float half = Math.max(dp(200f), textWide(overCap, LEAD) / 2f + dp(22f));
+        // Along the top, where the mirror was: the picture is of the two of them.
+        plate(c, w / 2f - half, dp(8f), w / 2f + half, dp(112f));
+        bold(c, "CAUGHT", w / 2f, dp(56f), 36f, 0xFFFF6B60, Paint.Align.CENTER);
+        bold(c, overCap, w / 2f, dp(94f), LEAD, TEXT, Paint.Align.CENTER);
+    }
+
+    /**
+     * The photo finish over the page: the shutter, then a print whose picture is the page itself - both cars at the
+     * line, from the side of the road, where they really were - in a white border with the time, the medal and the margin.
+     */
+    private void drawPrint(Canvas c, float w, float h) {
+        float age = (float) (sessionSeconds - finishAt);
+        float cx = w * 0.17f;
+        float cr = w * 0.83f;
+        float cy = dp(24f);
+        float cb = h - dp(52f);
+        float edge = dp(14f);
+        float foot = dp(98f);
+        paint.setColor(0xFFF2F2EE);
+        c.drawRect(cx, cy, cr, cy + edge, paint);
+        c.drawRect(cx, cy + edge, cx + edge, cb - foot, paint);
+        c.drawRect(cr - edge, cy + edge, cr, cb - foot, paint);
+        c.drawRect(cx, cb - foot, cr, cb, paint);
+        paint.setColor(0x66000000);
+        c.drawRect(cx + edge, cy + edge, cr - edge, cy + edge + dp(2f), paint);
+        c.drawRect(cx + edge, cy + edge, cx + edge + dp(2f), cb - foot, paint);
+        int medal = Math.max(0, Math.min(3, finishMedal));
+        bold(c, finishTimeText, cx + dp(26f), cb - dp(47f), 36f, 0xFF12161C, Paint.Align.LEFT);
+        label(c, finishLine1, cx + dp(26f), cb - dp(16f), 17f, 0xFF39424F, Paint.Align.LEFT);
+        bold(c, finishTitle, w / 2f + dp(60f), cb - dp(51f), 26f, 0xFF12161C, Paint.Align.CENTER);
+        paint.setColor(CanyonRouteMap.MEDAL_COLOR[medal]);
+        c.drawCircle(cr - dp(48f), cb - dp(44f), dp(24f), paint);
+        paint.setColor(0x33000000);
+        c.drawCircle(cr - dp(48f), cb - dp(44f), dp(15f), paint);
+        paint.setColor(0x77FFFFFF);
+        c.drawCircle(cr - dp(56f), cb - dp(52f), dp(6f), paint);
+        bold(c, CanyonRouteMap.MEDAL_NAME[medal], cr - dp(84f), cb - dp(38f), 17f, 0xFF12161C, Paint.Align.RIGHT);
+        float line = textWide(finishLine2, 19f) / 2f + dp(18f);
+        plate(c, w / 2f - line, cb + dp(7f), w / 2f + line, cb + dp(46f));
+        bold(c, finishLine2, w / 2f, cb + dp(34f), 19f, 0xFFE6EDF7, Paint.Align.CENTER);
+        float flash = Math.max(0f, 1f - age / 0.45f);
+        if (flash > 0.01f) {
+            paint.setColor(((int) (flash * 235) << 24) | 0xFFFFFF);
+            c.drawRect(0, 0, w, h, paint);
+        }
+    }
+
+    /** {@code v} with {@code decimals} places, straight into the feed: no Formatter, no garbage. */
+    private void put(double v, int decimals) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            feed.append('0');
+            return;
+        }
+        long unit = 1;
+        for (int i = 0; i < decimals; i++) {
+            unit *= 10;
+        }
+        long n = Math.round(Math.abs(v) * unit);
+        if (v < 0 && n != 0) {
+            feed.append('-');
+        }
+        feed.append(n / unit);
+        long rest = n % unit;
+        if (rest != 0) {
+            feed.append('.');
+            for (long u = unit / 10; u > 0 && rest > 0; u /= 10) {
+                feed.append((char) ('0' + rest / u));
+                rest %= u;
+            }
+        }
+    }
+
+    private void put(String name, double v, int decimals) {
+        feed.append(feed.length() > 1 ? ",\"" : "\"").append(name).append("\":");
+        put(v, decimals);
+    }
+
+    /** What the page needs, about 20 times a second. Metres, to the right of the racing line where they are across it. */
+    private CharSequence state() {
+        boolean live = started && !over && !finished;
+        feed.setLength(0);
+        feed.append('{');
+        put("n", runNo, 0);
+        put("s", finished ? 3 : over ? 2 : started ? 1 : 0, 0);
+        put("x", x, 3);
+        put("v", live ? boat.value() + (boosting() ? boostSpeed() : 0f) : 0f, 3);
+        put("w", boat.value() / Math.max(1.0, profile.typicalSpeed()), 3);
+        put("y", lateral, 3);
+        put("day", nowDay, 3);
+        put("off", dayOffset, 0);
+        put("p", strokePhase(), 3);
+        put("u", pulling() ? 1 : 0, 0);
+        put("b", boosting() ? 1 : 0, 0);
+        put("ch", boostCharges, 0);
+        put("g", hunterGap, 2);
+        put("cp", checkIndex, 0);
+        put("sc", nowScraping && live ? nowSide * (nowSpire ? 2 : 1) : 0, 0);
+        put("m", finishMargin, 2);
+        feed.append(",\"r\":[");
+        put(rivalX, 2);
+        feed.append(',');
+        put(live ? rivalSpeed : 0f, 3);
+        feed.append(',').append(rivalWasAhead ? 1 : 0).append(sessionSeconds < rivalSurgeUntil ? ",1" : ",0");
+        feed.append("],\"f\":[");
+        put(forkStart, 2);
+        feed.append(forkSlot ? ",1," : ",0,").append(forkRoad).append("]}");
+        return feed;
     }
 }

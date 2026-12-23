@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+    <title>WAKE - Canyon drive</title>
+    <script>
+      /* First, before anything can fail: page errors go to the laptop through the bridge (the
+         tablet has no other way to show them). The first twelve only. */
+      (function () {
+        var sent = 0;
+        var m = /Chrome\/(\d+)/.exec(navigator.userAgent);
+        window.__WAKE_CHROME__ = m ? parseInt(m[1], 10) : 0;
+        window.onerror = function (msg, src, line, col) {
+          if (sent < 12 && window.WakeNative && WakeNative.report) {
+            sent++;
+            try {
+              WakeNative.report('page-error', String(msg) + ' @' + String(src || '').split('/').pop()
+                + ':' + line + ':' + col);
+            } catch (e) { /* nothing more to do */ }
+          }
+          return false;
+        };
+      })();
+    </script>
+    <style>
+      /* Written for the tablet's Chrome 70. */
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #2a1a18;
+        -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+      #gl { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: block; }
+    </style>
+  </head>
+  <body>
+    <canvas id="gl"></canvas>
+    <script src="../coastflight/gl.js"></script>
+    <script src="../stage/stage.js"></script>
+    <script src="../coastflight/picture.js"></script>
+    <script src="../coastflight/texsky.js"></script>
+    <script src="../canyon/texrock.js"></script>
+    <script src="../canyon/texplants.js"></script>
+    <script src="texground.js"></script>
+    <script src="texkit.js"></script>
+    <script src="shape.js"></script>
+    <script src="look.js"></script>
+    <script src="land.js"></script>
+    <script src="kit.js"></script>
+    <script src="buggy.js"></script>
+    <script src="things.js"></script>
+    <script src="drive.js"></script>
+  </body>
+</html>

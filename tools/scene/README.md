@@ -26,7 +26,8 @@ $R go old --game CANYON --secs 100 --out /tmp/c --trace old.gz
 $R compare /tmp/c/old.gz /tmp/c/new.gz 'regex of drawing-only fields'
 ```
 
-`same.sh CANYON|RIVER OLD_JAVA_DIR [options]` does step 3 in one go, with each game's list of drawing-only fields.
+`same.sh GAME OLD_JAVA_DIR [options]` does step 3 in one go. Each game's drawing-only fields are in `same/GAME.txt`.
+GAME is CANYON, DRIVE, RIVER, ZOMBIE, RACE or PACK. `--call setRaceMeters=500` presses a header chip before the start.
 
 - Chance is one stream per calling method, so a rule that uses `Math.random()` must stay in a method of the same name.
 - The panels are drawn with Java2D: right for layout, not for the exact typeface.

@@ -14,10 +14,10 @@ build)
   # The old sources have no page host; the harness mentions it.
   [ -f "$D/src/$P/ScenePage.java" ] || printf 'package com.codex.waterrowerdiagnostic;\nfinal class ScenePage { interface Host { void onSceneReport(String a, String b, String c); } }\n' > "$D/src/$P/ScenePage.java"
   printf 'package com.codex.waterrowerdiagnostic;\nfinal class BuildConfig { static final boolean DEBUG = true, SCREENSHOT_UPLOAD = false; static final String SEED_ROWERS = "", VERSION_NAME = "0", DIAGNOSTIC_SERVER_URL = ""; static final int VERSION_CODE = 0; }\n' > "$D/src/$P/BuildConfig.java"
-  perl -pi -e 's/\bSystem\.currentTimeMillis\(\)/replay.VClock.now()/g; s/\bSystem\.nanoTime\(\)/replay.VClock.nanos()/g; s/\bMath\.random\(\)/replay.VClock.random()/g' "$D/src/$P"/*.java
+  perl -pi -e 's/\bSystem\.currentTimeMillis\(\)/replay.VClock.now()/g; s/\bSystem\.nanoTime\(\)/replay.VClock.nanos()/g; s/\bMath\.random\(\)/replay.VClock.random()/g; s/\bnew (java\.util\.)?Random\(\)/replay.VClock.dice()/g' "$D/src/$P"/*.java
   mkdir -p "$D/src/replay"; cp "$HERE/src/VClock.java" "$D/src/replay/"; cp "$HERE/src/Replay.java" "$D/src/$P/"
   cd "$D/src"
-  javac -nowarn -g -encoding UTF-8 -d "$D/classes" -cp "$JAR" -sourcepath "$HERE/stubs:$D/src" $P/Replay.java $P/CanyonFlightGame.java $P/CanyonChaseGame.java $P/RiverExplorerGame.java $P/GameView.java 2>&1 | grep -v '^Note' || true
+  javac -nowarn -g -encoding UTF-8 -d "$D/classes" -cp "$JAR" -sourcepath "$HERE/stubs:$D/src" $P/Replay.java $P/CanyonFlightGame.java $P/CanyonChaseGame.java $P/RiverExplorerGame.java $P/ZombieRunGame.java $P/GhostRaceGame.java $P/HeadRaceGame.java $P/GameView.java 2>&1 | grep -v '^Note' || true
   [ -f "$D/classes/$P/Replay.class" ] || { echo "did not compile"; exit 1; } ;;
 go) N="$2"; shift 2; exec java -Djava.awt.headless=true -Xmx3g -XX:+UseSerialGC -cp "$WORK/$N/classes:$JAR" com.codex.waterrowerdiagnostic.Replay "$@" ;;
 compare) shift; L="$(ls -td "$WORK"/*/classes | head -1)"; exec java -cp "$L:$JAR" com.codex.waterrowerdiagnostic.Replay compare "$@" ;;

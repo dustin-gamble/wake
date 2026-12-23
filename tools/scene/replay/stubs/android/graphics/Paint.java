@@ -10,11 +10,11 @@ public class Paint {
     public static class FontMetrics { public float top, ascent, descent, bottom, leading; }
     static final java.awt.font.FontRenderContext FRC = new java.awt.font.FontRenderContext(null, true, true);
     int color = 0xFF000000; Style style = Style.FILL; Align align = Align.LEFT; Cap cap = Cap.BUTT; Join join = Join.MITER;
-    float width, size = 12; boolean bold; Shader shader; ColorFilter filter; Font font;
+    PathEffect effect; float width, size = 12; boolean bold; Shader shader; ColorFilter filter; Font font;
     public Paint() { }
     public Paint(int flags) { }
     public Paint(Paint o) { set(o); }
-    public void set(Paint o) { color = o.color; style = o.style; align = o.align; cap = o.cap; join = o.join; width = o.width; size = o.size; bold = o.bold; shader = o.shader; filter = o.filter; font = o.font; }
+    public void set(Paint o) { color = o.color; style = o.style; align = o.align; cap = o.cap; join = o.join; width = o.width; size = o.size; bold = o.bold; shader = o.shader; filter = o.filter; font = o.font; effect = o.effect; }
     public void reset() { set(new Paint()); }
     public void setColor(int c) { color = c; }
     public int getColor() { return color; }
@@ -25,6 +25,10 @@ public class Paint {
     public void setStrokeWidth(float w) { width = w; }
     public float getStrokeWidth() { return width; }
     public void setStrokeCap(Cap c) { cap = c; }
+    public Cap getStrokeCap() { return cap; }
+    public Join getStrokeJoin() { return join; }
+    public PathEffect setPathEffect(PathEffect e) { effect = e; return e; }
+    public PathEffect getPathEffect() { return effect; }
     public void setStrokeJoin(Join j) { join = j; }
     public void setStrokeMiter(float m) { }
     public Shader setShader(Shader s) { shader = s; return s; }
@@ -50,5 +54,5 @@ public class Paint {
     public FontMetrics getFontMetrics() { FontMetrics f = new FontMetrics(); f.ascent = f.top = ascent(); f.descent = f.bottom = descent(); return f; }
     public void getTextBounds(String s, int a, int b, Rect r) { r.set(0, (int) (-size * 0.75f), (int) measureText(s, a, b), 0); }
     BasicStroke stroke() { return new BasicStroke(Math.max(0.6f, width), cap == Cap.ROUND ? BasicStroke.CAP_ROUND : cap == Cap.SQUARE ? BasicStroke.CAP_SQUARE : BasicStroke.CAP_BUTT,
-            join == Join.ROUND ? BasicStroke.JOIN_ROUND : join == Join.BEVEL ? BasicStroke.JOIN_BEVEL : BasicStroke.JOIN_MITER, 4f); }
+            join == Join.ROUND ? BasicStroke.JOIN_ROUND : join == Join.BEVEL ? BasicStroke.JOIN_BEVEL : BasicStroke.JOIN_MITER, 4f, effect instanceof DashPathEffect ? ((DashPathEffect) effect).on : null, 0f); }
 }

@@ -31,6 +31,7 @@ public class Path {
     public void arcTo(RectF r, float s, float w, boolean force) { p.append(new Arc2D.Float(r.left, r.top, r.width(), r.height(), -s, -w, Arc2D.OPEN), !force && !isEmpty()); }
     public void addRoundRect(RectF r, float rx, float ry, Direction d) { p.append(new RoundRectangle2D.Float(r.left, r.top, r.width(), r.height(), 2 * rx, 2 * ry), false); }
     public void addPath(Path o) { p.append(o.p, false); }
+    public void computeBounds(RectF r, boolean exact) { Rectangle2D b = p.getBounds2D(); r.set((float) b.getMinX(), (float) b.getMinY(), (float) b.getMaxX(), (float) b.getMaxY()); }
     public void offset(float x, float y) { p.transform(java.awt.geom.AffineTransform.getTranslateInstance(x, y)); }
     public void transform(Matrix m) { p.transform(m.a); }
 }

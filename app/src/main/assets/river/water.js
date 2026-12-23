@@ -115,21 +115,7 @@ var Water = (function () {
   function target() {
     var w = quality.level >= 5 ? 768 : quality.level >= 3 ? 512 : quality.level >= 2 ? 384 : 256;
     var h = w >> 1;
-    if (mir && mir.w === w) {
-      return;
-    }
-    mir = mir || { fb: gl.createFramebuffer(), tex: gl.createTexture(), rb: gl.createRenderbuffer(), w: 0, h: 0 };
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, mir.tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    wrapTex(gl.CLAMP_TO_EDGE, gl.CLAMP_TO_EDGE, gl.LINEAR);
-    gl.bindRenderbuffer(gl.RENDERBUFFER, mir.rb);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w, h);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, mir.fb);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, mir.tex, 0);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, mir.rb);
-    mir.w = w;
-    mir.h = h;
+    mir = Picture.target(w, h, mir, true);
   }
 
   var vpm = new Float32Array(16);

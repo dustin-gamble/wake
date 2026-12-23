@@ -35,6 +35,7 @@ the app reads the S4 monitor over the USB cable that is already there.*
 <img src="docs/screenshots/canyon-fly-the-rings-at-the-speed-they-ask-for.png" alt="Canyon - fly the rings at the speed they ask for" width="49%">
 <img src="docs/screenshots/river-explorer-a-river-that-forks-where-you-steer.png" alt="River Explorer - a river that forks where you steer" width="49%">
 <img src="docs/screenshots/coast-flight-your-strokes-beat-the-wings.png" alt="Coast Flight - your strokes beat the wings" width="49%">
+<img src="docs/screenshots/canyon-drive-a-desert-buggy-that-digs-in-on-every-pull.png" alt="CANYON, DRIVE - a desert buggy that digs in on every pull" width="49%">
 
 <!-- screenshots:end -->
 

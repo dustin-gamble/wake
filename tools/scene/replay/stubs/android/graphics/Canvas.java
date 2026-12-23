@@ -38,6 +38,11 @@ public class Canvas {
     public boolean clipRect(RectF r) { return clipRect(r.left, r.top, r.right, r.bottom); }
     public boolean clipRect(Rect r) { return clipRect((float) r.left, r.top, r.right, r.bottom); }
     public boolean clipPath(Path p) { if (g != null) g.clip(p.p); return true; }
+    public boolean clipPath(Path p, Region.Op op) {
+        if (g == null) return true;
+        if (op != Region.Op.DIFFERENCE) return clipPath(p);
+        Area a = new Area(g.getClip() == null ? new Rectangle2D.Float(-9999, -9999, 19998, 19998) : g.getClip()); a.subtract(new Area(p.p)); g.setClip(a); return true;
+    }
     private void draw(Shape s, Paint p) {
         if (off()) return;
         int c = p.color;
@@ -64,6 +69,9 @@ public class Canvas {
     public void drawLines(float[] v, Paint p) { drawLines(v, 0, v.length, p); }
     public void drawLines(float[] v, int o, int n, Paint p) { for (int i = o; i + 3 < o + n; i += 4) drawLine(v[i], v[i + 1], v[i + 2], v[i + 3], p); }
     public void drawPoint(float x, float y, Paint p) { drawCircle(x, y, p.width / 2, p); }
+    public void drawPoints(float[] v, int o, int n, Paint p) { if (off()) return; Paint.Style s = p.style; p.style = Paint.Style.FILL; for (int i = o; i + 1 < o + n; i += 2) drawPoint(v[i], v[i + 1], p); p.style = s; }
+    public void drawPoints(float[] v, Paint p) { drawPoints(v, 0, v.length, p); }
+    public void drawText(char[] s, int o, int n, float x, float y, Paint p) { if (n > 0) drawText(new String(s, o, n), x, y, p); }
     public void drawText(String s, float x, float y, Paint p) {
         if (off() || s == null) return;
         if (p.align != Paint.Align.LEFT) { float w = p.measureText(s); x -= p.align == Paint.Align.CENTER ? w / 2 : w; }

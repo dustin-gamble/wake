@@ -55,6 +55,8 @@ public final class Replay {
         View over = pageOf(game);
         game.setProfile(new RowerProfile());
         game.setMeter(protocol.meter());
+        // --call setRaceMeters=500, --call nextOpponent: what a chip in the header does before the game starts.
+        for (String s : o.getOrDefault("call", List.of())) call(game, s);
         List<String> feed = new ArrayList<>();
         final double[] now = {0};
         int[] bytesSent = {0};
@@ -124,9 +126,21 @@ public final class Replay {
     static String quote(String s) { return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""; }
 
     static GameView make(String n, Context c, PersonalBests b) throws Exception {
-        String k = n.equals("CANYON") ? "CanyonFlightGame" : n.equals("DRIVE") ? "CanyonChaseGame" : n.equals("RIVER") ? "RiverExplorerGame" : n;
+        String k = Map.of("CANYON", "CanyonFlightGame", "DRIVE", "CanyonChaseGame", "RIVER", "RiverExplorerGame", "ZOMBIE", "ZombieRunGame", "RACE", "GhostRaceGame", "PACK", "HeadRaceGame").getOrDefault(n, n);
         var ctor = Class.forName("com.codex.waterrowerdiagnostic." + k).getDeclaredConstructor(Context.class, PersonalBests.class); ctor.setAccessible(true);
         return (GameView) ctor.newInstance(c, b);
+    }
+
+    static void call(GameView g, String s) throws Exception {
+        String[] p = s.split("=");
+        for (Class<?> c = g.getClass(); c != View.class; c = c.getSuperclass()) for (var m : c.getDeclaredMethods()) {
+            if (!m.getName().equals(p[0]) || m.getParameterCount() != p.length - 1) continue;
+            m.setAccessible(true);
+            if (p.length == 1) { m.invoke(g); return; }
+            Class<?> t = m.getParameterTypes()[0];
+            m.invoke(g, t == int.class ? (Object) Integer.parseInt(p[1]) : t == float.class ? (Object) Float.parseFloat(p[1]) : t == boolean.class ? (Object) Boolean.parseBoolean(p[1]) : p[1]); return;
+        }
+        throw new IllegalArgumentException("no method " + s);
     }
 
     static View pageOf(GameView g) throws Exception {

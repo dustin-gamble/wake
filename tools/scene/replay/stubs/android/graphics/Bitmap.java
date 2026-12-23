@@ -17,6 +17,7 @@ public class Bitmap {
     public int getPixel(int x, int y) { return im.getRGB(x, y); }
     public Bitmap extractAlpha() { return this; }
     public void setHasAlpha(boolean b) { }
+    public void setHasMipMap(boolean b) { }
     public void prepareToDraw() { }
     public void recycle() { }
     public boolean isRecycled() { return false; }

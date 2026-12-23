@@ -187,7 +187,7 @@ detail to the scenery." Rules (`game.js`) and everything they read (`heightAt`, 
 ### 3.39: CANYON (FLY) and RIVER get the same treatment
 
 The rower, on COAST FLIGHT: "looks awesome.. can you do that to a couple of the other games". Both are real 3D now,
-rules unchanged. DRIVE is as it was. All art is generated (`tools/scene/canyon/`, `tools/scene/river/`).
+rules unchanged. All art is generated (`tools/scene/canyon/`, `tools/scene/river/`).
 
 - **How they are built.** The game's Java still steps the rules, takes the taps and draws the panels. `ScenePage` (one per
   game, opened in `onStart`/`onResume`, closed in `onStop`) stacks a WebGL page over the GameView and a clear Java view
@@ -216,6 +216,25 @@ rules unchanged. DRIVE is as it was. All art is generated (`tools/scene/canyon/`
 - **Cut first, RIVER:** mirror 512 -> 384 (`water.js`), `drawPlants` 660 -> 450, `Bank.BLOCKS` 1100 -> 800, `far` in `places.js`
   580 -> 400, white water range 390 -> 250, `NP` 230 -> 120, `planClouds`, weir mist and spray, fork lanterns.
 - Known weak spots: RIVER by night is dark, kayaks are tiny past 40 m, and tree edges step at level 1.
+
+### 3.40: CANYON DRIVE, and buffers that check themselves
+
+"make more of the games awesome": DRIVE, ZOMBIE RUN and RACE, shipped one at a time, built like 3.39's pair.
+
+- **DRIVE** (`CanyonChaseGame`, `assets/drive/`, art from `tools/scene/drive/`): the canyon from the ground, a teal buggy, its pink
+  rival, and the hunter as a truck in a live mirror. Rules unchanged. Bench worst: 36 draws, 53k triangles at level 3.
+  Cut first: `VEG_N` 420 -> 280, `VEG_FAR` 560 -> 400, the 50,000 in `render` -> 42,000, `LOD_1`/`LOD_2` 100/300 -> 70/220, the
+  truck mesh in `mirrorDraw`, `PN` 260 -> 140, `AIR` 40 -> 20, `AHEAD` 8 -> 6, `THINGS_FAR` 460 -> 320.
+- **A buffer resize can fail without a word.** Once on the emulator, 4 s after DRIVE opened, `renderbufferStorage` failed when the page
+  tried another resolution: no depth, so the sky (drawn last) covered the canyon. 150 forced resizes did not repeat it.
+  `Picture.target(w, h, old, noStencil)` now makes fresh objects, checks `getError`, retries and reports `picture ... trying again`.
+  **Use it for every buffer a page draws into.** COAST FLIGHT, CANYON, DRIVE and RIVER's mirror do. Tested by breaking a resize on purpose
+  (override `gl.renderbufferStorage` once over DevTools, then `wakeDebug.quality(0.55)`).
+- **The bench rows ZOMBIE, RACE, PACK and DRIVE too**, and controls `new Random()` as well as `Math.random()`: before that ZOMBIE RUN
+  differed from itself. Drawing-only fields are in `tools/scene/same/GAME.txt`. `--call setRaceMeters=500` presses a chip.
+- A steady demo row (110-165 W) is caught early in DRIVE (140-270 m), as it was before: the speed swing inside a stroke steers into walls.
+- **To ship one game while others are half-built:** copy the repo, put the unfinished files back to HEAD there, build, test and publish
+  from the copy, then bring back the two APKs, `docs/index.html` and last `version.json`.
 
 ### A covered GameView must not ask for redraws (3.38)
 
@@ -355,7 +374,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.39.0-debug
+3.40.0-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)

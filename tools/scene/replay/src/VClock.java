@@ -22,4 +22,7 @@ public final class VClock {
         String who = WALK.walk(s -> s.skip(1).findFirst().map(f -> f.getClassName() + "." + f.getMethodName()).orElse("?"));
         return STREAMS.computeIfAbsent(who, k -> new Random(k.hashCode())).nextDouble();
     }
+    /** For {@code new Random()}: the same dice every run, a different set each time one is made. */
+    public static java.util.Random dice() { return new java.util.Random(0x57414B45L + 7919L * made++); }
+    private static int made;
 }
