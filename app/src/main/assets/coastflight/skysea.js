@@ -1576,7 +1576,7 @@ var SkySea = (function () {
   }
 
   var api = {
-    init: init, loaded: 0, failed: [],
+    init: init, loaded: 0, failed: [], progs: progs,
     buildSea: buildSea, buildSurf: buildSurf, surfRing: surfRing, buildDeck: buildDeck, deckAt: deckAt, coverAt: coverAt,
     planCloud: planCloud, sortCards: sortCards,
     step: step, drawOpaque: drawOpaque, drawBlended: drawBlended,

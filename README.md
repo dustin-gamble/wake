@@ -47,7 +47,7 @@ coast on a 3D globe.
 ### Install on an Ergatta rower
 
 1. Restart the rower's screen.
-2. On the log-in screen, tap the top-left corner of the screen **8 times**.
+2. On the "Select a profile" screen, tap the empty top-left corner quickly, **7 to 10 times**, until the Android desktop appears.
 3. Open the browser and go to **dustin-gamble.github.io/wake**.
 4. Tap **Download APK** and allow the install.
 5. Open WAKE. The monitor is already connected, so it finds the rower by itself.

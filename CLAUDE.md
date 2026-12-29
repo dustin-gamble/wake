@@ -279,6 +279,18 @@ Built like 3.39's pair; the old flat pictures stay as the fallback. Checked on t
   `Town.house`, trees per block, `NF` 70 -> 30.
 - Known weak spots: once you lead everyone there is only river ahead, and crews beyond 50 m lean on their name tags.
 
+### 3.42.1: COAST FLIGHT is too slow on the tablet, and a self-test to find out why
+
+First real numbers for the 3D games (2026-12-29, Mali-T860, page p50): CANYON 16 ms, SPACE 16, DRIVE 18 and ZOMBIE RUN 21 (both under 25 s of
+rowing), **COAST FLIGHT 40-56 ms** from km 133 to 153 at level 2 (44 draws, 95-116k triangles, script 5 ms). RACE and RIVER not rowed yet.
+- It was slow there before 3.38 as well (3.34: 48 ms at km 133), though 24-32 ms on other stretches. **Compare the same kilometres.**
+- `adaptQuality` tried 3>2, 2>1 and 2>3: none changed the frame time much, so it is neither the resolution nor the detail distance alone.
+  Untested suspect: it is the only one of these with a big live panel layer (`.overlay`) in the page.
+- **`coastflight/probe.js`**: once per `PROBE_ID`, when the gull has hovered 6 s with nobody rowing, it leaves out one part at a time (land, props,
+  sea, surf, fog deck, clouds, sky, birds, moving things, the panels) for a second each and sends one forced `probe` report. ~25 s; a stroke ends it.
+  `level0`/`level3` change the resolution, `blank` draws nothing, `all` and `all2` should agree or the run is void. **Take it out once it has answered.**
+- `tools/coast/bench/parts.mjs DIR "134,140"` counts draws and triangles by shader on the Mac.
+
 ### A covered GameView must not ask for redraws (3.38)
 
 COAST FLIGHT and SPACE put a WebView over a GameView whose frame loop feeds the page. That loop called
@@ -306,6 +318,25 @@ the whole script fail to parse, and the tablet shows a blank screen with no erro
 shimmed. **The same trap applies to CSS:** no `inset` shorthand (87), no `gap` on a flex container
 (84), no unprefixed `backdrop-filter` (76). A desktop browser and the emulator's WebView hide all of
 it. (This is also why the old CesiumJS had to be pinned to 1.95 - history now, but the lesson holds.)
+
+## The dashboard runs on the home server, not the laptop (2026-12-29)
+
+The laptop copy had been down for three days without anyone noticing, so the install link was dead and nothing was saved. It now runs on the
+rower's always-on Raspberry Pi as the systemd service `wake` (port 8787, discovery on 8788), in `~/wake`. The `home-pi` skill covers the machine.
+
+- **`tools/deploy-pi.sh`** sends the server code, comics and the APK on offer; `--status` shows what is running. `publish-apk.sh` runs it at the end,
+  so publishing is still deploying (`WAKE_NO_DEPLOY=1` builds without going live). `.pi-host` (gitignored: `user@host keyfile`) names the machine.
+- **The Pi holds the only live copy of the rows, backups and screenshots** (`~/wake/server/data`). The deploy never touches them. The laptop's `server/data`
+  is a snapshot from the day of the move: never copy it over the Pi's.
+- **Moving the tablet to another address without touching it:** old server up with `WAKE_DISCOVERY=off`, new one answering discovery, then publish: the
+  tablet updates from the old one, reopens itself and finds the new one.
+- **One dashboard at a time.** Both answer the tablet's broadcast, and the rows would split. `WAKE_DISCOVERY=off` runs a second copy the tablet cannot find.
+- **The tablet looks for its dashboard only when WAKE opens** (`onCreate`), then keeps that address. After a move, close and reopen WAKE.
+- The raw capture is cut by day and kept 14 days (`WAKE_EVENTS_KEEP_DAYS`, set only on the Pi). **`events-notable.jsonl` keeps everything that is not `rowing-status` or
+  `raw-bytes` for good**: read that first. `perf-report.py` and `analyze-capture.py` fetch from the Pi by themselves when `.pi-host` exists. Captures from before the
+  move are still on the Storage card.
+- A new gist token can only be pasted from the server's own address: `ssh -L 8787:localhost:8787 <pi>` and open `http://localhost:8787`.
+- Getting to WAKE on the tablet: restart the screen, and on Ergatta's "Select a profile" screen tap the empty top-left corner quickly 7-10 times.
 
 ## Keeping secrets out of GitHub
 
@@ -344,7 +375,7 @@ app settings or raw captures) without asking.
   `--push` forces a push; `--off` stops pushing (the gist stays until deleted on GitHub).
 - The dashboard's **Agent link** panel shows the raw `sessions.json` URL with a Copy button, and
   `GET /api/agent/sessions.json|.csv|README.md` serves the same files locally.
-- **The dashboard starts at login** from a macOS Login Item that opens `tools/start-dashboard.command`
+- **Until 2026-12-29 (it is on the Pi now) the dashboard started at login** from a macOS Login Item that opens `tools/start-dashboard.command`
   in Terminal (restart loop; exits at once if :8787 is already up). A hidden launchd agent was
   tried and failed with `EPERM uv_cwd`: macOS privacy controls stop a background process reading
   `~/Documents` unless node gets Full Disk Access, which the rower declined. Do not switch back to
@@ -417,7 +448,7 @@ something, ask the user to switch streaming on first.** Discovery still runs reg
 Latest source version target:
 
 ```text
-3.42.0-debug
+3.42.1-debug
 ```
 
 ## Self-testing on an emulator (3.19.4)
@@ -591,7 +622,7 @@ each replaced by a **symlink at its old path**, so every command in this file st
 - `~/.android/avd/wake.avd` (the emulator's disk, 1.6 GB) -> `.../wake/avd/`, and the old SDK and
   Gradle installer zips `work/downloads` -> `.../wake/work/downloads` (2026-12-17, owner's OK).
   The emulator was booted from the card afterwards: fine.
-- **The live capture is written straight to the card, not through a link (2026-12-17).**
+- **On the laptop, the live capture is written straight to the card, not through a link (2026-12-17; the live one is on the Pi since 2026-12-29).**
   `server/events-dir.local` (gitignored, one line: `/Volumes/Storage/Developer/wake/server-data`)
   names its folder; `server.js`, `perf-report.py` and `analyze-capture.py` all read it, and the
   dashboard prints `Capture: <path>` at start. Why: a symlink at `server/data/events.jsonl` worked
@@ -2504,10 +2535,10 @@ not satisfying a pending read, and ERROR settling only the outstanding request.
 
 ## Run Dashboard
 
-From project root:
+It runs on the home server (see "The dashboard runs on the home server"). To run a copy here for testing, from project root:
 
 ```sh
-node server/server.js
+WAKE_DISCOVERY=off node server/server.js
 ```
 
 URLs:

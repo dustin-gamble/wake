@@ -22,14 +22,28 @@ Reading it:
            high swap with low issue means fill rate (stacked full-screen layers).
 """
 import json
+import subprocess
 import sys
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 
 
+_KEEP = []
+
+
 def live_capture(root):
-    """The dashboard's live capture: in the folder server/events-dir.local names (the Storage
-    card), else server/data. Same rule as server.js."""
+    """The dashboard's live capture. With a .pi-host file (tools/deploy-pi.sh) the dashboard runs
+    there, so its small log of everything but the streamed readings is fetched from it into a temporary file. Without one it is in the
+    folder server/events-dir.local names (the Storage card), else server/data, as in server.js."""
+    pi = root / ".pi-host"
+    if pi.exists() and pi.read_text().strip():
+        host, key = pi.read_text().split(None, 1)
+        out = tempfile.NamedTemporaryFile(prefix="wake-", suffix=".jsonl")
+        subprocess.run(["ssh", "-C", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-i", key.strip(), host,
+                        "cat ~/wake/events/events-notable.jsonl"], stdout=out, check=True)
+        _KEEP.append(out)  # deleted when the script ends
+        return Path(out.name)
     local = root / "server" / "events-dir.local"
     if local.exists() and local.read_text().strip():
         return (root / "server" / local.read_text().strip()) / "events.jsonl"
@@ -37,7 +51,6 @@ def live_capture(root):
 
 
 def main(argv):
-    path = live_capture(Path(__file__).resolve().parent.parent)
     since = None
     all_devices = False
     rest = []
@@ -53,8 +66,7 @@ def main(argv):
         else:
             rest.append(a)
         i += 1
-    if rest:
-        path = Path(rest[0])
+    path = Path(rest[0]) if rest else live_capture(Path(__file__).resolve().parent.parent)
 
     visits = defaultdict(list)
     with open(path, encoding="utf-8", errors="replace") as f:

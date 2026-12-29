@@ -2028,6 +2028,7 @@ function step(now) {
   updateBanner();
   adaptQuality(dtMs, now);
   notePerf(dtMs, work, now);
+  CoastProbe.tick(dtMs, now, performance.now() - t0);
   if (now - lastSave > 10000) {
     lastSave = now;
     saveTrip();

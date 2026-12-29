@@ -1,5 +1,7 @@
 # This machine's dashboard address, used by tools/publish-apk.sh.
 .laptop-url
+# The always-on machine that runs the dashboard: user@host and ssh key path (tools/deploy-pi.sh).
+.pi-host
 # The household's rower names, compiled into the local build only (tools/publish-apk.sh).
 .rowers
 

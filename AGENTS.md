@@ -63,7 +63,7 @@ node server/server.js                                       # no npm install nee
 cp app/build/outputs/apk/debug/app-debug.apk server/public/downloads/ergatta-row-diagnostic-debug.apk
 ```
 
-On the rower: **restart the screen, tap the top-left corner of the log-in screen 8 times, open the
+On the rower: **restart the screen, tap the top-left corner of the "Select a profile" screen 7-10 times, open the
 browser**, go to `http://<laptop-ip>:8787`, and tap **Install APK**. The monitor is already plugged
 in on these machines. Tablet and laptop must be on the same Wi-Fi.
 

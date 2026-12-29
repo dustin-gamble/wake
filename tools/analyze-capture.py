@@ -9,22 +9,35 @@ water-speed calibration fit. Written to be re-run as new captures land.
 """
 import json
 import re
+import subprocess
 import sys
+import tempfile
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
 
+_KEEP = []
+
+
 def live_capture(root):
-    """The dashboard's live capture: in the folder server/events-dir.local names (the Storage
-    card), else server/data. Same rule as server.js."""
+    """The dashboard's live capture. With a .pi-host file (tools/deploy-pi.sh) the dashboard runs
+    there, so today's capture is fetched from it into a temporary file. Without one it is in the
+    folder server/events-dir.local names (the Storage card), else server/data, as in server.js."""
+    pi = root / ".pi-host"
+    if pi.exists() and pi.read_text().strip():
+        host, key = pi.read_text().split(None, 1)
+        out = tempfile.NamedTemporaryFile(prefix="wake-", suffix=".jsonl")
+        subprocess.run(["ssh", "-C", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-i", key.strip(), host,
+                        "cat ~/wake/events/events.jsonl"], stdout=out, check=True)
+        _KEEP.append(out)  # deleted when the script ends
+        return Path(out.name)
     local = root / "server" / "events-dir.local"
     if local.exists() and local.read_text().strip():
         return (root / "server" / local.read_text().strip()) / "events.jsonl"
     return root / "server" / "data" / "events.jsonl"
 
 
-DEFAULT = str(live_capture(Path(__file__).resolve().parent.parent))
 FIELD_RE = re.compile(r"^(IR[SDT])(\w{3}) (\S+) = (.*)$")
 VALUE_RE = re.compile(r"^(-?\d+) \(0x[0-9A-F]+, (\d+)s ago\)$")
 
@@ -71,7 +84,7 @@ def fit(xs, ys):
 
 def main():
     argv = sys.argv[1:]
-    path, version = DEFAULT, ""
+    path, version = "", ""
     i = 0
     while i < len(argv):
         if argv[i] == "--version" and i + 1 < len(argv):
@@ -81,6 +94,7 @@ def main():
             path = argv[i]
             i += 1
 
+    path = path or str(live_capture(Path(__file__).resolve().parent.parent))
     rows = load(path, version)
     if not rows:
         print(f"No events in {path}" + (f" for version {version}" if version else ""))

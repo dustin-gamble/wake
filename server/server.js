@@ -24,7 +24,18 @@ const DATA_DIR = path.join(ROOT, 'data');
 // dropped with a warning rather than written back onto the Mac.
 const EVENTS_DIR = readEventsDir();
 const EVENTS_FILE = path.join(EVENTS_DIR, 'events.jsonl');
+// Everything except the two streamed types (rowing-status, raw-bytes: 99% of the bytes), kept for
+// good in a small file of its own: frame timings, sessions, updates, page errors, pulse traces.
+const NOTABLE_FILE = path.join(EVENTS_DIR, 'events-notable.jsonl');
+const STREAMED = new Set(['rowing-status', 'raw-bytes']);
+// On the always-on Pi (tools/deploy-pi.sh) the capture is cut by day and days older than this are
+// deleted, so its card cannot fill. Unset - as on a laptop - nothing is ever cut or deleted.
+const EVENTS_KEEP_DAYS = Number(process.env.WAKE_EVENTS_KEEP_DAYS || 0);
+const DAY_FILE = /^events-day-(\d{4}-\d{2}-\d{2})(?:-\d+)?\.jsonl$/;
+// 'off' while a second copy is being set up: two dashboards answering would split the rows.
+const DISCOVERY = process.env.WAKE_DISCOVERY !== 'off';
 let eventsWarned = false;
+let eventsDay = '';
 
 function readEventsDir() {
   try {
@@ -440,6 +451,45 @@ async function pruneHistoryArchives(profile) {
   }
 }
 
+function localDay(date) {
+  const two = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+}
+
+/** Starts a new capture file each local day and deletes days past EVENTS_KEEP_DAYS. */
+function cutCaptureByDay() {
+  if (!(EVENTS_KEEP_DAYS > 0)) return;
+  const today = localDay(new Date());
+  if (eventsDay === today) return;
+  try {
+    let stat = null;
+    try {
+      stat = fs.statSync(EVENTS_FILE);
+    } catch {
+      // no capture yet
+    }
+    if (stat && stat.size > 0) {
+      const day = eventsDay || localDay(stat.mtime);
+      if (day !== today) {
+        let to = path.join(EVENTS_DIR, `events-day-${day}.jsonl`);
+        if (fs.existsSync(to)) to = path.join(EVENTS_DIR, `events-day-${day}-${Date.now()}.jsonl`);
+        fs.renameSync(EVENTS_FILE, to);
+      }
+    }
+    eventsDay = today;
+    const oldest = new Date();
+    oldest.setDate(oldest.getDate() - EVENTS_KEEP_DAYS);
+    const cutoff = localDay(oldest);
+    for (const name of fs.readdirSync(EVENTS_DIR)) {
+      const m = DAY_FILE.exec(name);
+      if (m && m[1] < cutoff) fs.unlinkSync(path.join(EVENTS_DIR, name));
+    }
+  } catch (err) {
+    eventsDay = today; // try again tomorrow, not on every event
+    console.warn(`capture not cut by day (${err.code || err.message})`);
+  }
+}
+
 function rememberEvent(event) {
   const stored = {
     ...event,
@@ -448,7 +498,10 @@ function rememberEvent(event) {
   };
   events.push(stored);
   while (events.length > 400) events.shift();
-  fs.appendFile(EVENTS_FILE, JSON.stringify(stored) + '\n', (err) => {
+  const line = JSON.stringify(stored) + '\n';
+  cutCaptureByDay();
+  if (!STREAMED.has(stored.type)) fs.appendFile(NOTABLE_FILE, line, () => {});
+  fs.appendFile(EVENTS_FILE, line, (err) => {
     if (err && !eventsWarned) console.warn(`events not saved (${err.code}) to ${EVENTS_FILE} - is the card in?`);
     eventsWarned = !!err;
   });
@@ -1085,7 +1138,8 @@ server.listen(PORT, HOST, () => {
   }
   console.log('');
   console.log('Open the non-localhost address on the rower tablet.');
-  console.log(`Capture: ${EVENTS_FILE}`);
+  console.log(`Capture: ${EVENTS_FILE}${EVENTS_KEEP_DAYS > 0 ? ` (cut by day, ${EVENTS_KEEP_DAYS} days kept)` : ''}`);
+  cutCaptureByDay();
   agentShare.schedule('startup');
 });
 
@@ -1098,10 +1152,14 @@ discoveryServer.on('message', (message, remote) => {
 discoveryServer.on('error', (error) => {
   console.error(`Laptop discovery error: ${error.message}`);
 });
-discoveryServer.bind(DISCOVERY_PORT, HOST, () => {
-  discoveryServer.setBroadcast(true);
-  console.log(`Automatic laptop discovery is listening on UDP ${DISCOVERY_PORT}.`);
-});
+if (DISCOVERY) {
+  discoveryServer.bind(DISCOVERY_PORT, HOST, () => {
+    discoveryServer.setBroadcast(true);
+    console.log(`Automatic laptop discovery is listening on UDP ${DISCOVERY_PORT}.`);
+  });
+} else {
+  console.log('Discovery is off (WAKE_DISCOVERY=off): the tablet will not find this copy by itself.');
+}
 
 function shutdown() {
   for (const client of clients) {

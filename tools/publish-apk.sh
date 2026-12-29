@@ -54,3 +54,7 @@ JSON
 
 echo "==> published $NAME ($CODE), $BYTES bytes"
 grep -o "wake-[A-Za-z0-9.]*-debug.apk" docs/index.html | sort -u
+
+# The tablet takes its updates from the always-on machine named in .pi-host, so nothing is live
+# until this has run. WAKE_NO_DEPLOY=1 builds without going live.
+if [ -s "$ROOT/.pi-host" ] && [ -z "$WAKE_NO_DEPLOY" ]; then "$ROOT/tools/deploy-pi.sh"; fi

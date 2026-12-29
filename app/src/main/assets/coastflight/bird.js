@@ -611,5 +611,5 @@ var Bird = (function () {
     return n;
   }
 
-  return { init: init, begin: begin, pose: pose, draw: draw, bounds: bounds, meshes: function () { return meshes; } };
+  return { init: init, begin: begin, pose: pose, draw: draw, bounds: bounds, meshes: function () { return meshes; }, program: function () { return prog; } };
 })();
