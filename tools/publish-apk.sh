@@ -21,7 +21,7 @@ export ANDROID_HOME="$WORK/android-sdk"
 export ANDROID_SDK_ROOT="$WORK/android-sdk"
 # --no-daemon: builds hung twice on 2026-09-15 with the client, a daemon and aapt2 all idle at 0% CPU
 # for over ten minutes. A daemon-less build is slower to start but cannot wedge on a stale daemon.
-GRADLE="$WORK/tools/gradle-8.13/bin/gradle"
+GRADLE="$ROOT/gradlew"
 GRADLE_FLAGS="--no-daemon"
 
 NAME=$(sed -n "s/.*versionName '\(.*\)'.*/\1/p" "$ROOT/app/build.gradle")
@@ -40,7 +40,16 @@ echo "==> public build $NAME ($CODE)"
 # cached pages pointing at a file that had just been deleted. Only the label carries the version now.
 rm -f docs/downloads/wake-*.apk
 cp app/build/outputs/apk/debug/app-debug.apk "docs/downloads/wake-latest-debug.apk"
-sed -i '' "s/wake-[0-9][0-9.]*-debug\.apk/wake-latest-debug.apk/g; s/Download APK · [0-9][0-9.]*/Download APK · $NAME/" docs/index.html
+case "$(uname)" in
+  Darwin*)
+    SED_CMD="sed -i ''"
+    ;;
+  *)
+    SED_CMD="sed -i"
+    ;;
+esac
+
+$SED_CMD "s/wake-[0-9][0-9.]*-debug\.apk/wake-latest-debug.apk/g; s/Download APK · [0-9][0-9.]*/Download APK · $NAME/" docs/index.html
 
 BYTES=$(wc -c < server/public/downloads/ergatta-row-diagnostic-debug.apk | tr -d ' ')
 cat > server/public/downloads/version.json <<JSON
