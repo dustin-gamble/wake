@@ -1223,7 +1223,10 @@ public class MainActivity extends Activity
         sub.setTextSize(11);
         sub.setTextColor(getColorCompat(R.color.text_faint));
         header.addView(sub);
-        TextView homeClock = pacificClock(24);
+        TextView homeClock = ClockSettings.createClock(this, 24);
+        homeClock.setOnClickListener(v ->
+                ClockSettings.showDialog(this, () ->
+                        ClockSettings.refreshClocks(this, getWindow().getDecorView())));
         homeClock.setGravity(Gravity.CENTER);
         header.addView(homeClock, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         // Who is rowing: a dot in the rower's colour and their name, tap to switch or add.
@@ -4860,7 +4863,7 @@ public class MainActivity extends Activity
         t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setTextColor(getColorCompat(R.color.primary));
         header.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        header.addView(pacificClock(22));
+        header.addView(ClockSettings.createClock(this, 22));
         gameClock = null;   // the stopwatch lives in the vitals strip now
         if (controls != null) {
             header.addView(controls);
@@ -4948,26 +4951,6 @@ public class MainActivity extends Activity
         c.setLayoutParams(params);
         return c;
     }
-
-    /**
-     * The time in California at the top of every screen (3.29, the rower's ask: "a clock at the
-     * top, PST"). Pinned to America/Los_Angeles whatever the tablet's own zone is; 'zz' prints PST
-     * or PDT as the season says. TextClock ticks once a minute when the format has no seconds.
-     */
-    private TextView pacificClock(float sp) {
-        android.widget.TextClock c = new android.widget.TextClock(this);
-        c.setTimeZone("America/Los_Angeles");
-        c.setFormat12Hour("h:mm a zz");
-        c.setFormat24Hour("h:mm a zz");
-        c.setTextSize(sp);
-        c.setTypeface(Typeface.DEFAULT_BOLD);
-        c.setLetterSpacing(0.04f);
-        c.setTextColor(getColorCompat(R.color.text_primary));
-        c.setPadding(dp(16), dp(4), dp(16), dp(4));
-        c.setSingleLine(true);
-        return c;
-    }
-
 
     private View buildInstruments() {
         int pad = dp(12);
@@ -5597,7 +5580,7 @@ public class MainActivity extends Activity
 
         header.addView(titles, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        header.addView(pacificClock(22));
+        header.addView(ClockSettings.createClock(this, 22));
 
         gaugesSessionChip = sessionChip();
         header.addView(gaugesSessionChip);

@@ -21,11 +21,40 @@ export ANDROID_HOME="$WORK/android-sdk"
 export ANDROID_SDK_ROOT="$WORK/android-sdk"
 # --no-daemon: builds hung twice on 2026-09-15 with the client, a daemon and aapt2 all idle at 0% CPU
 # for over ten minutes. A daemon-less build is slower to start but cannot wedge on a stale daemon.
-GRADLE="$WORK/tools/gradle-8.13/bin/gradle"
+GRADLE="$ROOT/gradlew"
 GRADLE_FLAGS="--no-daemon"
 
-NAME=$(sed -n "s/.*versionName '\(.*\)'.*/\1/p" "$ROOT/app/build.gradle")
-CODE=$(sed -n 's/.*versionCode \([0-9]*\).*/\1/p' "$ROOT/app/build.gradle")
+BUILD_GRADLE="$ROOT/app/build.gradle"
+
+NAME=$(sed -n "s/.*versionName '\(.*\)'.*/\1/p" "$BUILD_GRADLE")
+
+VERSION_CODE_COUNT=$(grep -Ec \
+  '^[[:space:]]*versionCode[[:space:]]+[0-9]+[[:space:]]*$' \
+  "$BUILD_GRADLE" || true)
+
+if [ "$VERSION_CODE_COUNT" -ne 1 ]; then
+  echo "Expected exactly one numeric versionCode in $BUILD_GRADLE, received '$VERSION_CODE_COUNT'"  >&2
+  exit 1
+fi
+
+CURRENT_CODE=$(sed -nE \
+  's/^[[:space:]]*versionCode[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' \
+  "$BUILD_GRADLE")
+CODE=$((CURRENT_CODE + 1))
+
+TMP_FILE=$(mktemp "${BUILD_GRADLE}.XXXXXX") || exit 1
+
+if ! awk -v new_code="$CODE" '
+  /^[[:space:]]*versionCode[[:space:]]+[0-9]+[[:space:]]*$/ {
+    sub(/[0-9]+[[:space:]]*$/, new_code)
+  }
+  { print }
+' "$BUILD_GRADLE" > "$TMP_FILE"; then
+  rm -f "$TMP_FILE"
+  exit 1
+fi
+
+mv "$TMP_FILE" "$BUILD_GRADLE"
 
 cd "$ROOT"
 echo "==> local build $NAME ($CODE)"
@@ -38,9 +67,19 @@ echo "==> public build $NAME ($CODE)"
 "$GRADLE" $GRADLE_FLAGS -q assembleDebug
 # One stable filename, deliberately: the link used to carry the version, so every publish left
 # cached pages pointing at a file that had just been deleted. Only the label carries the version now.
+mkdir -p docs/downloads/
 rm -f docs/downloads/wake-*.apk
 cp app/build/outputs/apk/debug/app-debug.apk "docs/downloads/wake-latest-debug.apk"
-sed -i '' "s/wake-[0-9][0-9.]*-debug\.apk/wake-latest-debug.apk/g; s/Download APK · [0-9][0-9.]*/Download APK · $NAME/" docs/index.html
+case "$(uname)" in
+  Darwin*)
+    SED_CMD="sed -i ''"
+    ;;
+  *)
+    SED_CMD="sed -i"
+    ;;
+esac
+
+$SED_CMD "s/wake-[0-9][0-9.]*-debug\.apk/wake-latest-debug.apk/g; s/Download APK · [0-9][0-9.]*/Download APK · $NAME/" docs/index.html
 
 BYTES=$(wc -c < server/public/downloads/ergatta-row-diagnostic-debug.apk | tr -d ' ')
 cat > server/public/downloads/version.json <<JSON
